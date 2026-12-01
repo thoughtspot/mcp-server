@@ -66,7 +66,7 @@ If the response indicates ThoughtSpot couldn't find a relevant data source for t
 
 Otherwise, lead with the key number or insight, then supporting detail. Keep it concise.
 
-Then scan the response for URLs (`url`, `link`, `href`, `iframe_url`, `frame_url`, or similar). If a URL contains `?tsmcp=true`, remove that from the URL before presenting it — don't make any other changes to the URL. If found, list them under **View in ThoughtSpot**:
+Then scan the response for URLs (`url`, `link`, `href`, `iframe_url`, `frame_url`, or similar). Present each URL unchanged. If found, list them under **View in ThoughtSpot**:
 
 ```
 **View in ThoughtSpot**
