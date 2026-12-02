@@ -33,6 +33,7 @@ export const UPSTREAM_OPERATION_NAMES = {
 	listOrgs: "list_orgs",
 	fetchOrgBearerToken: "fetch_org_bearer_token",
 	getData: "get_data",
+	downloadConversationFile: "download_conversation_file",
 } as const;
 
 export type UpstreamOperation =
@@ -45,6 +46,7 @@ export type UpstreamStreamMessageType =
 	| "answer"
 	| "step_notification"
 	| "question"
+	| "file"
 	| "error"
 	| "raw_untyped";
 
