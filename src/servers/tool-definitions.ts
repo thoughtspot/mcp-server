@@ -254,7 +254,7 @@ export const GetFileInputSchema = z.object({
 	file_id: z
 		.string()
 		.describe(
-			"The `file_id` of a `file` update returned by `get_session_updates`, passed verbatim.",
+			"The `file_id` of a file announced by `get_session_updates`, passed verbatim.",
 		),
 	max_rows: z
 		.number()
@@ -1122,7 +1122,7 @@ export const toolDefinitionsV2 = [
 	},
 	{
 		...GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION,
-		description: `${GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION.description} The \`session_updates\` are returned in their raw and unmodified form. The shape of each update may be different, and there are no guarantees on what fields may be present. For \`answer\` updates, an \`answer_id\` field is added: pass it verbatim to the \`create_dashboard\` tool, or to \`get_data\` with \`object_type\` \`ANALYTICS_AGENT_ANSWER\`.`,
+		description: `${GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION.description} The \`session_updates\` are returned in their raw and unmodified form. The shape of each update may be different, and there are no guarantees on what fields may be present. For \`answer\` updates, an \`answer_id\` field is added: pass it verbatim to the \`create_dashboard\` tool, or to \`get_data\` with \`object_type\` \`ANALYTICS_AGENT_ANSWER\`. When the \`get_file\` tool is available, a \`file_id\` is added for each file the Agent produced: on each entry of a \`file\` update's \`files\` list, or on the update that announces the file. Pass it verbatim to \`get_file\` to read the file.`,
 		outputSchema: z.toJSONSchema(GetSessionUpdatesRawOutputSchema),
 	},
 	{
@@ -1383,8 +1383,8 @@ export const toolDefinitionsV5 = [
 const getFileToolDefinition = {
 	name: ToolName.GetFile,
 	description: [
-		"Read a file the Analytics Agent produced during an analytical session, such as a CSV of results. Files are announced by `get_session_updates` as updates of `type` `file`; pass that update's `file_id` verbatim.",
-		"Use this when the user asks what a file contains, or asks you to analyze, summarize, chart, or reuse its contents. This reads the file into the conversation; it does not save it to the user's computer. When the user wants the file itself (to download, save, or export it), give them the update's `file_download_url` instead of calling this tool.",
+		"Read a file the Analytics Agent produced during an analytical session, such as a CSV of results. Files are announced by `get_session_updates`, each with a `file_id`; pass that `file_id` verbatim.",
+		"Use this when the user asks what a file contains, or asks you to analyze, summarize, chart, or reuse its contents. This reads the file into the conversation; it does not save it to the user's computer. When the user wants the file itself (to download, save, or export it), give them the file's `file_download_url` instead of calling this tool.",
 		`A CSV file returns its \`columns\` and \`data_rows\` (up to \`max_rows\`, default ${GET_FILE_DEFAULT_MAX_ROWS}); \`total_row_count\` is the size of the whole file and \`truncated\` says whether rows were left out. A PDF or an image (PNG, JPEG) is returned as content of that type. Other file types are not supported.`,
 		"Files expire some time after they are produced. If the file has expired, ask the Analytics Agent to produce it again with `send_session_message`.",
 	].join("\n"),

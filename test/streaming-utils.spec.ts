@@ -266,6 +266,41 @@ describe("processSpotter3EventStream file events", () => {
 
 		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [fileEvent]);
 	});
+
+	it("adds a file_id and download link to each file in the raw format when files are included", async () => {
+		const storage = makeMockStorage();
+
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.RAW,
+			CONV_ID,
+			makeReader([line]),
+			storage.appendMessages,
+			undefined,
+			false,
+			true,
+		);
+
+		const [, [rawEvent]] = storage.appendMessages.mock.calls[0] as any;
+		// Everything upstream sent is still there.
+		expect(rawEvent).toMatchObject({ ...fileEvent, files: expect.any(Array) });
+		expect(rawEvent.files).toHaveLength(fileEvent.files.length);
+		for (const [index, file] of fileEvent.files.entries()) {
+			const tsFileId = (file as { ts_file_id?: string }).ts_file_id;
+			expect(rawEvent.files[index]).toEqual(
+				tsFileId
+					? {
+							...file,
+							file_id: buildFileId(CONV_ID, tsFileId),
+							file_download_url: `${INSTANCE_URL}/conversation/v2/${CONV_ID}/download/${tsFileId}`,
+						}
+					: file,
+			);
+		}
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
+			expect.objectContaining({ total_file_messages_parsed: 1 }),
+		);
+	});
 });
 
 describe("processSpotter3EventStream", () => {
@@ -1588,13 +1623,31 @@ describe("processSpotterXEventStream file markers", () => {
 		);
 	});
 
-	it("passes a file marker through unchanged in the raw format", async () => {
+	it("passes a file marker through unchanged in the raw format when files are not included", async () => {
 		const storage = makeMockStorage();
 		const marker = fileMarker({ filename: "q3.csv", ref_id: "f1" });
 
-		await run(sse(marker), storage, true, SpotterResponseFormat.RAW);
+		await run(sse(marker), storage, false, SpotterResponseFormat.RAW);
 
 		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [marker]);
+	});
+
+	it("adds a file_id to a file marker in the raw format when files are included", async () => {
+		const storage = makeMockStorage();
+		const marker = fileMarker({
+			filename: "files/q3.csv",
+			ref_id: "f1",
+			version: 2,
+		});
+		// Only artifacts with a file name get an id.
+		const unnamed = fileMarker({ ref_id: "f2" });
+
+		await run(sse(marker, unnamed), storage, true, SpotterResponseFormat.RAW);
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [
+			{ ...marker, file_id: buildFileId(CONV_ID, "q3.csv", "spotterx", 2) },
+			unnamed,
+		]);
 	});
 });
 

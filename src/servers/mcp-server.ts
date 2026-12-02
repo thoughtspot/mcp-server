@@ -1792,12 +1792,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	}
 
 	/**
-	 * Whether this connection can use get_file. All of these must hold:
+	 * Whether this connection can use get_file. Both of these must hold:
 	 * - the tool is in the client's API version;
-	 * - the user can download data;
-	 * - session updates are simplified: raw updates carry no `file_id`.
-	 * Session updates announce files only then, so a client is never offered a
-	 * file it cannot read.
+	 * - the user can download data.
+	 * Session updates announce files only then (simplified or raw), so a client
+	 * is never offered a file it cannot read.
 	 */
 	private isGetFileAvailable(): boolean {
 		let versionConfig: VersionConfig;
@@ -1809,8 +1808,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 		return (
 			versionConfig.tools.some((tool) => tool.name === ToolName.GetFile) &&
-			this.canDownloadData() &&
-			!this.ctx.props.enableRawSessionUpdates
+			this.canDownloadData()
 		);
 	}
 
@@ -1843,7 +1841,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const file = parseFileId(file_id);
 		if (!file) {
 			return this.createErrorResponse(
-				'Invalid file_id. Pass the `file_id` of a `file` update returned from the "get_session_updates" tool verbatim.',
+				'Invalid file_id. Pass the `file_id` of a file announced by the "get_session_updates" tool verbatim.',
 				"get_file: invalid file_id",
 			);
 		}
@@ -1855,7 +1853,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			const knownFiles = await storageService.getFiles(file.conversationId);
 			if (!knownFiles.includes(file.tsFileId)) {
 				return this.createErrorResponse(
-					"This file was not found in your analytical sessions, or it is more than 7 days old. Pass the `file_id` of a `file` update returned to you by `get_session_updates`, or ask the Analytics Agent to produce the file again.",
+					"This file was not found in your analytical sessions, or it is more than 7 days old. Pass the `file_id` of a file announced to you by `get_session_updates`, or ask the Analytics Agent to produce the file again.",
 					"get_file: file not shown to this user",
 				);
 			}

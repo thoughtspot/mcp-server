@@ -919,7 +919,7 @@ describe("MCP Server", () => {
 			{ name: "beta version with the privilege", expected: true },
 			{ name: "latest version", apiVersion: undefined, expected: false },
 			{ name: "no data-download privilege", privileges: [], expected: false },
-			{ name: "raw session updates", raw: true, expected: false },
+			{ name: "raw session updates", raw: true, expected: true },
 		])(
 			"send_session_message includes files=$expected for $name",
 			async ({ expected, ...overrides }) => {
@@ -971,7 +971,7 @@ describe("MCP Server", () => {
 			).outputSchema.properties.session_updates.items.properties;
 
 			expect(getFile?.description).toMatch(
-				/give them the update's `file_download_url` instead/,
+				/give them the file's `file_download_url` instead/,
 			);
 			expect(update.file_download_url.description).toMatch(
 				/do not call `get_file` for that/,
@@ -995,14 +995,32 @@ describe("MCP Server", () => {
 			expect(await toolNames()).not.toContain("get_file");
 		});
 
-		// The tool cannot work in these cases, so it is neither listed nor callable.
+		it("is listed and callable with raw session updates", async () => {
+			mockProps.enableRawSessionUpdates = true;
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("region,revenue\nwest,10\n"),
+			);
+			await server.init();
+			const { tools } = await (server as any).listTools();
+			expect(tools.map((tool: any) => tool.name)).toContain("get_file");
+			const rawUpdates = tools.find(
+				(tool: any) => tool.name === "get_session_updates",
+			);
+			expect(rawUpdates.description).toMatch(/Pass it verbatim to `get_file`/);
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: fileId });
+
+			expect(result.isError).toBeUndefined();
+			expect(result.structuredContent).toMatchObject({
+				file_type: "csv",
+				columns: ["region", "revenue"],
+				data_rows: [["west", "10"]],
+			});
+		});
+
+		// The tool cannot work in this case, so it is neither listed nor callable.
 		it.each([
-			{
-				name: "raw session updates",
-				setup: () => {
-					mockProps.enableRawSessionUpdates = true;
-				},
-			},
 			{
 				name: "an API version without the tool",
 				setup: () => {
@@ -3202,7 +3220,7 @@ describe("MCP Server", () => {
 					"Focus on North America",
 					false,
 					{ liveboardId: "lb-456", bachSession: newBachSession },
-					// Raw updates carry no file_id, so files are not announced.
+					// This user has no data-download privilege, so files are not announced.
 					false,
 				);
 				expect(mockCreateBachSession).toHaveBeenCalledWith("lb-456");

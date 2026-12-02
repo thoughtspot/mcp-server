@@ -577,6 +577,17 @@ describe("ConversationStorageServerSQLite", () => {
 			expect(await files()).toEqual(["a.csv", "b.pdf"]);
 		});
 
+		it("records a file announced by a raw update, which has no type", async () => {
+			const { file_id } = fileMessage("raw.csv");
+			await server.fetch(
+				makeRequest("POST", "append", {
+					messages: [{ result: { raw_event: {} }, file_id }],
+				}),
+			);
+
+			expect(await files()).toEqual(["raw.csv"]);
+		});
+
 		it("ignores a file message whose file_id cannot be parsed", async () => {
 			await server.fetch(
 				makeRequest("POST", "append", {
