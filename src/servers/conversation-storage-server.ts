@@ -157,11 +157,10 @@ export class ConversationStorageServerSQLite {
 			entriesToStore[IS_DONE_KEY] = true;
 		}
 
+		// A simplified `file` update and a raw update that announces a file both
+		// carry the file id at the top level.
 		const newFiles = newMessages.flatMap((message) => {
-			const fileId =
-				(message as { type?: unknown }).type === "file"
-					? (message as { file_id?: unknown }).file_id
-					: undefined;
+			const fileId = (message as { file_id?: unknown }).file_id;
 			const file = typeof fileId === "string" ? parseFileId(fileId) : undefined;
 			return file ? [file.tsFileId] : [];
 		});

@@ -190,8 +190,9 @@ export const processSpotter3EventStream = async (
 	) => Promise<void>,
 	recorder?: MetricsRecorder,
 	suppressIframes = false,
-	// Emit `file` messages (simplified format). Off unless the caller can fetch
-	// them with get_file, so the client is not offered a file it cannot read.
+	// Announce files: `file` messages in the simplified format, a `file_id` on
+	// each file in the raw format. Off unless the caller can fetch them with
+	// get_file, so the client is not offered a file it cannot read.
 	includeFiles = false,
 ) => {
 	return await withSpan("process-spotter3-event-stream", async (span: Span) => {
@@ -259,8 +260,9 @@ export const processSpotter3EventStream = async (
 					// Loop through the items in the line and convert to messages if applicable
 					for (const item of data) {
 						// For the raw format, we don't need to perform any post-processing, so
-						// just add the messages directly. The one exception is for answer
-						// messages, where we generate the answer_id field for convenience.
+						// just add the messages directly. The exceptions are answer messages,
+						// where we generate the answer_id field for convenience, and file
+						// messages, where each file gets the file_id that get_file takes.
 						if (spotterResponseFormat === SpotterResponseFormat.RAW) {
 							recordUpstreamStreamMessageMetric(
 								recorder,
@@ -273,6 +275,28 @@ export const processSpotter3EventStream = async (
 								newMessages.push({
 									...item,
 									answer_id: buildAnswerId(conversationId, item),
+								});
+							} else if (
+								item.type === "file" &&
+								includeFiles &&
+								Array.isArray(item.files)
+							) {
+								nFileMessagesParsed++;
+								newMessages.push({
+									...item,
+									files: item.files.map((file: Spotter3FileItem) =>
+										file?.ts_file_id
+											? {
+													...file,
+													file_id: buildFileId(conversationId, file.ts_file_id),
+													file_download_url: buildSpotter3FileDownloadUrl(
+														instanceUrl,
+														conversationId,
+														file.ts_file_id,
+													),
+												}
+											: file,
+									),
 								});
 							} else {
 								nTextMessagesParsed++;
@@ -487,6 +511,19 @@ export const processSpotter3EventStream = async (
 // The namespace ADK stores user-visible artifacts under.
 const SPOTTERX_FILES_NAMESPACE = /^files\//;
 
+// The file an event announces, if any. The marker rides an event with no
+// content, so it is read from the raw event too. ADK keeps user-visible
+// artifacts under `files/`; the download route takes the bare name.
+function spotterXFileMarker(item: SpotterXStreamItem) {
+	const fileRef =
+		item?.result?.event?.custom_metadata?.ts_file_ref ??
+		item?.result?.raw_event?.custom_metadata?.ts_file_ref;
+	return {
+		fileRef,
+		fileName: fileRef?.filename?.replace(SPOTTERX_FILES_NAMESPACE, ""),
+	};
+}
+
 // Parsed JSON contents from SpotterXFunctionResponse for an NLS answer
 interface SpotterXNlsAnswerResponse {
 	title?: string;
@@ -645,7 +682,7 @@ export const processSpotterXEventStream = async (
 	) => Promise<void>,
 	recorder?: MetricsRecorder,
 	suppressIframes = false,
-	// Emit `file` messages (simplified format), as the Spotter 3 processor does.
+	// Announce files, as the Spotter 3 processor does.
 	includeFiles = false,
 ) => {
 	return await withSpan("process-spotterx-event-stream", async (span: Span) => {
@@ -732,7 +769,8 @@ export const processSpotterXEventStream = async (
 					}
 
 					// For the raw format, we don't need to perform any post-processing, so
-					// just add the messages directly
+					// just add the messages directly. The one exception is an event that
+					// announces a file, which gets the file_id that get_file takes.
 					if (spotterResponseFormat === SpotterResponseFormat.RAW) {
 						// There could be multiple parts, we treat the whole thing as "thinking"
 						// only if all parts are either non-text or have no thinking flag.
@@ -747,8 +785,22 @@ export const processSpotterXEventStream = async (
 							"raw_untyped",
 							isThinking,
 						);
-						nTextMessagesParsed++;
-						newMessages.push({ ...item });
+						const { fileRef, fileName } = spotterXFileMarker(item);
+						if (includeFiles && fileName) {
+							nFileMessagesParsed++;
+							newMessages.push({
+								...item,
+								file_id: buildFileId(
+									conversationId,
+									fileName,
+									"spotterx",
+									fileRef?.version,
+								),
+							});
+						} else {
+							nTextMessagesParsed++;
+							newMessages.push({ ...item });
+						}
 						continue;
 					}
 
@@ -797,17 +849,8 @@ export const processSpotterXEventStream = async (
 						continue;
 					}
 
-					// A file the agent produced. The marker rides an event with no content,
-					// so it is read from the raw event too.
-					const fileRef =
-						item?.result?.event?.custom_metadata?.ts_file_ref ??
-						item?.result?.raw_event?.custom_metadata?.ts_file_ref;
-					// ADK keeps user-visible artifacts under `files/`; the download route
-					// takes the bare name.
-					const fileName = fileRef?.filename?.replace(
-						SPOTTERX_FILES_NAMESPACE,
-						"",
-					);
+					// A file the agent produced.
+					const { fileRef, fileName } = spotterXFileMarker(item);
 					const fileKey = `${fileRef?.ref_id ?? fileName}@${fileRef?.version}`;
 					const announcesFile =
 						includeFiles && !!fileName && !seenFileRefs.has(fileKey);
