@@ -10,14 +10,11 @@ import {
 	ThoughtSpotApiError,
 } from "../../types";
 
-// SpotterX expects the fuid header and omits the org header (org is carried in the fuid)
-function spotterXRequestOptions(ctx: ClientContext): ApiRequestOptions {
+// SpotterX requests omit the org header
+function spotterXRequestOptions(): ApiRequestOptions {
 	return {
 		scopeToOrg: false,
 		requestId: generateRequestId(),
-		headers: {
-			"x-thoughtspot-fuid": `${ctx.tenantId}.${ctx.orgId}.${ctx.userId}`,
-		},
 	};
 }
 
@@ -38,7 +35,7 @@ export async function createSpotterXConversation(
 ): Promise<AgentConversation> {
 	const endpoint = "/agents/v1/agents/spotterx/sessions";
 	const response = await fetchApi(ctx, endpoint, {
-		...spotterXRequestOptions(ctx),
+		...spotterXRequestOptions(),
 		json: {
 			user_id: ctx.userId,
 			tenant_id: ctx.tenantId,
@@ -93,7 +90,7 @@ export async function sendSpotterXMessageStreaming(
 	// Encoding for safety, though for valid IDs it should not make a difference
 	const endpoint = `/agents/v1/agents/spotterx/sessions/${encodeURIComponent(conversationId)}/query?alt=sse`;
 	const response = await fetchApi(ctx, endpoint, {
-		...spotterXRequestOptions(ctx),
+		...spotterXRequestOptions(),
 		accept: "text/event-stream",
 		json: {
 			input: { parts: [{ text_part: { text: message } }] },
@@ -153,7 +150,7 @@ export async function fetchSpotterXArtifact(
 	},
 ): Promise<string> {
 	const endpoint = `/agents/v1/sessions/${encodeURIComponent(conversationId)}/artifacts/${encodeURIComponent(filename)}?category=${category}`;
-	const response = await fetchApi(ctx, endpoint, spotterXRequestOptions(ctx));
+	const response = await fetchApi(ctx, endpoint, spotterXRequestOptions());
 
 	if (!response.ok) {
 		const errorText = await response.text();
