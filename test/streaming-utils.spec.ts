@@ -45,6 +45,8 @@ function makeMockStorage() {
 
 const INSTANCE_URL = "https://test.thoughtspot.com";
 const CONV_ID = "conv-123";
+// Pinned clock, stamped on answer iframe URLs as `tsmcpCreatedAt`
+const NOW = 1_764_000_000_000;
 
 describe("processSpotter3EventStream", () => {
 	let consoleWarnSpy: ReturnType<typeof vi.spyOn>;
@@ -55,6 +57,7 @@ describe("processSpotter3EventStream", () => {
 		tracingState.span = undefined;
 		consoleWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.spyOn(Date, "now").mockReturnValue(NOW);
 	});
 
 	afterEach(() => {
@@ -380,7 +383,7 @@ describe("processSpotter3EventStream", () => {
 			storage.appendMessages,
 		);
 
-		const expectedIframeUrl = `${INSTANCE_URL}/?tsmcp=true#/embed/conv-assist-answer?sessionId=sess-1&genNo=42&acSessionId=txn-1&acGenNo=7`;
+		const expectedIframeUrl = `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpMessageId=msg-1&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?sessionId=sess-1&genNo=42&acSessionId=txn-1&acGenNo=7`;
 		expect(storage.appendMessagesAndRestartTtl).toHaveBeenCalledWith(CONV_ID, [
 			{
 				is_thinking: false,
@@ -421,7 +424,8 @@ describe("processSpotter3EventStream", () => {
 			storage.appendMessages,
 		);
 
-		const expectedIframeUrl = `${INSTANCE_URL}/?tsmcp=true#/embed/conv-assist-answer?sessionId=sess-2&genNo=1&acSessionId=txn-2&acGenNo=2`;
+		// No item id, so no `tsmcpMessageId`
+		const expectedIframeUrl = `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?sessionId=sess-2&genNo=1&acSessionId=txn-2&acGenNo=2`;
 		expect(storage.appendMessagesAndRestartTtl).toHaveBeenCalledWith(CONV_ID, [
 			{
 				is_thinking: true,
@@ -436,6 +440,29 @@ describe("processSpotter3EventStream", () => {
 				iframe_url: expectedIframeUrl,
 			},
 		]);
+	});
+
+	it("builds no iframe_url for an answer without metadata, and keeps processing the stream", async () => {
+		const storage = makeMockStorage();
+		const line = `data: ${JSON.stringify([{ id: "msg-3", type: "answer" }])}\n`;
+
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.SIMPLIFIED,
+			CONV_ID,
+			makeReader([line]),
+			storage.appendMessages,
+		);
+
+		const [, messages] = storage.appendMessagesAndRestartTtl.mock
+			.calls[0] as any;
+		expect(messages).toHaveLength(1);
+		expect(messages[0]).toMatchObject({ type: "answer", is_thinking: false });
+		expect(messages[0]).not.toHaveProperty("iframe_url");
+		expect(consoleErrorSpy).not.toHaveBeenCalled();
+		expect(tracingState.span?.setStatus).toHaveBeenCalledWith(
+			expect.objectContaining({ code: SpanStatusCode.OK }),
+		);
 	});
 
 	it("parses an error event and stores a text message with the display_message", async () => {
@@ -1223,6 +1250,7 @@ describe("processSpotterXEventStream", () => {
 		tracingState.span = undefined;
 		consoleWarnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 		consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		vi.spyOn(Date, "now").mockReturnValue(NOW);
 	});
 
 	afterEach(() => {
@@ -1559,7 +1587,8 @@ describe("processSpotterXEventStream", () => {
 			answer_title: "Top 10 products",
 			answer_data_source_id: "worksheet-1",
 			answer_query: "top 10 [product] [sales]",
-			iframe_url: `${INSTANCE_URL}/?tsmcp=true#/embed/conv-assist-answer?sessionId=session-1&genNo=1&acSessionId=transaction-1&acGenNo=2`,
+			// SpotterX answers have no message id, so no `tsmcpMessageId`
+			iframe_url: `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?sessionId=session-1&genNo=1&acSessionId=transaction-1&acGenNo=2`,
 		};
 
 		// Builds an SSE stream body from stream items, in the SpotterX envelope format
@@ -1862,6 +1891,11 @@ describe("processSpotterXEventStream", () => {
 
 			it("re-emits a thinking answer as a final answer when a raw_event marker references it", async () => {
 				const storage = makeMockStorage();
+				// The clock moves after the answer is parsed: the re-emitted answer must keep
+				// the time it was first parsed in `tsmcpCreatedAt`
+				vi.spyOn(Date, "now")
+					.mockReturnValueOnce(NOW)
+					.mockReturnValue(NOW + 1);
 
 				await processSimplified(
 					sse(

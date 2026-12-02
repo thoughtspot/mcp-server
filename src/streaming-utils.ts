@@ -45,16 +45,39 @@ async function closeStreamOnFatalError(
 	}
 }
 
+/*
+ * Build the embeddable URL for an answer. The hash carries the answer's session ids, which
+ * expire 8 hours after the answer is created. The `tsmcp*` query params let the Visual Embed
+ * SDK regenerate the answer once they have expired, so the host can store this URL and render
+ * it as-is later:
+ * - `tsmcpConvId`: the conversation that produced the answer
+ * - `tsmcpMessageId`: Spotter 3 only, the answer's message in that conversation. SpotterX
+ *   answers have none and are rebuilt from the recipe keyed by the hash's session ids
+ * - `tsmcpCreatedAt`: when the answer was produced, in epoch milliseconds
+ */
 function buildAnswerIframeUrl(
 	instanceUrl: string,
-	metadata?: {
+	shortLivedAnswerMetadata: {
 		session_id?: string;
 		gen_no?: number;
 		transaction_id?: string;
 		generation_number?: number;
 	},
+	answerReloadMetadata: {
+		conversationId: string;
+		messageId?: string;
+		createdAt: number;
+	},
 ): string {
-	return `${instanceUrl}/?tsmcp=true#/embed/conv-assist-answer?sessionId=${metadata?.session_id}&genNo=${metadata?.gen_no}&acSessionId=${metadata?.transaction_id}&acGenNo=${metadata?.generation_number}`;
+	const queryParams = new URLSearchParams({
+		tsmcp: "true",
+		tsmcpConvId: answerReloadMetadata.conversationId,
+	});
+	if (answerReloadMetadata.messageId) {
+		queryParams.set("tsmcpMessageId", answerReloadMetadata.messageId);
+	}
+	queryParams.set("tsmcpCreatedAt", String(answerReloadMetadata.createdAt));
+	return `${instanceUrl}/?${queryParams}#/embed/conv-assist-answer?sessionId=${shortLivedAnswerMetadata.session_id}&genNo=${shortLivedAnswerMetadata.gen_no}&acSessionId=${shortLivedAnswerMetadata.transaction_id}&acGenNo=${shortLivedAnswerMetadata.generation_number}`;
 }
 
 /*
@@ -214,9 +237,19 @@ export const processSpotter3EventStream = async (
 								answer_title: item.metadata?.title,
 								answer_data_source_id: item.metadata?.worksheet_id,
 								answer_query: item.metadata?.sage_query,
-								...(!suppressIframes && {
-									iframe_url: buildAnswerIframeUrl(instanceUrl, item.metadata),
-								}),
+								// An answer without metadata has no session to embed
+								...(!suppressIframes &&
+									item.metadata && {
+										iframe_url: buildAnswerIframeUrl(
+											instanceUrl,
+											item.metadata,
+											{
+												conversationId,
+												messageId: item.id,
+												createdAt: Date.now(),
+											},
+										),
+									}),
 							});
 						} else if (item.type === "notification") {
 							if (
@@ -726,7 +759,10 @@ export const processSpotterXEventStream = async (
 								answer_data_source_id: nlsAnswer.worksheet_id,
 								answer_query: nlsAnswer.sage_query,
 								...(!suppressIframes && {
-									iframe_url: buildAnswerIframeUrl(instanceUrl, nlsAnswer),
+									iframe_url: buildAnswerIframeUrl(instanceUrl, nlsAnswer, {
+										conversationId,
+										createdAt: Date.now(),
+									}),
 								}),
 							};
 							seenThinkingAnswers.set(callId, answer);

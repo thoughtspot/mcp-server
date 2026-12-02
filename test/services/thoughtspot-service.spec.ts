@@ -634,6 +634,8 @@ describe("thoughtspot-service", () => {
 		});
 
 		it("should call appendStoredMessages with parsed answer messages", async () => {
+			// Pinned clock, stamped on the iframe URL as `tsmcpCreatedAt`
+			vi.spyOn(Date, "now").mockReturnValue(1_764_000_000_000);
 			const encoder = new TextEncoder();
 			const answerEvent = JSON.stringify([
 				{
@@ -692,7 +694,7 @@ describe("thoughtspot-service", () => {
 					answer_title: "Revenue by Region",
 					answer_query: "revenue by region",
 					iframe_url:
-						"https://test.thoughtspot.com/?tsmcp=true#/embed/conv-assist-answer?sessionId=sess-abc&genNo=2&acSessionId=txn-xyz&acGenNo=1",
+						"https://test.thoughtspot.com/?tsmcp=true&tsmcpConvId=conv-123&tsmcpCreatedAt=1764000000000#/embed/conv-assist-answer?sessionId=sess-abc&genNo=2&acSessionId=txn-xyz&acGenNo=1",
 				},
 			]);
 			expect(appendStoredMessages).toHaveBeenLastCalledWith(
