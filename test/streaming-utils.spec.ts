@@ -29,6 +29,10 @@ import {
 } from "../src/metrics/runtime/metrics-recorder";
 import { SpotterResponseFormat } from "../src/services/types";
 import {
+	buildFileId,
+	buildSpotter3FileDownloadUrl,
+	fileExtension,
+	parseFileId,
 	processSpotter3EventStream,
 	processSpotterXEventStream,
 } from "../src/streaming-utils";
@@ -47,6 +51,222 @@ const INSTANCE_URL = "https://test.thoughtspot.com";
 const CONV_ID = "conv-123";
 // Pinned clock, stamped on answer iframe URLs as `tsmcpCreatedAt`
 const NOW = 1_764_000_000_000;
+
+describe("file ids", () => {
+	it("round-trips a conversation id and file id", () => {
+		const fileId = buildFileId("conv-1", "report_20261119_SgGd.csv");
+		expect(parseFileId(fileId)).toEqual({
+			source: "spotter3",
+			conversationId: "conv-1",
+			tsFileId: "report_20261119_SgGd.csv",
+		});
+	});
+
+	it.each([
+		"not-json",
+		"{}",
+		'"report.csv"',
+		"null",
+		// No source, or one this server cannot fetch from.
+		JSON.stringify({ conversation_id: "conv-1", ts_file_id: "report.csv" }),
+		JSON.stringify({
+			source: "other",
+			conversation_id: "c",
+			ts_file_id: "f",
+		}),
+		...[
+			{ conversation_id: "conv-1" },
+			{ conversation_id: "", ts_file_id: "report.csv" },
+			{ conversation_id: "conv-1", ts_file_id: 7 },
+			// Would resolve to another route.
+			{ conversation_id: "..", ts_file_id: "report.csv" },
+			{ conversation_id: ".", ts_file_id: "report.csv" },
+			{ conversation_id: "conv-1", ts_file_id: ".." },
+			{ conversation_id: "a/b", ts_file_id: "report.csv" },
+			{ conversation_id: "conv-1", ts_file_id: "..\\report.csv" },
+		].map((parts) => JSON.stringify({ source: "spotter3", ...parts })),
+	])("rejects %s", (fileId) => {
+		expect(parseFileId(fileId)).toBeUndefined();
+	});
+
+	it("builds a download URL with each id encoded as one path segment", () => {
+		expect(
+			buildSpotter3FileDownloadUrl(
+				"https://ts.example.com",
+				"conv/1",
+				"q3 revenue#1.csv",
+			),
+		).toBe(
+			"https://ts.example.com/conversation/v2/conv%2F1/download/q3%20revenue%231.csv",
+		);
+	});
+
+	it("round-trips a SpotterX file with its artifact version", () => {
+		const fileId = buildFileId("session-1", "q3-revenue.csv", "spotterx", 2);
+		expect(parseFileId(fileId)).toEqual({
+			source: "spotterx",
+			conversationId: "session-1",
+			tsFileId: "q3-revenue.csv",
+			version: 2,
+		});
+	});
+
+	it.each([undefined, -1, 1.5])(
+		"leaves out an artifact version of %s",
+		(version) => {
+			const fileId = buildFileId("session-1", "a.csv", "spotterx", version);
+			expect(JSON.parse(fileId)).not.toHaveProperty("version");
+			expect(parseFileId(fileId)).not.toHaveProperty("version");
+		},
+	);
+
+	it("ignores a version that is not a revision number when parsing", () => {
+		const fileId = JSON.stringify({
+			source: "spotterx",
+			conversation_id: "session-1",
+			ts_file_id: "a.csv",
+			version: "2&category=ASSETS",
+		});
+		expect(parseFileId(fileId)).not.toHaveProperty("version");
+	});
+
+	it.each([
+		["report.csv", "csv"],
+		["Report.PDF", "pdf"],
+		["a.b.png", "png"],
+		["no-extension", ""],
+	])("reads the extension of %s as %j", (fileName, extension) => {
+		expect(fileExtension(fileName)).toBe(extension);
+	});
+});
+
+describe("processSpotter3EventStream file events", () => {
+	const fileEvent = {
+		id: "KjOhAjVxB2th",
+		type: "file",
+		group_id: "mCyEcbkDvf5P",
+		// A conversation id from the event is not trusted over the stream's own.
+		metadata: { conv_id: "another-conversation" },
+		files: [
+			{
+				ts_file_id: "load_time_20261119_082728_SgGd.csv",
+				display_name: "load\\_time.csv",
+				file_type: "csv",
+				created_at: "2026-11-19T08:27:28.422012+00:00",
+			},
+			{ ts_file_id: "Chart_Ab12.PDF" },
+			{ display_name: "no id.csv" },
+		],
+	};
+	const line = `data: ${JSON.stringify([fileEvent])}\n`;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		tracingState.span = undefined;
+	});
+
+	it("drops a file event in the simplified format by default", async () => {
+		const storage = makeMockStorage();
+
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.SIMPLIFIED,
+			CONV_ID,
+			makeReader([line]),
+			storage.appendMessages,
+		);
+
+		expect(storage.appendMessages).toHaveBeenCalledOnce();
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [], true);
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
+			expect.objectContaining({ total_messages_ignored: 1 }),
+		);
+	});
+
+	it("stores one file message per file when files are included", async () => {
+		const storage = makeMockStorage();
+		const recorder: MetricsRecorder = {
+			...NOOP_METRICS_RECORDER,
+			count: vi.fn(),
+		};
+
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.SIMPLIFIED,
+			CONV_ID,
+			makeReader([line]),
+			storage.appendMessages,
+			recorder,
+			false,
+			true,
+		);
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [
+			{
+				is_thinking: false,
+				type: "file",
+				file_id: buildFileId(CONV_ID, "load_time_20261119_082728_SgGd.csv"),
+				file_name: "load_time.csv",
+				file_type: "csv",
+				file_download_url: `${INSTANCE_URL}/conversation/v2/${CONV_ID}/download/load_time_20261119_082728_SgGd.csv`,
+			},
+			{
+				is_thinking: false,
+				type: "file",
+				file_id: buildFileId(CONV_ID, "Chart_Ab12.PDF"),
+				file_name: "Chart_Ab12.PDF",
+				file_type: "pdf",
+				file_download_url: `${INSTANCE_URL}/conversation/v2/${CONV_ID}/download/Chart_Ab12.PDF`,
+			},
+		]);
+		expect(recorder.count).toHaveBeenCalledWith(
+			METRIC_NAMES.upstreamStreamMessagesTotal,
+			1,
+			expect.objectContaining({ message_type: "file" }),
+		);
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
+			expect.objectContaining({
+				total_messages_parsed: 2,
+				total_file_messages_parsed: 2,
+				// The entry with no ts_file_id.
+				total_messages_ignored: 1,
+			}),
+		);
+	});
+
+	it("ignores a file event with no files", async () => {
+		const storage = makeMockStorage();
+		const emptyLine = `data: ${JSON.stringify([{ type: "file" }])}\n`;
+
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.SIMPLIFIED,
+			CONV_ID,
+			makeReader([emptyLine]),
+			storage.appendMessages,
+			undefined,
+			false,
+			true,
+		);
+
+		expect(storage.appendMessages).toHaveBeenCalledOnce();
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [], true);
+	});
+
+	it("passes a file event through unchanged in the raw format", async () => {
+		const storage = makeMockStorage();
+
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.RAW,
+			CONV_ID,
+			makeReader([line]),
+			storage.appendMessages,
+		);
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [fileEvent]);
+	});
+});
 
 describe("processSpotter3EventStream", () => {
 	let consoleWarnSpy: ReturnType<typeof vi.spyOn>;
@@ -1238,6 +1458,143 @@ describe("suppress-iframes", () => {
 			type: "answer",
 			answer_title: "Headcount",
 		});
+	});
+});
+
+describe("processSpotterXEventStream file markers", () => {
+	const sse = (...items: unknown[]) =>
+		items.map((item) => `data: ${JSON.stringify(item)}\n\n`).join("");
+	// The marker rides an event with no content, so only the raw event has it.
+	const fileMarker = (fileRef: Record<string, unknown>) => ({
+		result: { raw_event: { custom_metadata: { ts_file_ref: fileRef } } },
+	});
+	const run = (
+		body: string,
+		storage: ReturnType<typeof makeMockStorage>,
+		includeFiles: boolean,
+		format = SpotterResponseFormat.SIMPLIFIED,
+		recorder?: MetricsRecorder,
+	) =>
+		processSpotterXEventStream(
+			INSTANCE_URL,
+			format,
+			CONV_ID,
+			makeReader([body]),
+			storage.appendMessages,
+			recorder,
+			false,
+			includeFiles,
+		);
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		tracingState.span = undefined;
+	});
+
+	it("drops a file marker when files are not included", async () => {
+		const storage = makeMockStorage();
+
+		await run(
+			sse(fileMarker({ filename: "q3.csv", ref_id: "f1", version: 0 })),
+			storage,
+			false,
+		);
+
+		expect(storage.appendMessages).toHaveBeenCalledOnce();
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [], true);
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith({
+			spotter_response_format: SpotterResponseFormat.SIMPLIFIED,
+			total_messages_parsed: 0,
+			total_text_messages_parsed: 0,
+			total_answer_messages_parsed: 0,
+			total_messages_ignored: 1,
+		});
+	});
+
+	it("stores a file message for each file, once, with the namespace stripped", async () => {
+		const storage = makeMockStorage();
+		const recorder: MetricsRecorder = {
+			...NOOP_METRICS_RECORDER,
+			count: vi.fn(),
+		};
+
+		await run(
+			sse(
+				fileMarker({
+					filename: "files/q3-revenue.csv",
+					ref_id: "f1",
+					version: 0,
+				}),
+				// The same marker again in the turn.
+				fileMarker({
+					filename: "files/q3-revenue.csv",
+					ref_id: "f1",
+					version: 0,
+				}),
+				// A later revision of the same file is a different download.
+				fileMarker({
+					filename: "files/q3-revenue.csv",
+					ref_id: "f1",
+					version: 1,
+				}),
+				// -1 means "unresolved": ask for the latest.
+				fileMarker({ filename: "Chart.PDF", ref_id: "f2", version: -1 }),
+				fileMarker({ ref_id: "f3" }),
+			),
+			storage,
+			true,
+			SpotterResponseFormat.SIMPLIFIED,
+			recorder,
+		);
+
+		const stored = storage.appendMessages.mock.calls
+			.flatMap((call: unknown[]) => call[1] as unknown[])
+			.filter(Boolean);
+		expect(stored).toEqual([
+			{
+				is_thinking: false,
+				type: "file",
+				file_id: buildFileId(CONV_ID, "q3-revenue.csv", "spotterx", 0),
+				file_name: "q3-revenue.csv",
+				file_type: "csv",
+			},
+			{
+				is_thinking: false,
+				type: "file",
+				file_id: buildFileId(CONV_ID, "q3-revenue.csv", "spotterx", 1),
+				file_name: "q3-revenue.csv",
+				file_type: "csv",
+			},
+			{
+				is_thinking: false,
+				type: "file",
+				file_id: buildFileId(CONV_ID, "Chart.PDF", "spotterx"),
+				file_name: "Chart.PDF",
+				file_type: "pdf",
+			},
+		]);
+		expect(recorder.count).toHaveBeenCalledWith(
+			METRIC_NAMES.upstreamStreamMessagesTotal,
+			1,
+			expect.objectContaining({ message_type: "file" }),
+		);
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
+			expect.objectContaining({
+				total_messages_parsed: 3,
+				total_file_messages_parsed: 3,
+				// The repeated marker and the one with no file name.
+				total_messages_ignored: 2,
+			}),
+		);
+	});
+
+	it("passes a file marker through unchanged in the raw format", async () => {
+		const storage = makeMockStorage();
+		const marker = fileMarker({ filename: "q3.csv", ref_id: "f1" });
+
+		await run(sse(marker), storage, true, SpotterResponseFormat.RAW);
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [marker]);
 	});
 });
 
