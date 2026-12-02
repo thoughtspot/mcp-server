@@ -21,7 +21,6 @@ describe("spotter-x-client", () => {
 		orgId: "42",
 		userId: "user-guid-1",
 	};
-	const expectedFuid = "tenant-1.42.user-guid-1";
 
 	let mockConfig: any;
 
@@ -77,7 +76,6 @@ describe("spotter-x-client", () => {
 						"user-agent": "ThoughtSpot-ts-client",
 						Authorization: `Bearer ${mockBearerToken}`,
 						"x-request-id": expect.any(String),
-						"x-thoughtspot-fuid": expectedFuid,
 					},
 					body: expect.any(String),
 				},
@@ -194,7 +192,7 @@ describe("spotter-x-client", () => {
 				json: vi.fn().mockResolvedValue({ session: { id: "session-123" } }),
 			});
 
-			// The client's org must not add the org header; the org travels in the fuid
+			// The client's org must not add the org header
 			await client.createSpotterXConversation({});
 
 			const fetchCall = (fetch as any).mock.calls[0];
@@ -203,7 +201,6 @@ describe("spotter-x-client", () => {
 			expect(headers.Accept).toBe("application/json");
 			expect(headers["user-agent"]).toBe("ThoughtSpot-ts-client");
 			expect(headers.Authorization).toBe(`Bearer ${mockBearerToken}`);
-			expect(headers["x-thoughtspot-fuid"]).toBe(expectedFuid);
 			expect(headers).not.toHaveProperty("x-thoughtspot-orgs");
 		});
 	});
@@ -241,7 +238,6 @@ describe("spotter-x-client", () => {
 						"user-agent": "ThoughtSpot-ts-client",
 						Authorization: `Bearer ${mockBearerToken}`,
 						"x-request-id": expect.any(String),
-						"x-thoughtspot-fuid": expectedFuid,
 					},
 					body: expect.any(String),
 				},
@@ -335,7 +331,7 @@ describe("spotter-x-client", () => {
 				ok: true,
 			});
 
-			// The client's org must not add the org header; the org travels in the fuid
+			// The client's org must not add the org header
 			await client.sendSpotterXMessageStreaming({
 				conversationId: "foo",
 				message: "bar",
@@ -348,7 +344,6 @@ describe("spotter-x-client", () => {
 			expect(headers.Accept).toBe("text/event-stream");
 			expect(headers["user-agent"]).toBe("ThoughtSpot-ts-client");
 			expect(headers.Authorization).toBe(`Bearer ${mockBearerToken}`);
-			expect(headers["x-thoughtspot-fuid"]).toBe(expectedFuid);
 			expect(headers).not.toHaveProperty("x-thoughtspot-orgs");
 		});
 
@@ -407,7 +402,6 @@ describe("spotter-x-client", () => {
 				`${mockInstanceUrl}/agents/v1/sessions/cx%2Fconv-1/artifacts/recipe-session-1-2-json?category=ASSETS`,
 			);
 			expect(init.method).toBe("GET");
-			expect(init.headers["x-thoughtspot-fuid"]).toBe(expectedFuid);
 			expect(init.headers).not.toHaveProperty("x-thoughtspot-orgs");
 		});
 
