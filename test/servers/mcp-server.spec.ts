@@ -225,6 +225,40 @@ describe("MCP Server", () => {
 		});
 	});
 
+	describe("SpotterViz tenant flags", () => {
+		it.each([
+			{ chartSkills: "true", insightTile: true, expected: [true, true] },
+			{ chartSkills: "inherit", insightTile: false, expected: [true, false] },
+			{ chartSkills: "false", insightTile: true, expected: [false, true] },
+			{
+				chartSkills: undefined,
+				insightTile: undefined,
+				expected: [false, false],
+			},
+		])(
+			"reads isChartSkillsEnabled=$chartSkills, isInsightTileEnabled=$insightTile from configInfo",
+			async ({ chartSkills, insightTile, expected }) => {
+				await server.init();
+				const configInfo = (server as any).sessionInfo.configInfo;
+				configInfo.isChartSkillsEnabled = chartSkills;
+				configInfo.isInsightTileEnabled = insightTile;
+
+				expect((server as any).getSpotterVizTenantFlags()).toEqual({
+					isChartSkillsEnabled: expected[0],
+					isInsightTileEnabled: expected[1],
+				});
+			},
+		);
+
+		it("falls back to the legacy defaults without session info", () => {
+			(server as any).sessionInfo = undefined;
+			expect((server as any).getSpotterVizTenantFlags()).toEqual({
+				isChartSkillsEnabled: true,
+				isInsightTileEnabled: false,
+			});
+		});
+	});
+
 	describe("List Tools", () => {
 		it("should return all available tools", async () => {
 			await server.init();
