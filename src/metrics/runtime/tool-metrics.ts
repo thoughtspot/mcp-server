@@ -20,6 +20,8 @@ export const UPSTREAM_OPERATION_NAMES = {
 	sendAgentConversationMessageStreaming:
 		"send_agent_conversation_message_streaming",
 	loadAgentConversationAnswer: "load_agent_conversation_answer",
+	fetchAgentArtifact: "fetch_agent_artifact",
+	remintAgentAnswer: "remint_agent_answer",
 	importMetadataTml: "import_metadata_tml",
 	searchMetadata: "search_metadata",
 	searchObjects: "search_objects",
@@ -41,6 +43,7 @@ export type UpstreamStreamMessageType =
 	| "text_chunk"
 	| "answer"
 	| "step_notification"
+	| "question"
 	| "error"
 	| "raw_untyped";
 

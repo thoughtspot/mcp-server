@@ -235,14 +235,9 @@ describe("thoughtspot-service", () => {
 	});
 
 	describe("createSpotterXConversation", () => {
-		const spotterXClient = {
-			...mockClient,
-			tenantId: "tenant-1",
-			orgId: "42",
-			userId: "user-guid-1",
-		};
+		const spotterXClient = { ...mockClient };
 
-		it("passes the client identity, data source and liveboard to the client", async () => {
+		it("passes the settings and data source to the client", async () => {
 			spotterXClient.createSpotterXConversation = vi
 				.fn()
 				.mockResolvedValue({ conversation_id: "conv-x" });
@@ -252,17 +247,12 @@ describe("thoughtspot-service", () => {
 				true,
 				false,
 				"worksheet-123",
-				"lb-123",
 			);
 
 			expect(spotterXClient.createSpotterXConversation).toHaveBeenCalledWith({
 				isSpotterDataSourceDiscoveryEnabled: true,
 				isSpotterChatHistoryEnabled: false,
-				tenantId: "tenant-1",
-				orgId: "42",
-				userId: "user-guid-1",
 				dataSourceId: "worksheet-123",
-				liveboardId: "lb-123",
 			});
 			expect(result).toEqual({ conversation_id: "conv-x" });
 		});
@@ -644,6 +634,8 @@ describe("thoughtspot-service", () => {
 		});
 
 		it("should call appendStoredMessages with parsed answer messages", async () => {
+			// Pinned clock, stamped on the iframe URL as `tsmcpCreatedAt`
+			vi.spyOn(Date, "now").mockReturnValue(1_764_000_000_000);
 			const encoder = new TextEncoder();
 			const answerEvent = JSON.stringify([
 				{
@@ -702,7 +694,7 @@ describe("thoughtspot-service", () => {
 					answer_title: "Revenue by Region",
 					answer_query: "revenue by region",
 					iframe_url:
-						"https://test.thoughtspot.com/?tsmcp=true#/embed/conv-assist-answer?sessionId=sess-abc&genNo=2&acSessionId=txn-xyz&acGenNo=1",
+						"https://test.thoughtspot.com/?tsmcp=true&tsmcpConvId=conv-123&tsmcpCreatedAt=1764000000000#/embed/conv-assist-answer?sessionId=sess-abc&genNo=2&acSessionId=txn-xyz&acGenNo=1",
 				},
 			]);
 			expect(appendStoredMessages).toHaveBeenLastCalledWith(
@@ -791,12 +783,7 @@ describe("thoughtspot-service", () => {
 	});
 
 	describe("sendSpotterXMessageStreaming", () => {
-		const spotterXClient = {
-			...mockClient,
-			tenantId: "tenant-1",
-			orgId: "42",
-			userId: "user-guid-1",
-		};
+		const spotterXClient = { ...mockClient };
 
 		const makeStreamReader = (chunks: string[]) => {
 			const encoder = new TextEncoder();
@@ -819,7 +806,7 @@ describe("thoughtspot-service", () => {
 			return reader;
 		};
 
-		it("passes the client identity, conversation and message to the client", async () => {
+		it("passes the conversation and message to the client", async () => {
 			mockStreamingResponse();
 			const service = new ThoughtSpotService(spotterXClient);
 
@@ -831,12 +818,36 @@ describe("thoughtspot-service", () => {
 			);
 
 			expect(spotterXClient.sendSpotterXMessageStreaming).toHaveBeenCalledWith({
-				tenantId: "tenant-1",
-				orgId: "42",
-				userId: "user-guid-1",
 				conversationId: "conv-x",
 				message: "Show me revenue",
 			});
+			expect(
+				spotterXClient.sendSpotterXMessageStreaming.mock.calls[0][0]
+					.liveboardContext,
+			).toBeUndefined();
+		});
+
+		it("passes the liveboard context through to the client", async () => {
+			mockStreamingResponse();
+			const service = new ThoughtSpotService(spotterXClient);
+			const liveboardContext = {
+				liveboardId: "lb-123",
+				bachSession: { transactionId: "txn-1", generationNumber: "3" },
+			};
+
+			await service.sendSpotterXMessageStreaming(
+				"conv-x",
+				"Show me revenue",
+				SpotterResponseFormat.RAW,
+				vi.fn().mockResolvedValue(undefined),
+				undefined,
+				false,
+				liveboardContext,
+			);
+
+			expect(spotterXClient.sendSpotterXMessageStreaming).toHaveBeenCalledWith(
+				expect.objectContaining({ liveboardContext }),
+			);
 		});
 
 		it("appends additionalContext to the message when provided", async () => {

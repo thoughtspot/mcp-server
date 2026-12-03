@@ -306,16 +306,6 @@ export const CreateAnalysisSessionSpotter3InputSchema = z.object({
 		),
 });
 
-export const CreateAnalysisSessionSpotterXInputSchema =
-	CreateAnalysisSessionSpotter3InputSchema.extend({
-		dashboard_id: z
-			.string()
-			.optional()
-			.describe(
-				'The ID of the dashboard to ask questions about. You can provide this when the user has specified or confirmed a dashboard, or when context makes a particular dashboard obvious. You can find dashboards with the `search_objects` tool. A valid ID follows the following format: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" (for example, "de1b3cfd-1725-400a-b6c7-0cd0f2b70bf1"). If you only have the dashboard name but not the ID, you can search for it using the `search_objects` tool.',
-			),
-	});
-
 export const CreateAnalysisSessionOutputSchema = z.object({
 	analytical_session_id: z
 		.string()
@@ -341,6 +331,16 @@ export const SendSessionMessageInputSchema = z.object({
 		),
 });
 
+export const SendSessionMessageSpotterXInputSchema =
+	SendSessionMessageInputSchema.extend({
+		dashboard_id: z
+			.string()
+			.optional()
+			.describe(
+				'The ID of a dashboard to ask questions about in this message. You can provide this when the user has specified or confirmed a dashboard, or when context makes a particular dashboard obvious. A valid ID follows the following format: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" (for example, "de1b3cfd-1725-400a-b6c7-0cd0f2b70bf1"). If you only have the dashboard name but not the ID, you can search for it using the `search_objects` tool.',
+			),
+	});
+
 export const SendSessionMessageOutputSchema = z.object({
 	success: z
 		.boolean()
@@ -357,9 +357,9 @@ export const GetSessionUpdatesInputSchema = z.object({
 
 export const ConversationUpdateSchema = z.object({
 	type: z
-		.enum(["text", "text_chunk", "answer", "step_notification"])
+		.enum(["text", "text_chunk", "answer", "step_notification", "question"])
 		.describe(
-			"The type of update: `text` or `text_chunk` for a natural language message from the Analytics Agent, `answer` for a query result, or `step_notification` to announce key progress steps which the Agent is working through. Determines which other fields are populated.",
+			"The type of update: `text` or `text_chunk` for a natural language message from the Analytics Agent, `answer` for a query result, `step_notification` to announce key progress steps which the Agent is working through, or `question` when the Agent needs input from the user before it can continue. Determines which other fields are populated.",
 		),
 	is_thinking: z
 		.boolean()
@@ -370,7 +370,25 @@ export const ConversationUpdateSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			"The text content of the message. Only present when `type` is `text`, `text_chunk`, or `step_notification`. If `type` is `text_chunk`, concatenate the chunks of text together in the order received to form the complete message. If `type` is `step_notification`, the text will describe the step the Analytics Agent is currently working on, and is not meant to be concatenated with other text-based events.",
+			"The text content of the message. Only present when `type` is `text`, `text_chunk`, `step_notification`, or `question`. If `type` is `text_chunk`, concatenate the chunks of text together in the order received to form the complete message. If `type` is `step_notification`, the text will describe the step the Analytics Agent is currently working on, and is not meant to be concatenated with other text-based events. If `type` is `question`, the text is a question the Analytics Agent needs the user to answer before it can continue. Show the question and its `options` to the user, then send the user's answer as a followup message with the `send_session_message` tool.",
+		),
+	options: z
+		.array(z.string())
+		.optional()
+		.describe(
+			"The suggested answers to the question. Only present when `type` is `question`. May be empty, in which case the user should answer in their own words.",
+		),
+	multi_select: z
+		.boolean()
+		.optional()
+		.describe(
+			"Whether the user may choose more than one of the `options`. Only present when `type` is `question`.",
+		),
+	allow_free_text: z
+		.boolean()
+		.optional()
+		.describe(
+			"Whether the user may answer with something other than the listed `options`. Only present when `type` is `question`.",
 		),
 	answer_id: z
 		.string()
@@ -400,7 +418,7 @@ export const ConversationUpdateSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			"An embeddable URL for displaying the answer as an interactive visualization. Only present when `type` is `answer`, and only if embedded visualizations are enabled for this connection. If your environment supports iframes, you can use this URL as-is (do not modify it) to display an interactive chart or table. If your environment does not support iframes, you can modify the link (remove `?tsmcp=true` if present) and share it with the user to let them view the interactive visualization in a browser.",
+			"An embeddable URL for displaying the answer as an interactive visualization. Only present when `type` is `answer`, and only if embedded visualizations are enabled for this connection. If your environment supports iframes, you can use this URL as-is (do not modify it) to display an interactive chart or table. The URL can be stored and displayed again later: when it is rendered with the ThoughtSpot Visual Embed SDK, an answer older than its session lifetime is regenerated automatically. If your environment does not support iframes, you can share this URL unchanged with the user as a link to view the interactive visualization in a browser.",
 		),
 });
 
@@ -1281,15 +1299,15 @@ export const toolDefinitionsV5 = [
 	getDashboardStatusToolDefinition,
 ];
 
-// CreateAnalysisSession has a slightly different contract for SpotterX
-export const createAnalysisSessionToolDefinitionSpotterX = {
-	name: ToolName.CreateAnalysisSession,
+// SendSessionMessage has a slightly different contract for SpotterX
+export const sendSessionMessageToolDefinitionSpotterX = {
+	name: ToolName.SendSessionMessage,
 	description:
-		"Start an analytical session with the Analytics Agent. This is the first step in a three-step workflow: create a session, send a message, then poll for updates. You do not need to find a data source first: by default the Agent selects one automatically from the question. Once created, you can use the returned `analytical_session_id` to send analytical questions via `send_session_message` and retrieve answers via `get_session_updates`. Sessions are conversational, so you can ask follow-up questions in the same session without creating a new one. Using a single analytical session is preferable, because it reuses the same data source selection. You can also create an analysis session in the context of a dashboard or visualization within a dashboard, to ask questions about that content. When the user's intent is to create a dashboard, use the first message in this session to plan: ask the Analytics Agent what data and metrics are available for the topic, what trends or breakdowns would be most meaningful, and what chart types best fit the data. Use the Agent's response to form a dashboard plan before requesting any specific charts.",
-	inputSchema: z.toJSONSchema(CreateAnalysisSessionSpotterXInputSchema),
-	outputSchema: z.toJSONSchema(CreateAnalysisSessionOutputSchema),
+		"Send a message to a session with the Analytics Agent. The Agent may take some time to think and generate a response, so the response will not be returned immediately. Instead, you can use the `get_session_updates` tool to query for the latest updates on the session. After the Agent finishes responding (when `get_session_updates` returns `is_done: true`), you can send another message to the same session to ask follow-up questions without creating a new session. Do not send a new message until the Agent has finished responding to the previous message (when `get_session_updates` returns `is_done: true`). You can also send a message in the context of a dashboard by providing `dashboard_id`, to ask questions about that dashboard or a visualization within it. If sending followup messages, include the same `dashboard_id` for subsequent requests. If the user wants to create a dashboard, do not send a message with that request; instead use the `create_dashboard` tool.",
+	inputSchema: z.toJSONSchema(SendSessionMessageSpotterXInputSchema),
+	outputSchema: z.toJSONSchema(SendSessionMessageOutputSchema),
 	annotations: {
-		title: "Create Analysis Session",
+		title: "Send Analysis Session Message",
 		readOnlyHint: true,
 		destructiveHint: false,
 		openWorldHint: false,

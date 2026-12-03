@@ -13,6 +13,7 @@ import {
 } from "../metrics/runtime/metrics-recorder";
 import type { ToolMetricApiSurface } from "../metrics/runtime/tool-metrics";
 import { WithSpan } from "../metrics/tracing/tracing-utils";
+import { parseAnswerId } from "../services/answer-id-utils";
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
@@ -30,6 +31,7 @@ import type {
 	ModelStreamSink,
 	ModelUpdate,
 } from "../services/clients/spotter-model/spotter-model-types";
+import { SpotterXAnswerAccessDeniedError } from "../services/clients/spotter-x/spotter-x-client";
 import type {
 	DataSource,
 	ThoughtSpotService,
@@ -52,7 +54,6 @@ import {
 	findTaskDashboardMismatch,
 	invalidAnswerIdResult,
 	parseAnswerIds,
-	parseAnswerReloadIds,
 	resolveTaskDashboard,
 	runDashboardWork,
 } from "../spotterviz/dashboard-tools";
@@ -60,9 +61,9 @@ import { UPSTREAM_CALL_TIMEOUT_MS, withTimeout } from "../spotterviz/timeouts";
 import type { StorageServiceClient } from "../storage-service/storage-service";
 import { McpServerError } from "../utils";
 import { BaseMCPServer, type Context } from "./mcp-server-base";
+import { getOrCreateLiveboardBachSession } from "./spotter-chat-utils";
 import {
 	CreateAnalysisSessionSpotter3InputSchema,
-	CreateAnalysisSessionSpotterXInputSchema,
 	CreateDashboardInputSchema,
 	CreateDashboardLegacyInputSchema,
 	CreateLiveboardSchema,
@@ -82,40 +83,18 @@ import {
 	SearchObjectsInputSchema,
 	SendModelMessageInputSchema,
 	SendSessionMessageInputSchema,
+	SendSessionMessageSpotterXInputSchema,
 	SwitchOrgInputSchema,
 	ToolName,
-	createAnalysisSessionToolDefinitionSpotterX,
+	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
+import { recordGetDataFailure } from "./upstream-error-utils";
 import {
 	type VersionConfig,
 	resolveApiVersion,
 	resolveApiVersionMetrics,
 } from "./version-registry";
 
-// Condense a verbose upstream error into one user-facing line: ThoughtSpot's
-// external message when present, else a generic status line — dropping the
-// internal debug/stacktrace blob that a raw 500 body carries.
-function summarizeUpstreamError(error: unknown): string {
-	const raw = error instanceof Error ? error.message : String(error);
-	const status = raw.match(/status (\d{3})/)?.[1];
-	const generic = status
-		? `ThoughtSpot returned an error (status ${status})`
-		: raw;
-	const jsonAt = raw.indexOf("{");
-	if (jsonAt === -1) {
-		return generic;
-	}
-	try {
-		const msg = JSON.parse(raw.slice(jsonAt))?.error?.message;
-		const external =
-			msg && typeof msg === "object" ? msg.errorMessageExternal : msg;
-		return typeof external === "string" && external.trim()
-			? external.trim().replace(/\s+/g, " ")
-			: generic;
-	} catch {
-		return generic;
-	}
-}
 export class MCPServer extends BaseMCPServer {
 	private activeOrgId: string | undefined;
 	private activeOrgToken: string | undefined;
@@ -482,16 +461,16 @@ export class MCPServer extends BaseMCPServer {
 		let tools = [...versionConfig.tools];
 
 		// If the cluster is using SpotterX and all required flags are enabled, then replace the
-		// Spotter 3 CreateAnalysisSession tool with the SpotterX version
+		// Spotter 3 SendSessionMessage tool with the SpotterX version
 		if (versionConfig.version.includes("beta") && this.isSpotterXEnabled()) {
 			const toolIdxToReplace = tools.findIndex(
-				(tool) => tool.name === ToolName.CreateAnalysisSession,
+				(tool) => tool.name === ToolName.SendSessionMessage,
 			);
 			if (toolIdxToReplace !== -1) {
 				tools.splice(
 					toolIdxToReplace,
 					1,
-					createAnalysisSessionToolDefinitionSpotterX,
+					sendSessionMessageToolDefinitionSpotterX,
 				);
 			}
 		}
@@ -924,21 +903,14 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		recorder: MetricsRecorder,
 	) {
 		const span = trace.getSpan(context.active());
-		const { data_source_id, dashboard_id } =
-			CreateAnalysisSessionSpotterXInputSchema.parse(request.params.arguments);
+		const { data_source_id } = CreateAnalysisSessionSpotter3InputSchema.parse(
+			request.params.arguments,
+		);
 		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
-		span?.setAttribute("dashboard_id", dashboard_id ?? "(none)");
 
-		if (
-			!data_source_id &&
-			!dashboard_id &&
-			!this.isSpotterDataSourceDiscoveryEnabled()
-		) {
-			return this.createErrorResponse(
-				"This ThoughtSpot instance does not select a data source automatically, so either `data_source_id` or `dashboard_id` is required. Find data sources or dashboards using `search_objects` tool.",
-				"Create analysis session rejected: no data_source_id/dashboard_id and data source discovery is disabled",
-			);
-		}
+		// No data source or auto mode check here unlike Spotter 3. This is because in SpotterX we
+		// may be creating a session to chat about a liveboard, and dashboard_id is only passed
+		// later via send_session_message.
 
 		let response: AgentConversation;
 		try {
@@ -948,7 +920,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				this.isSpotterDataSourceDiscoveryEnabled(),
 				this.isSpotterChatHistoryEnabled(),
 				data_source_id,
-				dashboard_id,
 			);
 		} catch (error) {
 			if (this.apiErrorStatus(error) !== 401) {
@@ -994,6 +965,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		);
 		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
 
+		// A data source is required if auto mode is not available on the cluster
 		if (!data_source_id && !this.isSpotterDataSourceDiscoveryEnabled()) {
 			return this.createErrorResponse(
 				"This ThoughtSpot instance does not select a data source automatically, so `data_source_id` is required. Find data sources using `search_objects` tool.",
@@ -1039,14 +1011,15 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		recorder: MetricsRecorder = NOOP_METRICS_RECORDER,
 	) {
 		const span = trace.getSpan(context.active());
-		const { analytical_session_id, message, additional_context } =
-			SendSessionMessageInputSchema.parse(request.params.arguments);
+		const { analytical_session_id, message, additional_context, dashboard_id } =
+			SendSessionMessageSpotterXInputSchema.parse(request.params.arguments);
 		recorder.setAnalyticsContext({
 			analyticalSessionId: analytical_session_id,
 		});
 		span?.setAttributes({
 			analytical_session_id,
 			has_additional_context: !!additional_context,
+			dashboard_id: dashboard_id ?? "(none)",
 		});
 
 		const storageService = await this.getStorageService();
@@ -1064,9 +1037,22 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 
 		try {
-			await this.getThoughtSpotService(recorder, {
+			const thoughtSpotService = this.getThoughtSpotService(recorder, {
 				analyticalSessionId: analytical_session_id,
-			}).sendSpotterXMessageStreaming(
+			});
+			const liveboardContext = dashboard_id
+				? {
+						liveboardId: dashboard_id,
+						bachSession: await getOrCreateLiveboardBachSession(
+							storageService,
+							thoughtSpotService,
+							analytical_session_id,
+							dashboard_id,
+						),
+					}
+				: undefined;
+
+			await thoughtSpotService.sendSpotterXMessageStreaming(
 				analytical_session_id,
 				message,
 				this.ctx.props.enableRawSessionUpdates
@@ -1075,6 +1061,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				storageService.appendMessages.bind(storageService),
 				additional_context,
 				!!this.ctx.props.suppressIframes,
+				liveboardContext,
 			);
 		} catch (error) {
 			console.error("Error sending message to SpotterX conversation:", error);
@@ -1648,7 +1635,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		maxRows: number | undefined,
 		recorder: MetricsRecorder,
 	) {
-		const [answer] = parseAnswerIds([{ answer_id: answerId, title: "" }]) ?? [];
+		const answer = parseAnswerId(answerId);
 		if (!answer) {
 			return this.createErrorResponse(
 				'Invalid answer_id for object_type ANALYTICS_AGENT_ANSWER. Pass the `answer_id` returned from the "get_session_updates" tool verbatim.',
@@ -1668,24 +1655,26 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			let result: GetDataResult;
 			try {
 				result = await fetchRows(
-					answer.session_identifier,
-					answer.generation_number,
+					answer.sessionIdentifier,
+					answer.generationNumber,
 				);
 			} catch (error) {
 				// The answer's session ids expire after about 8 hours. Load it again
 				// through its conversation for fresh ids, unless auth was the problem.
 				// A CSV that won't parse is not an expiry, so don't re-run the query for it.
-				const reload = parseAnswerReloadIds(answerId);
 				const status = this.apiErrorStatus(error);
 				if (
-					!reload ||
 					error instanceof SpotterAnswerCsvError ||
 					status === 401 ||
 					status === 403
 				) {
 					throw error;
 				}
-				const fresh = await service.reloadSpotterAnswer(reload);
+				if (!answer.reload) {
+					console.error("No answer reload ids in answer_id:", answerId);
+					throw error;
+				}
+				const fresh = await service.reloadSpotterAnswer(answer.reload);
 				result = await fetchRows(
 					fresh.sessionIdentifier,
 					fresh.generationNumber,
@@ -1707,12 +1696,19 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				throw error;
 			}
 			const hint =
-				status === 403
-					? "You may not have permission to download this answer's data."
-					: "The answer's conversation may have expired; ask the Analytics Agent the question again and pass the new answer's `answer_id`.";
+				error instanceof SpotterXAnswerAccessDeniedError
+					? "You no longer have access to the data model behind this answer."
+					: status === 403
+						? "You may not have permission to download this answer's data."
+						: "The answer's conversation may have expired; ask the Analytics Agent the question again and pass the new answer's `answer_id`.";
+			const { summary, statusMessage } = recordGetDataFailure(
+				error,
+				status,
+				"get_data (ANALYTICS_AGENT_ANSWER)",
+			);
 			return this.createErrorResponse(
-				`Failed to fetch answer data: ${summarizeUpstreamError(error)}. ${hint}`,
-				"get_data (ANALYTICS_AGENT_ANSWER) failed",
+				`Failed to fetch answer data: ${summary}. ${hint}`,
+				statusMessage,
 			);
 		}
 	}
@@ -1764,14 +1760,16 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		} catch (error) {
 			// Let a 401 propagate to the central reauth handler in callTool, which
 			// returns an explicit "reauthenticate" message.
-			if (this.apiErrorStatus(error) === 401) {
+			const status = this.apiErrorStatus(error);
+			if (status === 401) {
 				throw error;
 			}
 			// Surface a condensed upstream message (external text + status), not the
 			// raw debug/stacktrace blob a 500 body carries.
+			const { summary, statusMessage } = recordGetDataFailure(error, status);
 			return this.createErrorResponse(
-				`Failed to fetch object data: ${summarizeUpstreamError(error)}`,
-				"get_data failed",
+				`Failed to fetch object data: ${summary}`,
+				statusMessage,
 			);
 		}
 	}
