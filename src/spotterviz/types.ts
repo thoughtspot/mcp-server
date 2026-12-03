@@ -5,6 +5,23 @@
  * concept; the types below are SpotterViz-specific.
  */
 
+/**
+ * Cluster feature flags Aurora reads from the `/init` body's `tenant_flags`. Aurora cannot look
+ * these up itself, so they must mirror what the Liveboard UI sends or tools go missing.
+ */
+export interface SpotterVizTenantFlags {
+	/** Sent as `enable_charting_skill`. */
+	isChartSkillsEnabled: boolean;
+	/** Sent as `is_insight_tile_enabled`; Aurora hides its insight tile tools without it. */
+	isInsightTileEnabled: boolean;
+}
+
+/** Used when session info is unavailable: the values this server sent before it read flags. */
+export const DEFAULT_SPOTTERVIZ_TENANT_FLAGS: SpotterVizTenantFlags = {
+	isChartSkillsEnabled: true,
+	isInsightTileEnabled: false,
+};
+
 export interface AuroraSessionInitResult {
 	auroraSessionId: string;
 	jwtToken: string;

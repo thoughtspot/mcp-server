@@ -7,13 +7,19 @@ import type { BachSession } from "../services/types";
  * itself — so we just call `<instanceUrl>/aurora/<path>` with the user's bearer token.
  */
 import { TimeoutError, UPSTREAM_CALL_TIMEOUT_MS } from "./timeouts";
-import type { AuroraSessionContext, AuroraSessionInitResult } from "./types";
+import {
+	type AuroraSessionContext,
+	type AuroraSessionInitResult,
+	DEFAULT_SPOTTERVIZ_TENANT_FLAGS,
+	type SpotterVizTenantFlags,
+} from "./types";
 
 export class SpotterVizClient {
 	constructor(
 		readonly instanceUrl: string,
 		private readonly bearerToken: string,
 		private readonly locale: string = "en-US",
+		private readonly tenantFlags: SpotterVizTenantFlags = DEFAULT_SPOTTERVIZ_TENANT_FLAGS,
 	) {}
 
 	/**
@@ -60,7 +66,8 @@ export class SpotterVizClient {
 					locale: this.locale,
 					starter_prompts: [],
 					tenant_flags: {
-						enable_charting_skill: true,
+						enable_charting_skill: this.tenantFlags.isChartSkillsEnabled,
+						is_insight_tile_enabled: this.tenantFlags.isInsightTileEnabled,
 					},
 				}),
 			});

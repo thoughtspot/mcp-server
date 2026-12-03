@@ -33,6 +33,10 @@ import { ThoughtSpotService } from "../services/thoughtspot-service";
 import type { SessionInfo } from "../services/types";
 import { SpotterVizClient } from "../spotterviz/spotterviz-client";
 import { SpotterVizService } from "../spotterviz/spotterviz-service";
+import {
+	DEFAULT_SPOTTERVIZ_TENANT_FLAGS,
+	type SpotterVizTenantFlags,
+} from "../spotterviz/types";
 import { OrgStorageServiceClient } from "../storage-service/org-storage-service";
 import { StorageServiceClient } from "../storage-service/storage-service";
 import type { Props } from "../utils";
@@ -157,6 +161,28 @@ export abstract class BaseMCPServer extends Server {
 			return false;
 		}
 		return this.sessionInfo.configInfo?.isSpotterXEnabled === true;
+	}
+
+	/**
+	 * The cluster flags SpotterViz forwards to Aurora's `/init`, read the way the Liveboard UI
+	 * reads them. Aurora only exposes some tools (e.g. insight tiles) when these say so.
+	 */
+	protected getSpotterVizTenantFlags(): SpotterVizTenantFlags {
+		if (!this.sessionInfo) {
+			console.warn(
+				"Session info not available when reading SpotterViz tenant flags",
+			);
+			return DEFAULT_SPOTTERVIZ_TENANT_FLAGS;
+		}
+		const { isChartSkillsEnabled, isInsightTileEnabled } =
+			this.sessionInfo.configInfo ?? {};
+		return {
+			// "inherit" follows SpotterViz, which is on if we got here.
+			isChartSkillsEnabled: ["true", "inherit"].includes(
+				String(isChartSkillsEnabled),
+			),
+			isInsightTileEnabled: isInsightTileEnabled === true,
+		};
 	}
 
 	/**
@@ -385,7 +411,12 @@ export abstract class BaseMCPServer extends Server {
 			// Aurora must get the same token as every other upstream call: the grant's
 			// accessToken is frozen at login and 401s once it expires (~24h), even
 			// while the kept-warm token is still valid.
-			new SpotterVizClient(this.ctx.props.instanceUrl, this.getActiveToken()),
+			new SpotterVizClient(
+				this.ctx.props.instanceUrl,
+				this.getActiveToken(),
+				undefined,
+				this.getSpotterVizTenantFlags(),
+			),
 			recorder,
 		);
 	}

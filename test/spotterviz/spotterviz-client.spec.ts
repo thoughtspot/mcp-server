@@ -70,7 +70,10 @@ describe("SpotterVizClient", () => {
 			});
 			expect(body.locale).toBe("en-US");
 			expect(body.starter_prompts).toEqual([]);
-			expect(body.tenant_flags).toEqual({ enable_charting_skill: true });
+			expect(body.tenant_flags).toEqual({
+				enable_charting_skill: true,
+				is_insight_tile_enabled: false,
+			});
 
 			expect(result).toEqual({
 				auroraSessionId: "aurora-sess-1",
@@ -93,6 +96,28 @@ describe("SpotterVizClient", () => {
 
 			const body = JSON.parse((fetch as any).mock.calls[0][1].body);
 			expect(body.locale).toBe("fr-FR");
+		});
+
+		it("forwards the cluster's tenant flags to /init", async () => {
+			(fetch as any).mockResolvedValue(
+				makeJsonResponse({
+					success: true,
+					session_id: "s",
+					jwt_token: "j",
+				}),
+			);
+
+			const client = new SpotterVizClient(INSTANCE_URL, BEARER, undefined, {
+				isChartSkillsEnabled: false,
+				isInsightTileEnabled: true,
+			});
+			await client.createAuroraSession(bachSession);
+
+			const body = JSON.parse((fetch as any).mock.calls[0][1].body);
+			expect(body.tenant_flags).toEqual({
+				enable_charting_skill: false,
+				is_insight_tile_enabled: true,
+			});
 		});
 
 		it("sends Authorization, user-agent override, and JSON Accept", async () => {
