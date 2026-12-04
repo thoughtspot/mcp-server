@@ -389,6 +389,24 @@ describe("spotter-3-client", () => {
 			expect(init.headers["x-requested-by"]).toBe("ThoughtSpot");
 		});
 
+		it("stops at a fixed depth instead of overflowing the stack", async () => {
+			let deep: unknown = { id: "too-deep", versions: [{}, {}] };
+			for (let i = 0; i < 100000; i++) deep = { child: deep };
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({
+					messages: [{ id: "edited", versions: [{}, {}] }],
+					nodes: deep,
+				}),
+			});
+
+			const result = await client.fetchSpotter3EditedMessageIds({
+				conversationId: "c",
+			});
+
+			expect([...result]).toEqual(["edited"]);
+		});
+
 		it("throws a ThoughtSpotApiError with the status on failure", async () => {
 			(fetch as any).mockResolvedValue({
 				ok: false,
