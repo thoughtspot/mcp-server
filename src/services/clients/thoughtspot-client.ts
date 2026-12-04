@@ -22,6 +22,7 @@ import { fetchOrgBearerToken, listOrgs } from "./orgs/orgs-client";
 import { searchObjects } from "./search-objects/search-objects-client";
 import {
 	createSpotter3Conversation,
+	fetchSpotter3EditedMessageIds,
 	loadSpotter3Answer,
 	sendSpotter3MessageStreaming,
 } from "./spotter-3/spotter-3-client";
@@ -135,6 +136,12 @@ export class ThoughtSpotClient extends ThoughtSpotRestApi {
 
 	loadSpotter3Answer(params: Params<typeof loadSpotter3Answer>) {
 		return loadSpotter3Answer(this.ctx, params);
+	}
+
+	fetchSpotter3EditedMessageIds(
+		params: Params<typeof fetchSpotter3EditedMessageIds>,
+	) {
+		return fetchSpotter3EditedMessageIds(this.ctx, params);
 	}
 
 	createSpotterXConversation(

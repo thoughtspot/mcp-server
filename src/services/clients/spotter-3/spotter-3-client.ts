@@ -153,3 +153,50 @@ export async function loadSpotter3Answer(
 	}
 	return { sessionIdentifier, generationNumber };
 }
+
+/*
+ * The ids of the messages in a Spotter3 conversation that have more than one version.
+ * Editing an answer (in Spotter or in an MCP answer frame) saves the edit as a new version
+ * of its message, so these are the answers that may have changed since they were handed
+ * out. Reading the conversation does not run any query, unlike loading an answer.
+ */
+export async function fetchSpotter3EditedMessageIds(
+	ctx: ClientContext,
+	{ conversationId }: { conversationId: string },
+): Promise<Set<string>> {
+	const endpoint = `/conversation/v2/${encodeURIComponent(conversationId)}`;
+	const response = await fetchApi(ctx, endpoint, {
+		headers: { "x-requested-by": "ThoughtSpot" },
+	});
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		throw new ThoughtSpotApiError(
+			response.status,
+			"getAgentConversation",
+			errorText,
+		);
+	}
+
+	// Messages sit in a tree of nodes (one branch per edit of a user prompt), so walk
+	// all of it rather than assume where they are.
+	const edited = new Set<string>();
+	const visit = (value: unknown) => {
+		if (Array.isArray(value)) {
+			for (const item of value) visit(item);
+			return;
+		}
+		if (!value || typeof value !== "object") return;
+		const { id, versions } = value as { id?: unknown; versions?: unknown };
+		if (
+			typeof id === "string" &&
+			Array.isArray(versions) &&
+			versions.length > 1
+		) {
+			edited.add(id);
+		}
+		for (const child of Object.values(value)) visit(child);
+	};
+	visit(await response.json());
+	return edited;
+}
