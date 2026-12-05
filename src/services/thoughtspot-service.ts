@@ -65,6 +65,10 @@ import type {
 	SpotterResponseFormat,
 } from "./types";
 
+// How long to wait, before sending a Spotter 3 message, for the list of the files the
+// conversation already has. Past this the message is sent without file recovery.
+export const SPOTTER3_FILE_BASELINE_TIMEOUT_MS = 3_000;
+
 type ThoughtSpotServiceMetricsOptions = {
 	recorder?: MetricsRecorder;
 	metricsEnv?: MetricsEnvLike;
@@ -379,29 +383,43 @@ export class ThoughtSpotService {
 
 	/**
 	 * Reads a Spotter 3 conversation's file ids now, and returns a lookup for the files
-	 * added after this point that are not in `announced`. The lookup finds nothing when the
-	 * first read failed: without it, every file in the conversation would look new.
+	 * added after this point that are not in `announced`. Call it before sending the
+	 * message: the first read is awaited, so a file this turn produces can't land in it.
+	 * The lookup finds nothing when that read failed or took too long: without it, every
+	 * file in the conversation would look new.
 	 */
-	private spotter3UnannouncedFileFinder(
+	private async spotter3UnannouncedFileFinder(
 		conversationId: string,
-	): FindUnannouncedSpotter3Files {
+	): Promise<FindUnannouncedSpotter3Files> {
 		const listFiles = () =>
 			this.observeUpstreamCall(
 				UPSTREAM_OPERATION_NAMES.getAgentConversation,
 				() => this.client.fetchSpotter3ConversationFiles({ conversationId }),
 			);
-		const before = listFiles().then(
-			(files) => new Set(files.map((file) => file.ts_file_id)),
-			(error) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timedOut = new Promise<null>((resolve) => {
+			timer = setTimeout(() => {
 				console.warn(
-					"Could not read the conversation's files before sending:",
-					error,
+					"Reading the conversation's files before sending took too long; skipping file recovery for this turn",
 				);
-				return null;
-			},
-		);
+				resolve(null);
+			}, SPOTTER3_FILE_BASELINE_TIMEOUT_MS);
+		});
+		const beforeIds = await Promise.race([
+			listFiles().then(
+				(files) => new Set(files.map((file) => file.ts_file_id)),
+				(error) => {
+					console.warn(
+						"Could not read the conversation's files before sending:",
+						error,
+					);
+					return null;
+				},
+			),
+			timedOut,
+		]);
+		clearTimeout(timer);
 		return async (announced) => {
-			const beforeIds = await before;
 			if (!beforeIds) {
 				return [];
 			}
@@ -446,7 +464,7 @@ export class ThoughtSpotService {
 			// The conversation's files before this turn, read before the message is sent, so
 			// the end of the stream can tell which files this turn produced.
 			const findUnannouncedFiles = includeFiles
-				? this.spotter3UnannouncedFileFinder(conversationId)
+				? await this.spotter3UnannouncedFileFinder(conversationId)
 				: undefined;
 
 			// Validate the response body inside the observed call so an unusable streaming

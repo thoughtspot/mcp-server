@@ -8,7 +8,10 @@ import { trace } from "@opentelemetry/api";
 import { type AuthHooks, createOAuthHandler } from "@thoughtspot/mcp-auth";
 
 import { instrumentedMCPServer } from "./cloudflare-utils";
-import { handleFileDownload } from "./file-download-route";
+import {
+	handleFileDownload,
+	redactFileDownloadUrl,
+} from "./file-download-route";
 import { withInstanceAllowlist } from "./instance-allowlist";
 import {
 	getStatusClass,
@@ -228,12 +231,10 @@ const oauthHandler = {
 			const url = new URL(request.url);
 			span.setAttributes({
 				component: "OAuthProvider",
-				// A download link's path is a credential until it is used: keep it out of traces.
-				request_url: url.pathname.startsWith(FILE_DOWNLOAD_PATH_PREFIX)
-					? `${url.origin}${FILE_DOWNLOAD_PATH_PREFIX}<redacted>`
-					: request.url,
+				request_url: request.url,
 				request_method: request.method,
 			});
+			redactFileDownloadUrl(span, url);
 		}
 		return oauthFetchHandler.fetch!(request as any, env, ctx);
 	},

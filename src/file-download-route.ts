@@ -1,5 +1,7 @@
+import type { Span } from "@opentelemetry/api";
 import {
 	FILE_DOWNLOAD_PATH_PREFIX,
+	type FileDownloadGrant,
 	takeFileDownloadGrant,
 } from "./servers/file-download-grant-store";
 import {
@@ -26,6 +28,27 @@ function contentDisposition(fileName: string): string {
 			.trim() || "file";
 	const ascii = safe.replace(/[^\x20-\x7e]/g, "_");
 	return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
+}
+
+/**
+ * A download link's path is a credential until it is used. When the request is for one,
+ * overwrite every span attribute that copied its URL (the tracing library's request span
+ * records the full URL and the path, and ours records `request_url`), so the grant id
+ * never leaves in a trace.
+ */
+export function redactFileDownloadUrl(
+	span: Pick<Span, "setAttributes">,
+	url: URL,
+): void {
+	if (!url.pathname.startsWith(FILE_DOWNLOAD_PATH_PREFIX)) {
+		return;
+	}
+	const path = `${FILE_DOWNLOAD_PATH_PREFIX}<redacted>`;
+	span.setAttributes({
+		request_url: `${url.origin}${path}`,
+		"url.full": `${url.origin}${path}`,
+		"url.path": path,
+	});
 }
 
 function textResponse(status: number, message: string): Response {
@@ -59,9 +82,16 @@ export async function handleFileDownload(
 	const grantId = new URL(request.url).pathname.slice(
 		FILE_DOWNLOAD_PATH_PREFIX.length,
 	);
-	const grant = namespace
-		? await takeFileDownloadGrant(namespace, grantId)
-		: null;
+	let grant: FileDownloadGrant | null;
+	try {
+		grant = namespace ? await takeFileDownloadGrant(namespace, grantId) : null;
+	} catch (error) {
+		console.error("Could not read a file download grant:", error);
+		return textResponse(
+			502,
+			"The download link could not be checked. Call get_file again for a new one.",
+		);
+	}
 	if (!grant) {
 		return textResponse(
 			410,

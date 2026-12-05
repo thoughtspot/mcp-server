@@ -66,8 +66,18 @@ export class FileDownloadGrantStoreSQLite {
 	}
 }
 
-function stubFor(namespace: DurableObjectNamespace, grantId: string) {
-	return namespace.get(namespace.idFromName(grantId));
+// The Durable Object is named by a hash of the grant id, not the id itself: tracing
+// records the name of every Durable Object a request reaches, and the id is a credential
+// until the link is used.
+async function stubFor(namespace: DurableObjectNamespace, grantId: string) {
+	const digest = await crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(grantId),
+	);
+	const name = [...new Uint8Array(digest)]
+		.map((byte) => byte.toString(16).padStart(2, "0"))
+		.join("");
+	return namespace.get(namespace.idFromName(name));
 }
 
 /** Store a grant and return the id that goes in its link. */
@@ -82,7 +92,7 @@ export async function createFileDownloadGrant(
 		.replace(/\//g, "_")
 		.replace(/=+$/, "");
 	const expiresAt = now + FILE_DOWNLOAD_GRANT_TTL_MS;
-	const response = await stubFor(namespace, grantId).fetch(
+	const response = await (await stubFor(namespace, grantId)).fetch(
 		"https://internal/file-download/grant",
 		{
 			method: "PUT",
@@ -109,7 +119,7 @@ export async function takeFileDownloadGrant(
 	if (!GRANT_ID_PATTERN.test(grantId)) {
 		return null;
 	}
-	const response = await stubFor(namespace, grantId).fetch(
+	const response = await (await stubFor(namespace, grantId)).fetch(
 		"https://internal/file-download/take",
 		{ method: "POST" },
 	);

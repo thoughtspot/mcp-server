@@ -35,9 +35,19 @@ export function fakeFileDownloadNamespace() {
 				instanceFor(name).fetch(new Request(url, init)),
 		}),
 	};
+	// Run every alarm that is due, as the runtime would.
+	const runAlarms = async (now = Date.now()) => {
+		for (const [name, time] of [...alarms]) {
+			if (time <= now) {
+				alarms.delete(name);
+				await instanceFor(name).alarm();
+			}
+		}
+	};
 	return {
 		namespace: namespace as unknown as DurableObjectNamespace,
 		instances,
 		alarms,
+		runAlarms,
 	};
 }
