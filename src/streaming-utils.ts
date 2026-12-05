@@ -137,6 +137,74 @@ interface Spotter3FileItem {
 	ts_file_id?: string;
 	display_name?: string;
 	file_type?: string;
+	created_at?: string;
+	expired?: boolean;
+}
+
+/**
+ * Finds files the Analytics Agent produced in this turn that the stream has not announced.
+ * Given the ids already announced, so it can leave them out.
+ */
+export type FindUnannouncedSpotter3Files = (
+	announced: ReadonlySet<string>,
+) => Promise<Spotter3FileItem[]>;
+
+/**
+ * How long the end of a Spotter 3 stream waits for the conversation's file list. The
+ * conversation is only marked done after it, so a slow lookup must not hold that up.
+ */
+export const UNANNOUNCED_FILES_TIMEOUT_MS = 10_000;
+
+// The simplified `file` message for one Spotter 3 file.
+function spotter3FileMessage(
+	instanceUrl: string,
+	conversationId: string,
+	file: Spotter3FileItem & { ts_file_id: string },
+	isThinking: boolean,
+): Message {
+	return {
+		is_thinking: isThinking,
+		type: "file",
+		file_id: buildFileId(conversationId, file.ts_file_id),
+		// Upstream escapes some names with backslashes.
+		file_name: (file.display_name || file.ts_file_id).replace(/\\/g, ""),
+		file_type: (file.file_type || fileExtension(file.ts_file_id)).toLowerCase(),
+		file_download_url: buildSpotter3FileDownloadUrl(
+			instanceUrl,
+			conversationId,
+			file.ts_file_id,
+		),
+	};
+}
+
+// A Spotter 3 file with the file_id get_file takes and its download link added.
+function withSpotter3FileIds(
+	instanceUrl: string,
+	conversationId: string,
+	file: Spotter3FileItem & { ts_file_id: string },
+) {
+	return {
+		...file,
+		file_id: buildFileId(conversationId, file.ts_file_id),
+		file_download_url: buildSpotter3FileDownloadUrl(
+			instanceUrl,
+			conversationId,
+			file.ts_file_id,
+		),
+	};
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		promise,
+		new Promise<T>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new Error(`Timed out after ${ms} ms`)),
+				ms,
+			);
+		}),
+	]).finally(() => clearTimeout(timer));
 }
 
 /*
@@ -194,6 +262,10 @@ export const processSpotter3EventStream = async (
 	// each file in the raw format. Off unless the caller can fetch them with
 	// get_file, so the client is not offered a file it cannot read.
 	includeFiles = false,
+	// Upstream does not always stream a `file` event for a file it produced. When files
+	// are included, this is asked once the stream ends for the turn's files the stream
+	// left out, and each is announced before the conversation is marked done.
+	findUnannouncedFiles?: FindUnannouncedSpotter3Files,
 ) => {
 	return await withSpan("process-spotter3-event-stream", async (span: Span) => {
 		// Include the operation on every stream-message metric so future streamed
@@ -204,8 +276,66 @@ export const processSpotter3EventStream = async (
 		let nTextMessagesParsed = 0;
 		let nAnswerMessagesParsed = 0;
 		let nFileMessagesParsed = 0;
+		let nFileMessagesRecovered = 0;
 		let nMessagesIgnored = 0;
 		let spanHasError = false;
+		// Files announced so far, by ts_file_id. Upstream can announce the same file twice.
+		const announcedFileIds = new Set<string>();
+
+		// The turn's files the stream did not announce, as messages in the stream's format.
+		// Never throws: a failed lookup only means nothing more is announced.
+		const recoverUnannouncedFiles = async (): Promise<
+			(Message | RawMessage)[]
+		> => {
+			if (!includeFiles || !findUnannouncedFiles) {
+				return [];
+			}
+			let files: Spotter3FileItem[];
+			try {
+				files = await withTimeout(
+					findUnannouncedFiles(announcedFileIds),
+					UNANNOUNCED_FILES_TIMEOUT_MS,
+				);
+			} catch (error) {
+				console.warn(
+					"Could not look up files the stream did not announce:",
+					error,
+				);
+				return [];
+			}
+			const messages: (Message | RawMessage)[] = [];
+			for (const file of files) {
+				const tsFileId = file?.ts_file_id;
+				if (!tsFileId || file.expired || announcedFileIds.has(tsFileId)) {
+					continue;
+				}
+				announcedFileIds.add(tsFileId);
+				nFileMessagesParsed++;
+				nFileMessagesRecovered++;
+				recordUpstreamStreamMessageMetric(
+					recorder,
+					upstreamOperation,
+					"file",
+					false,
+				);
+				const withId = { ...file, ts_file_id: tsFileId };
+				messages.push(
+					spotterResponseFormat === SpotterResponseFormat.RAW
+						? // The one raw event mcp-server makes up: shaped like upstream's own
+							// `file` event, and marked as recovered.
+							{
+								type: "file",
+								recovered: true,
+								metadata: { conv_id: conversationId },
+								files: [
+									withSpotter3FileIds(instanceUrl, conversationId, withId),
+								],
+							}
+						: spotter3FileMessage(instanceUrl, conversationId, withId, false),
+				);
+			}
+			return messages;
+		};
 
 		try {
 			const decoder = new TextDecoder();
@@ -282,21 +412,20 @@ export const processSpotter3EventStream = async (
 								Array.isArray(item.files)
 							) {
 								nFileMessagesParsed++;
+								// Raw events pass through as sent, repeats included; the ids are
+								// only noted so the end of the stream does not announce them again.
 								newMessages.push({
 									...item,
-									files: item.files.map((file: Spotter3FileItem) =>
-										file?.ts_file_id
-											? {
-													...file,
-													file_id: buildFileId(conversationId, file.ts_file_id),
-													file_download_url: buildSpotter3FileDownloadUrl(
-														instanceUrl,
-														conversationId,
-														file.ts_file_id,
-													),
-												}
-											: file,
-									),
+									files: item.files.map((file: Spotter3FileItem) => {
+										if (!file?.ts_file_id) {
+											return file;
+										}
+										announcedFileIds.add(file.ts_file_id);
+										return withSpotter3FileIds(instanceUrl, conversationId, {
+											...file,
+											ts_file_id: file.ts_file_id,
+										});
+									}),
 								});
 							} else {
 								nTextMessagesParsed++;
@@ -399,10 +528,15 @@ export const processSpotter3EventStream = async (
 								? item.files
 								: [];
 							for (const file of files) {
-								if (!file?.ts_file_id) {
+								// No id, or a file this stream already announced.
+								if (
+									!file?.ts_file_id ||
+									announcedFileIds.has(file.ts_file_id)
+								) {
 									nMessagesIgnored++;
 									continue;
 								}
+								announcedFileIds.add(file.ts_file_id);
 								nFileMessagesParsed++;
 								recordUpstreamStreamMessageMetric(
 									recorder,
@@ -410,24 +544,14 @@ export const processSpotter3EventStream = async (
 									"file",
 									item.metadata?.type === "thinking",
 								);
-								newMessages.push({
-									is_thinking: item.metadata?.type === "thinking",
-									type: "file",
-									file_id: buildFileId(conversationId, file.ts_file_id),
-									// Upstream escapes some names with backslashes.
-									file_name: (file.display_name || file.ts_file_id).replace(
-										/\\/g,
-										"",
-									),
-									file_type: (
-										file.file_type || fileExtension(file.ts_file_id)
-									).toLowerCase(),
-									file_download_url: buildSpotter3FileDownloadUrl(
+								newMessages.push(
+									spotter3FileMessage(
 										instanceUrl,
 										conversationId,
-										file.ts_file_id,
+										{ ...file, ts_file_id: file.ts_file_id },
+										item.metadata?.type === "thinking",
 									),
-								});
+								);
 							}
 						} else if (
 							item.type === "ack" ||
@@ -469,8 +593,10 @@ export const processSpotter3EventStream = async (
 				}
 
 				// Store any new messages. If the stream is done, also mark the conversation
-				// as done and exit.
+				// as done and exit. Files the stream left out go in the same final batch,
+				// since clients stop reading once the conversation is done.
 				if (isStreamDone) {
+					newMessages.push(...(await recoverUnannouncedFiles()));
 					await appendStoredMessages(conversationId, newMessages, true);
 					break;
 				}
@@ -496,6 +622,7 @@ export const processSpotter3EventStream = async (
 			total_answer_messages_parsed: nAnswerMessagesParsed,
 			...(includeFiles && {
 				total_file_messages_parsed: nFileMessagesParsed,
+				total_file_messages_recovered: nFileMessagesRecovered,
 			}),
 			total_messages_ignored: nMessagesIgnored,
 		});

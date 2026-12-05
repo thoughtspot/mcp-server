@@ -482,4 +482,64 @@ describe("spotter-3-client", () => {
 			).rejects.toThrow(/no answer session/);
 		});
 	});
+
+	describe("fetchSpotter3ConversationFiles", () => {
+		let client: any;
+
+		beforeEach(() => {
+			client = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				tenantId: "",
+				orgId: "",
+				userId: "",
+			}) as any;
+		});
+
+		it("returns the files listed on the conversation", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({
+					code_execution_files: {
+						f1: { ts_file_id: "f1", display_name: "a.csv", expired: false },
+						bad: "not a file",
+					},
+				}),
+			});
+
+			const files = await client.fetchSpotter3ConversationFiles({
+				conversationId: "conv/1",
+			});
+
+			expect(files).toEqual([
+				{ ts_file_id: "f1", display_name: "a.csv", expired: false },
+			]);
+			const [url, init] = (fetch as any).mock.calls[0];
+			expect(url).toBe(`${mockInstanceUrl}/conversation/v2/conv%2F1`);
+			expect(init.method ?? "GET").toBe("GET");
+		});
+
+		it("returns no files when the conversation lists none", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({}),
+			});
+
+			await expect(
+				client.fetchSpotter3ConversationFiles({ conversationId: "c" }),
+			).resolves.toEqual([]);
+		});
+
+		it("throws when the conversation cannot be read", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: false,
+				status: 404,
+				text: vi.fn().mockResolvedValue("not found"),
+			});
+
+			await expect(
+				client.fetchSpotter3ConversationFiles({ conversationId: "c" }),
+			).rejects.toThrow();
+		});
+	});
 });

@@ -29,6 +29,7 @@ import {
 } from "../src/metrics/runtime/metrics-recorder";
 import { SpotterResponseFormat } from "../src/services/types";
 import {
+	UNANNOUNCED_FILES_TIMEOUT_MS,
 	buildFileId,
 	buildSpotter3FileDownloadUrl,
 	fileExtension,
@@ -300,6 +301,201 @@ describe("processSpotter3EventStream file events", () => {
 		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
 			expect.objectContaining({ total_file_messages_parsed: 1 }),
 		);
+	});
+});
+
+describe("processSpotter3EventStream files the stream did not announce", () => {
+	const announcedFile = {
+		ts_file_id: "sales_20261205_024407_DAcN.csv",
+		display_name: "sales.csv",
+		file_type: "csv",
+	};
+	const fileLine = (files: object[]) =>
+		`data: ${JSON.stringify([{ id: "f1", type: "file", group_id: "g1", files }])}\n`;
+	const missedFile = {
+		ts_file_id: "result_20261205_024228_NgYT.csv",
+		display_name: "result.csv",
+		file_type: "csv",
+		created_at: "2026-12-05T02:42:28+00:00",
+		expired: false,
+	};
+	const missedFileMessage = {
+		is_thinking: false,
+		type: "file",
+		file_id: buildFileId(CONV_ID, missedFile.ts_file_id),
+		file_name: "result.csv",
+		file_type: "csv",
+		file_download_url: `${INSTANCE_URL}/conversation/v2/${CONV_ID}/download/${missedFile.ts_file_id}`,
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		tracingState.span = undefined;
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	const run = (
+		lines: string[],
+		find: ((announced: ReadonlySet<string>) => Promise<object[]>) | undefined,
+		{
+			format = SpotterResponseFormat.SIMPLIFIED,
+			includeFiles = true,
+		}: { format?: SpotterResponseFormat; includeFiles?: boolean } = {},
+	) => {
+		const storage = makeMockStorage();
+		const promise = processSpotter3EventStream(
+			INSTANCE_URL,
+			format,
+			CONV_ID,
+			makeReader(lines),
+			storage.appendMessages,
+			undefined,
+			false,
+			includeFiles,
+			find,
+		);
+		return { storage, promise };
+	};
+
+	it("announces a file the stream repeated only once", async () => {
+		const { storage, promise } = run(
+			[fileLine([announcedFile]), fileLine([announcedFile])],
+			undefined,
+		);
+		await promise;
+
+		const stored = storage.appendMessages.mock.calls.flatMap(
+			([, messages]) => messages as { type: string }[],
+		);
+		expect(stored.filter((message) => message.type === "file")).toHaveLength(1);
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
+			expect.objectContaining({
+				total_file_messages_parsed: 1,
+				total_messages_ignored: 1,
+			}),
+		);
+	});
+
+	it("announces a file the stream left out, with the conversation marked done", async () => {
+		const find = vi.fn(async () => [missedFile]);
+		const { storage, promise } = run([], find);
+		await promise;
+
+		expect(storage.appendMessages).toHaveBeenCalledOnce();
+		expect(storage.appendMessages).toHaveBeenCalledWith(
+			CONV_ID,
+			[missedFileMessage],
+			true,
+		);
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
+			expect.objectContaining({
+				total_file_messages_parsed: 1,
+				total_file_messages_recovered: 1,
+			}),
+		);
+	});
+
+	it("tells the lookup which files the stream announced, and skips them", async () => {
+		let announcedAtLookup: string[] = [];
+		const find = vi.fn(async (announced: ReadonlySet<string>) => {
+			announcedAtLookup = [...announced];
+			return [announcedFile, missedFile];
+		});
+		const { storage, promise } = run([fileLine([announcedFile])], find);
+		await promise;
+
+		expect(announcedAtLookup).toEqual([announcedFile.ts_file_id]);
+		const [, finalMessages, isDone] = storage.appendMessages.mock.calls.at(
+			-1,
+		) as unknown as [string, object[], boolean];
+		expect(isDone).toBe(true);
+		expect(finalMessages).toEqual([missedFileMessage]);
+	});
+
+	it("skips expired files and files with no id", async () => {
+		const find = vi.fn(async () => [
+			{ ...missedFile, expired: true },
+			{ display_name: "no id.csv" },
+		]);
+		const { storage, promise } = run([], find);
+		await promise;
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [], true);
+	});
+
+	it("still marks the conversation done when the lookup fails", async () => {
+		const find = vi.fn(async () => {
+			throw new Error("upstream down");
+		});
+		const { storage, promise } = run([], find);
+		await promise;
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [], true);
+	});
+
+	it("still marks the conversation done when the lookup hangs", async () => {
+		vi.useFakeTimers();
+		const find = vi.fn(() => new Promise<object[]>(() => {}));
+		const { storage, promise } = run([], find);
+
+		await vi.advanceTimersByTimeAsync(UNANNOUNCED_FILES_TIMEOUT_MS);
+		await promise;
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [], true);
+	});
+
+	it("does not look up files unless files are included", async () => {
+		const find = vi.fn(async () => [missedFile]);
+		const { storage, promise } = run([], find, { includeFiles: false });
+		await promise;
+
+		expect(find).not.toHaveBeenCalled();
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [], true);
+	});
+
+	it("adds a recovered raw file event in upstream's shape", async () => {
+		const find = vi.fn(async () => [missedFile]);
+		const { storage, promise } = run([], find, {
+			format: SpotterResponseFormat.RAW,
+		});
+		await promise;
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(
+			CONV_ID,
+			[
+				{
+					type: "file",
+					recovered: true,
+					metadata: { conv_id: CONV_ID },
+					files: [
+						{
+							...missedFile,
+							file_id: buildFileId(CONV_ID, missedFile.ts_file_id),
+							file_download_url: missedFileMessage.file_download_url,
+						},
+					],
+				},
+			],
+			true,
+		);
+	});
+
+	it("passes repeated raw file events through, but does not recover their files", async () => {
+		const find = vi.fn(async () => [announcedFile]);
+		const { storage, promise } = run(
+			[fileLine([announcedFile]), fileLine([announcedFile])],
+			find,
+			{ format: SpotterResponseFormat.RAW },
+		);
+		await promise;
+
+		const stored = storage.appendMessages.mock.calls.flatMap(
+			([, messages]) => messages as { type: string; recovered?: boolean }[],
+		);
+		expect(stored.filter((message) => message.type === "file")).toHaveLength(2);
+		expect(stored.some((message) => message.recovered)).toBe(false);
 	});
 });
 
