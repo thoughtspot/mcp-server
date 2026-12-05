@@ -27,6 +27,9 @@ export interface FileDownloadGrant {
 	file: FileRef;
 	fileName: string;
 	mimeType: string;
+	// The cap on a SpotterX file that arrives wrapped in a JSON envelope, which has to be
+	// read whole to be decoded. A file that arrives as a stream has no cap.
+	envelopeMaxBytes: number;
 	expiresAt: number;
 }
 

@@ -4,7 +4,12 @@ import {
 	type FileDownloadGrant,
 	takeFileDownloadGrant,
 } from "./servers/file-download-grant-store";
-import { downloadSpotter3File } from "./services/clients/get-file/conversation-file";
+import {
+	FileTooLargeError,
+	downloadSpotter3File,
+	readSpotterXFileBody,
+} from "./services/clients/get-file/conversation-file";
+import { downloadSpotterXFile } from "./services/clients/spotter-x/spotter-x-client";
 import { ThoughtSpotApiError } from "./services/types";
 
 // Characters that cannot go in a quoted Content-Disposition file name: quotes, slashes
@@ -57,7 +62,9 @@ function textResponse(status: number, message: string): Response {
  * GET /files/download/<grant id>: the link `get_file` returns with `as_file`.
  *
  * The file is streamed from ThoughtSpot as it arrives and never read into memory, so it
- * has no size cap here. The grant is used up by this request whether or not the download succeeds; a host that needs the file
+ * has no size cap here. The one exception is a SpotterX file the gateway wraps in a JSON
+ * envelope: that has to be read and decoded, so it keeps the usual cap. The grant is used
+ * up by this request whether or not the download succeeds; a host that needs the file
  * again calls `get_file` again.
  */
 export async function handleFileDownload(
@@ -92,16 +99,36 @@ export async function handleFileDownload(
 		);
 	}
 
-	let body: ReadableStream | null;
+	let body: ReadableStream | Uint8Array | null;
 	try {
 		const { file } = grant;
-		body = (
-			await downloadSpotter3File(grant.client, {
+		if (file.source === "spotterx") {
+			const upstream = await downloadSpotterXFile(grant.client, {
 				conversationId: file.conversationId,
-				tsFileId: file.tsFileId,
-			})
-		).body;
+				filename: file.tsFileId,
+				version: file.version,
+			});
+			const isEnvelope = (upstream.headers.get("content-type") ?? "").includes(
+				"application/json",
+			);
+			body = isEnvelope
+				? await readSpotterXFileBody(upstream, grant.envelopeMaxBytes)
+				: upstream.body;
+		} else {
+			body = (
+				await downloadSpotter3File(grant.client, {
+					conversationId: file.conversationId,
+					tsFileId: file.tsFileId,
+				})
+			).body;
+		}
 	} catch (error) {
+		if (error instanceof FileTooLargeError) {
+			return textResponse(
+				413,
+				"The file is too large to download here. The user can download it in ThoughtSpot.",
+			);
+		}
 		if (error instanceof ThoughtSpotApiError) {
 			if (
 				error.status === 400 &&

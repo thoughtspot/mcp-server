@@ -28,6 +28,7 @@ const grantFor = (overrides: Record<string, unknown> = {}) => ({
 	},
 	fileName: "sales.csv",
 	mimeType: "text/csv",
+	envelopeMaxBytes: 1024,
 	...overrides,
 });
 
@@ -157,6 +158,81 @@ describe("handleFileDownload", () => {
 		expect(head.status).toBe(405);
 		expect(get.status).toBe(200);
 		expect(download).toHaveBeenCalledTimes(1);
+	});
+
+	describe("SpotterX files", () => {
+		const spotterXGrant = () =>
+			grantFor({
+				file: {
+					source: "spotterx",
+					conversationId: "session-1",
+					tsFileId: "q3.csv",
+					version: 2,
+				},
+			});
+
+		it("streams a file the gateway sends as it is", async () => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(
+				namespace,
+				spotterXGrant(),
+			);
+			const download = vi
+				.spyOn(spotterXClient, "downloadSpotterXFile")
+				.mockResolvedValue(new Response("a,b\n1,2\n"));
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(download).toHaveBeenCalledWith(grantFor().client, {
+				conversationId: "session-1",
+				filename: "q3.csv",
+				version: 2,
+			});
+			expect(await response.text()).toBe("a,b\n1,2\n");
+		});
+
+		it("decodes a file the gateway wraps in a JSON envelope", async () => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(
+				namespace,
+				spotterXGrant(),
+			);
+			vi.spyOn(spotterXClient, "downloadSpotterXFile").mockResolvedValue(
+				new Response(JSON.stringify({ data: btoa("a,b\n") }), {
+					headers: { "content-type": "application/json" },
+				}),
+			);
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(await response.text()).toBe("a,b\n");
+		});
+
+		it("refuses an enveloped file over the cap", async () => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(
+				namespace,
+				spotterXGrant(),
+			);
+			vi.spyOn(spotterXClient, "downloadSpotterXFile").mockResolvedValue(
+				new Response(JSON.stringify({ data: btoa("x".repeat(2000)) }), {
+					headers: { "content-type": "application/json" },
+				}),
+			);
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(response.status).toBe(413);
+		});
 	});
 
 	it("refuses a link the second time", async () => {
