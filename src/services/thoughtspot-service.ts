@@ -38,6 +38,7 @@ import {
 	bytesToBase64,
 	conversationFileFormat,
 	readBodyCapped,
+	readSpotterXFileBody,
 } from "./clients/get-file/conversation-file";
 import type {
 	CreateModelSessionResult,
@@ -593,6 +594,7 @@ export class ThoughtSpotService {
 		additionalContext?: string | undefined,
 		suppressIframes = false,
 		liveboardContext?: LiveboardContext,
+		includeFiles = false,
 	): Promise<void> {
 		const span = trace.getSpan(context.active());
 		span?.setAttributes({
@@ -639,6 +641,7 @@ export class ThoughtSpotService {
 				appendStoredMessages,
 				streamRecorder,
 				suppressIframes,
+				includeFiles,
 			).finally(() => {
 				this.scheduleBackgroundMetricsFlush(streamRecorder);
 			});
@@ -1207,6 +1210,14 @@ export class ThoughtSpotService {
 		file: FileRef,
 		maxBytes: number,
 	): Promise<Uint8Array> {
+		if (file.source === "spotterx") {
+			const response = await this.client.downloadSpotterXFile({
+				conversationId: file.conversationId,
+				filename: file.tsFileId,
+				version: file.version,
+			});
+			return readSpotterXFileBody(response, maxBytes);
+		}
 		const response = await this.client.downloadSpotter3File({
 			conversationId: file.conversationId,
 			tsFileId: file.tsFileId,

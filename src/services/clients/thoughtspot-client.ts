@@ -34,6 +34,7 @@ import {
 } from "./spotter-viz/spotter-viz-client";
 import {
 	createSpotterXConversation,
+	downloadSpotterXFile,
 	fetchSpotterXAnswerRecipe,
 	remintSpotterXAnswer,
 	sendSpotterXMessageStreaming,
@@ -133,6 +134,10 @@ export class ThoughtSpotClient extends ThoughtSpotRestApi {
 		params: Params<typeof sendSpotter3MessageStreaming>,
 	) {
 		return sendSpotter3MessageStreaming(this.ctx, params);
+	}
+
+	downloadSpotterXFile(params: Params<typeof downloadSpotterXFile>) {
+		return downloadSpotterXFile(this.ctx, params);
 	}
 
 	fetchSpotter3ConversationFiles(
