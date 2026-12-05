@@ -25,6 +25,8 @@ export type Props = {
 	// Undocumented URL flag (see index.ts): omit `iframe_url` from Analytics
 	// Agent answers.
 	suppressIframes?: boolean;
+	// The origin clients reached this server on, for links it hands out (get_file).
+	publicOrigin?: string;
 };
 
 const DEFAULT_CLIENT_NAME = "Bearer Token client";
