@@ -19,6 +19,7 @@ import {
 import { WithSpan, getActiveSpan } from "../metrics/tracing/tracing-utils";
 import {
 	type FileRef,
+	type FindUnannouncedSpotter3Files,
 	fileExtension,
 	processSpotter3EventStream,
 	processSpotterXEventStream,
@@ -376,6 +377,44 @@ export class ThoughtSpotService {
 	}
 
 	/**
+	 * Reads a Spotter 3 conversation's file ids now, and returns a lookup for the files
+	 * added after this point that are not in `announced`. The lookup finds nothing when the
+	 * first read failed: without it, every file in the conversation would look new.
+	 */
+	private spotter3UnannouncedFileFinder(
+		conversationId: string,
+	): FindUnannouncedSpotter3Files {
+		const listFiles = () =>
+			this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.getAgentConversation,
+				() => this.client.fetchSpotter3ConversationFiles({ conversationId }),
+			);
+		const before = listFiles().then(
+			(files) => new Set(files.map((file) => file.ts_file_id)),
+			(error) => {
+				console.warn(
+					"Could not read the conversation's files before sending:",
+					error,
+				);
+				return null;
+			},
+		);
+		return async (announced) => {
+			const beforeIds = await before;
+			if (!beforeIds) {
+				return [];
+			}
+			const files = await listFiles();
+			return files.filter(
+				(file) =>
+					!!file.ts_file_id &&
+					!beforeIds.has(file.ts_file_id) &&
+					!announced.has(file.ts_file_id),
+			);
+		};
+	}
+
+	/**
 	 * Send a message a Spotter 3 conversation, and collect the streaming response asynchronously
 	 */
 	@WithSpan("send-spotter3-message-streaming")
@@ -402,6 +441,12 @@ export class ThoughtSpotService {
 			const finalMessage = additionalContext
 				? `${message}\n\nAdditional Context:\n${additionalContext}`
 				: message;
+
+			// The conversation's files before this turn, read before the message is sent, so
+			// the end of the stream can tell which files this turn produced.
+			const findUnannouncedFiles = includeFiles
+				? this.spotter3UnannouncedFileFinder(conversationId)
+				: undefined;
 
 			// Validate the response body inside the observed call so an unusable streaming
 			// response is counted as `upstream_error` instead of a false success.
@@ -436,6 +481,7 @@ export class ThoughtSpotService {
 				streamRecorder,
 				suppressIframes,
 				includeFiles,
+				findUnannouncedFiles,
 			).finally(() => {
 				this.scheduleBackgroundMetricsFlush(streamRecorder);
 			});

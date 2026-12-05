@@ -19,6 +19,7 @@ export const UPSTREAM_OPERATION_NAMES = {
 	createAgentConversation: "create_agent_conversation",
 	sendAgentConversationMessageStreaming:
 		"send_agent_conversation_message_streaming",
+	getAgentConversation: "get_agent_conversation",
 	loadAgentConversationAnswer: "load_agent_conversation_answer",
 	fetchAgentArtifact: "fetch_agent_artifact",
 	remintAgentAnswer: "remint_agent_answer",
