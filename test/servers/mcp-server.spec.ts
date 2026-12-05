@@ -1291,6 +1291,54 @@ describe("MCP Server", () => {
 			});
 		});
 
+		it("returns a CSV unchanged as an embedded resource with as_file", async () => {
+			const csv = "region,total_sales\nWest,335888644.006\n";
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response(csv),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+			const csvId = fileIdFor("sales_Ab12.csv");
+
+			const result = await callTool("get_file", {
+				file_id: csvId,
+				as_file: true,
+				max_rows: 1,
+			});
+
+			expect(result.isError).toBeUndefined();
+			expect(result.structuredContent).toEqual({
+				file_id: csvId,
+				file_type: "csv",
+			});
+			expect((result.content as any[])[1]).toEqual({
+				type: "resource",
+				resource: {
+					uri: "thoughtspot-file:///conv-1/sales_Ab12.csv",
+					mimeType: "text/csv",
+					blob: btoa(csv),
+				},
+			});
+		});
+
+		it("returns an image as an embedded resource with as_file", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("png-bytes"),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", {
+				file_id: fileIdFor("chart_Ab12.png"),
+				as_file: true,
+			});
+
+			expect((result.content as any[])[1]).toMatchObject({
+				type: "resource",
+				resource: { mimeType: "image/png", blob: btoa("png-bytes") },
+			});
+		});
+
 		it("returns an image as image content", async () => {
 			mockClient().downloadSpotter3File.mockResolvedValueOnce(
 				new Response("png-bytes"),

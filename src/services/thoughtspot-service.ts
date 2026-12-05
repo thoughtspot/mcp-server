@@ -74,10 +74,11 @@ type ThoughtSpotServiceMetricsOptions = {
 };
 
 // What get_file returns: a CSV as parsed rows, anything else as base64 content.
+// With `asFile`, every type comes back as base64 content, a CSV included.
 export type ConversationFile =
 	| ({ kind: "csv" } & GetDataViz)
 	| {
-			kind: Exclude<ConversationFileKind, "csv">;
+			kind: ConversationFileKind;
 			mimeType: string;
 			data: string;
 	  };
@@ -1138,9 +1139,11 @@ export class ThoughtSpotService {
 	async getConversationFile({
 		file,
 		maxRows = GET_FILE_DEFAULT_MAX_ROWS,
+		asFile = false,
 	}: {
 		file: FileRef;
 		maxRows?: number;
+		asFile?: boolean;
 	}): Promise<ConversationFile> {
 		const span = getActiveSpan();
 		const extension = fileExtension(file.tsFileId);
@@ -1148,6 +1151,7 @@ export class ThoughtSpotService {
 			conversation_id: file.conversationId,
 			file_source: file.source,
 			file_type: extension,
+			file_as_file: asFile,
 		});
 
 		const format = conversationFileFormat(extension);
@@ -1163,7 +1167,7 @@ export class ThoughtSpotService {
 		);
 		span?.setAttribute("file_bytes", bytes.byteLength);
 
-		if (format.kind !== "csv") {
+		if (format.kind !== "csv" || asFile) {
 			return {
 				kind: format.kind,
 				mimeType: format.mimeType,
