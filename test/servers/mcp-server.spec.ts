@@ -5,7 +5,7 @@ import { MixpanelTracker } from "../../src/metrics/mixpanel/mixpanel";
 import { ANALYTICS_ENGINE_SCHEMA_VERSION } from "../../src/metrics/runtime/analytics-engine-sink";
 import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
 import { NOOP_METRICS_RECORDER } from "../../src/metrics/runtime/metrics-recorder";
-import { MCPServer } from "../../src/servers/mcp-server";
+import { MCPServer, displayFileName } from "../../src/servers/mcp-server";
 import { SpotterXAnswerAccessDeniedError } from "../../src/services/clients/spotter-x/spotter-x-client";
 import * as thoughtspotClient from "../../src/services/clients/thoughtspot-client";
 import { ThoughtSpotService } from "../../src/services/thoughtspot-service";
@@ -13,6 +13,7 @@ import {
 	SpotterResponseFormat,
 	ThoughtSpotApiError,
 } from "../../src/services/types";
+import { fakeFileDownloadNamespace } from "../helpers/fake-file-download-namespace";
 import { makeRequest } from "./helpers";
 
 // Mock the MixpanelTracker
@@ -972,11 +973,22 @@ describe("MCP Server", () => {
 			).outputSchema.properties.session_updates.items.properties;
 
 			expect(getFile?.description).toMatch(
-				/give them the file's `file_download_url` instead/,
+				/call this with `as_file: true` and give them the `download_link`/,
 			);
 			expect(update.file_download_url.description).toMatch(
-				/do not call `get_file` for that/,
+				/call `get_file` with `as_file: true`/,
 			);
+		});
+
+		it.each([
+			[
+				"total_sales_by_region_20261205_034133_nGS5.csv",
+				"total_sales_by_region.csv",
+			],
+			["regional_sales_20261205_031726_M_Jr.csv", "regional_sales.csv"],
+			["report.pdf", "report.pdf"],
+		])("names %s as %s", (tsFileId, name) => {
+			expect(displayFileName(tsFileId)).toBe(name);
 		});
 
 		it("is listed in the beta API version", async () => {
@@ -1288,6 +1300,98 @@ describe("MCP Server", () => {
 					mimeType: "application/pdf",
 					blob: btoa("%PDF-1.7"),
 				},
+			});
+		});
+
+		describe("as_file download links", () => {
+			const origin = "https://mcp.example.com";
+			let downloads: ReturnType<typeof fakeFileDownloadNamespace>;
+
+			beforeEach(() => {
+				downloads = fakeFileDownloadNamespace();
+				(server as any).ctx.env.FILE_DOWNLOAD_OBJECT = downloads.namespace;
+				mockProps.publicOrigin = origin;
+			});
+
+			afterEach(() => {
+				mockProps.publicOrigin = undefined;
+			});
+
+			it("returns a single-use link instead of the file, without downloading it", async () => {
+				await server.init();
+				const { callTool } = connect(server);
+				const id = fileIdFor("total_sales_20261205_034133_M_Jr.csv");
+
+				const result = await callTool("get_file", {
+					file_id: id,
+					as_file: true,
+				});
+
+				expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
+				const content = result.structuredContent as any;
+				expect(content).toMatchObject({
+					file_id: id,
+					file_type: "csv",
+					file_name: "total_sales.csv",
+				});
+				expect(content.download_link).toMatch(
+					/^https:\/\/mcp\.example\.com\/files\/download\/[A-Za-z0-9_-]{43}$/,
+				);
+				expect(Date.parse(content.download_link_expires_at)).toBeGreaterThan(
+					Date.now(),
+				);
+				expect((result.content as any[]).length).toBe(1);
+
+				// The grant holds the caller's credentials and this one file.
+				const grantId = content.download_link.split("/").pop();
+				const { takeFileDownloadGrant } = await import(
+					"../../src/servers/file-download-grant-store"
+				);
+				const grant = await takeFileDownloadGrant(downloads.namespace, grantId);
+				expect(grant).toMatchObject({
+					client: {
+						instanceUrl: "https://test.thoughtspot.cloud",
+						token: "test-access-token",
+					},
+					file: {
+						source: "spotter3",
+						conversationId: "conv-1",
+						tsFileId: "total_sales_20261205_034133_M_Jr.csv",
+					},
+					fileName: "total_sales.csv",
+					mimeType: "text/csv",
+					envelopeMaxBytes: 10 * 1024 * 1024,
+				});
+			});
+
+			it("refuses a file type it cannot serve", async () => {
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("model_Ab12.pkl"),
+					as_file: true,
+				});
+
+				expect(result.isError).toBe(true);
+				expect(downloads.instances.size).toBe(0);
+			});
+
+			it("returns the file inline when the server has no public origin", async () => {
+				mockProps.publicOrigin = undefined;
+				mockClient().downloadSpotter3File.mockResolvedValueOnce(
+					new Response("a,b\n1,2\n"),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("x_Ab12.csv"),
+					as_file: true,
+				});
+
+				expect((result.content as any[])[1].type).toBe("resource");
+				expect(downloads.instances.size).toBe(0);
 			});
 		});
 

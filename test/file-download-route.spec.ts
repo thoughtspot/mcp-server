@@ -1,0 +1,259 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { handleFileDownload } from "../src/file-download-route";
+import {
+	FILE_DOWNLOAD_GRANT_TTL_MS,
+	createFileDownloadGrant,
+	takeFileDownloadGrant,
+} from "../src/servers/file-download-grant-store";
+import * as conversationFile from "../src/services/clients/get-file/conversation-file";
+import * as spotterXClient from "../src/services/clients/spotter-x/spotter-x-client";
+import { ThoughtSpotApiError } from "../src/services/types";
+import { fakeFileDownloadNamespace } from "./helpers/fake-file-download-namespace";
+
+const grantFor = (overrides: Record<string, unknown> = {}) => ({
+	client: {
+		instanceUrl: "https://ts.example.com",
+		token: "user-token",
+		tenantId: "",
+		orgId: "",
+		userId: "",
+	},
+	file: {
+		source: "spotter3",
+		conversationId: "conv-1",
+		tsFileId: "sales_20261205_034133_nGS5.csv",
+	},
+	fileName: "sales.csv",
+	mimeType: "text/csv",
+	envelopeMaxBytes: 1024,
+	...overrides,
+});
+
+const linkRequest = (grantId: string) =>
+	new Request(`https://mcp.example.com/files/download/${grantId}`);
+
+describe("file download grants", () => {
+	it("gives a grant out once", async () => {
+		const { namespace } = fakeFileDownloadNamespace();
+		const { grantId } = await createFileDownloadGrant(namespace, grantFor());
+
+		expect(grantId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+		expect(await takeFileDownloadGrant(namespace, grantId)).toMatchObject(
+			grantFor(),
+		);
+		expect(await takeFileDownloadGrant(namespace, grantId)).toBeNull();
+	});
+
+	it("does not give out an expired grant, and removes it", async () => {
+		const { namespace, alarms } = fakeFileDownloadNamespace();
+		const now = Date.now();
+		const { grantId, expiresAt } = await createFileDownloadGrant(
+			namespace,
+			grantFor(),
+			now - FILE_DOWNLOAD_GRANT_TTL_MS - 1,
+		);
+
+		expect(alarms.get(grantId)).toBe(expiresAt);
+		expect(await takeFileDownloadGrant(namespace, grantId)).toBeNull();
+	});
+
+	it("ignores ids that could not have come from a link", async () => {
+		const { namespace, instances } = fakeFileDownloadNamespace();
+
+		expect(await takeFileDownloadGrant(namespace, "../../etc")).toBeNull();
+		expect(instances.size).toBe(0);
+	});
+});
+
+describe("handleFileDownload", () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	it("streams the file from ThoughtSpot without reading it first", async () => {
+		const { namespace } = fakeFileDownloadNamespace();
+		const { grantId } = await createFileDownloadGrant(
+			namespace,
+			grantFor({ fileName: 'q"3é.csv' }),
+		);
+		const encoder = new TextEncoder();
+		let pulls = 0;
+		const body = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				pulls++;
+				if (pulls === 1) {
+					controller.enqueue(encoder.encode("region,sales\n"));
+				} else if (pulls === 2) {
+					controller.enqueue(encoder.encode("West,1\n"));
+				} else {
+					controller.close();
+				}
+			},
+		});
+		const download = vi
+			.spyOn(conversationFile, "downloadSpotter3File")
+			.mockResolvedValue(new Response(body));
+
+		const response = await handleFileDownload(linkRequest(grantId), namespace);
+
+		expect(download).toHaveBeenCalledWith(grantFor().client, {
+			conversationId: "conv-1",
+			tsFileId: "sales_20261205_034133_nGS5.csv",
+		});
+		expect(response.status).toBe(200);
+		// Only the stream's first chunk is buffered before the response is handed back.
+		expect(pulls).toBeLessThanOrEqual(1);
+		expect(response.headers.get("content-type")).toBe("text/csv");
+		expect(response.headers.get("cache-control")).toBe("no-store");
+		expect(response.headers.get("content-disposition")).toBe(
+			"attachment; filename=\"q_3_.csv\"; filename*=UTF-8''q_3%C3%A9.csv",
+		);
+		expect(await response.text()).toBe("region,sales\nWest,1\n");
+	});
+
+	it("does not use up the link on a HEAD request", async () => {
+		const { namespace } = fakeFileDownloadNamespace();
+		const { grantId } = await createFileDownloadGrant(namespace, grantFor());
+		const download = vi
+			.spyOn(conversationFile, "downloadSpotter3File")
+			.mockResolvedValue(new Response("a"));
+
+		const head = await handleFileDownload(
+			new Request(linkRequest(grantId), { method: "HEAD" }),
+			namespace,
+		);
+		const get = await handleFileDownload(linkRequest(grantId), namespace);
+
+		expect(head.status).toBe(405);
+		expect(get.status).toBe(200);
+		expect(download).toHaveBeenCalledTimes(1);
+	});
+
+	describe("SpotterX files", () => {
+		const spotterXGrant = () =>
+			grantFor({
+				file: {
+					source: "spotterx",
+					conversationId: "session-1",
+					tsFileId: "q3.csv",
+					version: 2,
+				},
+			});
+
+		it("streams a file the gateway sends as it is", async () => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(
+				namespace,
+				spotterXGrant(),
+			);
+			const download = vi
+				.spyOn(spotterXClient, "downloadSpotterXFile")
+				.mockResolvedValue(new Response("a,b\n1,2\n"));
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(download).toHaveBeenCalledWith(grantFor().client, {
+				conversationId: "session-1",
+				filename: "q3.csv",
+				version: 2,
+			});
+			expect(await response.text()).toBe("a,b\n1,2\n");
+		});
+
+		it("decodes a file the gateway wraps in a JSON envelope", async () => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(
+				namespace,
+				spotterXGrant(),
+			);
+			vi.spyOn(spotterXClient, "downloadSpotterXFile").mockResolvedValue(
+				new Response(JSON.stringify({ data: btoa("a,b\n") }), {
+					headers: { "content-type": "application/json" },
+				}),
+			);
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(await response.text()).toBe("a,b\n");
+		});
+
+		it("refuses an enveloped file over the cap", async () => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(
+				namespace,
+				spotterXGrant(),
+			);
+			vi.spyOn(spotterXClient, "downloadSpotterXFile").mockResolvedValue(
+				new Response(JSON.stringify({ data: btoa("x".repeat(2000)) }), {
+					headers: { "content-type": "application/json" },
+				}),
+			);
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(response.status).toBe(413);
+		});
+	});
+
+	it("refuses a link the second time", async () => {
+		const { namespace } = fakeFileDownloadNamespace();
+		const { grantId } = await createFileDownloadGrant(namespace, grantFor());
+		vi.spyOn(conversationFile, "downloadSpotter3File").mockResolvedValue(
+			new Response("a"),
+		);
+
+		await handleFileDownload(linkRequest(grantId), namespace);
+		const second = await handleFileDownload(linkRequest(grantId), namespace);
+
+		expect(second.status).toBe(410);
+		expect(await second.text()).toMatch(/Call get_file again/);
+	});
+
+	it("refuses an unknown link without calling ThoughtSpot", async () => {
+		const { namespace } = fakeFileDownloadNamespace();
+		const download = vi.spyOn(conversationFile, "downloadSpotter3File");
+
+		const response = await handleFileDownload(
+			linkRequest("A".repeat(43)),
+			namespace,
+		);
+
+		expect(response.status).toBe(410);
+		expect(download).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[400, "FILE_EXPIRED", 410, /has expired/],
+		[401, "", 401, /session expired/],
+		[403, "", 403, /could not be downloaded/],
+		[404, "", 404, /could not be downloaded/],
+		[500, "", 502, /could not be fetched/],
+	])(
+		"maps an upstream %i to %i",
+		async (upstreamStatus, body, status, message) => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(namespace, grantFor());
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			vi.spyOn(conversationFile, "downloadSpotter3File").mockRejectedValue(
+				new ThoughtSpotApiError(upstreamStatus, "downloadSpotter3File", body),
+			);
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(response.status).toBe(status);
+			expect(await response.text()).toMatch(message);
+		},
+	);
+});
