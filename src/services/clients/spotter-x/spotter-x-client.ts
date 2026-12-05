@@ -128,6 +128,44 @@ export async function sendSpotterXMessageStreaming(
 	return response;
 }
 
+/*
+ * Download a file (an artifact in the FILES namespace) that the agent produced in a
+ * SpotterX conversation. Returns the response unread, so the caller can cap how much of
+ * the body it reads; see `readSpotterXFileBody` for the two forms the gateway answers in.
+ */
+export async function downloadSpotterXFile(
+	ctx: ClientContext,
+	{
+		conversationId,
+		filename,
+		version,
+	}: {
+		conversationId: string;
+		filename: string;
+		// Artifact revision. Omit for the latest.
+		version?: number;
+	},
+): Promise<Response> {
+	const query = `category=FILES${version === undefined ? "" : `&version=${version}`}`;
+	const endpoint = `/agents/v1/sessions/${encodeURIComponent(conversationId)}/artifacts/${encodeURIComponent(filename)}?${query}`;
+	const response = await fetchApi(ctx, endpoint, {
+		...spotterXRequestOptions(),
+		method: "GET",
+		accept: "*/*",
+	});
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		throw new ThoughtSpotApiError(
+			response.status,
+			"downloadSpotterXFile",
+			errorText,
+		);
+	}
+
+	return response;
+}
+
 // Artifact namespaces addressable through the agents gateway. The server takes the enum
 // name, and an unspecified category silently resolves to FILES, so it is always sent
 export type SpotterXArtifactCategory = "ASSETS";
