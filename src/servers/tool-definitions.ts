@@ -265,6 +265,12 @@ export const GetFileInputSchema = z.object({
 		.describe(
 			`CSV files only: the maximum number of rows to return. Defaults to ${GET_FILE_DEFAULT_MAX_ROWS}, at most ${GET_FILE_MAX_ROWS_LIMIT}. Raise this only when you need more of the file.`,
 		),
+	as_file: z
+		.boolean()
+		.optional()
+		.describe(
+			"For applications that save the file for the user, not for reading it: return the whole file unchanged, as an embedded resource, instead of parsed rows. `max_rows` is ignored. Leave this unset to read the file's contents.",
+		),
 });
 
 export const GetFileOutputSchema = z.object({

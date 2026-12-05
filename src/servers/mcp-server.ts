@@ -1835,7 +1835,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		}
 
-		const { file_id, max_rows } = GetFileInputSchema.parse(
+		const { file_id, max_rows, as_file } = GetFileInputSchema.parse(
 			request.params.arguments,
 		);
 		const file = parseFileId(file_id);
@@ -1863,9 +1863,9 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		try {
 			const result = await this.getThoughtSpotService(recorder, {
 				analyticalSessionId: file.conversationId,
-			}).getConversationFile({ file, maxRows: max_rows });
+			}).getConversationFile({ file, maxRows: max_rows, asFile: as_file });
 
-			if (result.kind === "csv") {
+			if ("columns" in result) {
 				const totalRowCount = result.total_row_count ?? result.data_rows.length;
 				return this.createStructuredContentSuccessResponse(
 					{
@@ -1887,7 +1887,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				`Fetched ${fileType} file`,
 			);
 			response.content.push(
-				result.kind === "image"
+				result.kind === "image" && !as_file
 					? { type: "image", data: result.data, mimeType: result.mimeType }
 					: {
 							type: "resource",
