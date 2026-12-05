@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
 import { createRequestMetricsRecorder } from "../../src/metrics/runtime/request-metrics";
 import {
+	SPOTTER3_FILE_BASELINE_TIMEOUT_MS,
 	ThoughtSpotService,
 	createLiveboard,
 	fetchTMLAndCreateLiveboard,
@@ -866,6 +867,72 @@ describe("thoughtspot-service", () => {
 				.filter((message: any) => message.type === "file")
 				.map((message: any) => message.file_name);
 			expect(fileNames).toEqual(["streamed.csv", "new.csv"]);
+		});
+
+		it("waits for the first read to finish before sending", async () => {
+			let finishBefore: (files: unknown[]) => void = () => {};
+			mockClient.fetchSpotter3ConversationFiles = vi
+				.fn()
+				.mockImplementationOnce(
+					() =>
+						new Promise((resolve) => {
+							finishBefore = resolve;
+						}),
+				)
+				.mockResolvedValue([file("old"), file("new")]);
+			streamOf({
+				type: "text",
+				content: "Done",
+				metadata: { format: "markdown" },
+			});
+			const sendStream = mockClient.sendSpotter3MessageStreaming;
+			const sent = vi.fn((...args: unknown[]) => sendStream(...args));
+			mockClient.sendSpotter3MessageStreaming = sent;
+
+			const sending = send(true);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(sent).not.toHaveBeenCalled();
+
+			// A file the agent wrote meanwhile must not count as one the conversation already had.
+			finishBefore([file("old")]);
+			const { doneMessages } = await sending;
+
+			expect(sent).toHaveBeenCalledTimes(1);
+			expect(
+				doneMessages
+					.filter((message) => message.type === "file")
+					.map((message) => message.file_name),
+			).toEqual(["new.csv"]);
+		});
+
+		it("sends without file recovery when the first read takes too long", async () => {
+			vi.useFakeTimers();
+			try {
+				mockClient.fetchSpotter3ConversationFiles = vi
+					.fn()
+					.mockImplementationOnce(() => new Promise(() => {}))
+					.mockResolvedValue([file("old"), file("new")]);
+				console.warn = vi.fn();
+				streamOf({
+					type: "text",
+					content: "Done",
+					metadata: { format: "markdown" },
+				});
+
+				const sending = send(true);
+				await vi.advanceTimersByTimeAsync(SPOTTER3_FILE_BASELINE_TIMEOUT_MS);
+				const { doneMessages } = await sending;
+
+				expect(mockClient.sendSpotter3MessageStreaming).toHaveBeenCalled();
+				expect(doneMessages.some((message) => message.type === "file")).toBe(
+					false,
+				);
+				expect(mockClient.fetchSpotter3ConversationFiles).toHaveBeenCalledTimes(
+					1,
+				);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it("announces nothing extra when the first read failed", async () => {

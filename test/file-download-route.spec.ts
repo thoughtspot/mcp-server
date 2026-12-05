@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { handleFileDownload } from "../src/file-download-route";
+import {
+	handleFileDownload,
+	redactFileDownloadUrl,
+} from "../src/file-download-route";
 import {
 	FILE_DOWNLOAD_GRANT_TTL_MS,
 	createFileDownloadGrant,
@@ -53,8 +56,36 @@ describe("file download grants", () => {
 			now - FILE_DOWNLOAD_GRANT_TTL_MS - 1,
 		);
 
-		expect(alarms.get(grantId)).toBe(expiresAt);
+		expect([...alarms.values()]).toEqual([expiresAt]);
 		expect(await takeFileDownloadGrant(namespace, grantId)).toBeNull();
+	});
+
+	it("removes a grant when its alarm runs", async () => {
+		const { namespace, runAlarms } = fakeFileDownloadNamespace();
+		const { grantId, expiresAt } = await createFileDownloadGrant(
+			namespace,
+			grantFor(),
+		);
+
+		await runAlarms(expiresAt - 1);
+		expect(await takeFileDownloadGrant(namespace, grantId)).not.toBeNull();
+
+		const second = await createFileDownloadGrant(namespace, grantFor());
+		await runAlarms(second.expiresAt);
+		expect(await takeFileDownloadGrant(namespace, second.grantId)).toBeNull();
+	});
+
+	it("keeps the grant id out of the Durable Object's name", async () => {
+		const { namespace, instances } = fakeFileDownloadNamespace();
+		const { grantId } = await createFileDownloadGrant(namespace, grantFor());
+
+		const [name] = [...instances.keys()];
+		expect(instances.size).toBe(1);
+		expect(name).toMatch(/^[0-9a-f]{64}$/);
+		expect(name).not.toContain(grantId);
+		// The same grant id reaches the same storage.
+		expect(await takeFileDownloadGrant(namespace, grantId)).not.toBeNull();
+		expect(instances.size).toBe(1);
 	});
 
 	it("ignores ids that could not have come from a link", async () => {
@@ -218,6 +249,26 @@ describe("handleFileDownload", () => {
 		expect(await second.text()).toMatch(/Call get_file again/);
 	});
 
+	it("answers 502 when the grant can't be read", async () => {
+		const namespace = {
+			idFromName: (name: string) => name,
+			get: () => ({
+				fetch: async () => {
+					throw new Error("Durable Object unavailable");
+				},
+			}),
+		} as unknown as DurableObjectNamespace;
+		vi.spyOn(console, "error").mockImplementation(() => {});
+
+		const response = await handleFileDownload(
+			linkRequest("A".repeat(43)),
+			namespace,
+		);
+
+		expect(response.status).toBe(502);
+		expect(await response.text()).toMatch(/Call get_file again/);
+	});
+
 	it("refuses an unknown link without calling ThoughtSpot", async () => {
 		const { namespace } = fakeFileDownloadNamespace();
 		const download = vi.spyOn(conversationFile, "downloadSpotter3File");
@@ -256,4 +307,34 @@ describe("handleFileDownload", () => {
 			expect(await response.text()).toMatch(message);
 		},
 	);
+});
+
+describe("redactFileDownloadUrl", () => {
+	it("overwrites every attribute that holds a download link's path", () => {
+		const setAttributes = vi.fn();
+		const grantId = "A".repeat(43);
+
+		redactFileDownloadUrl(
+			{ setAttributes },
+			new URL(`https://mcp.example.com/files/download/${grantId}`),
+		);
+
+		expect(setAttributes).toHaveBeenCalledWith({
+			request_url: "https://mcp.example.com/files/download/<redacted>",
+			"url.full": "https://mcp.example.com/files/download/<redacted>",
+			"url.path": "/files/download/<redacted>",
+		});
+		expect(JSON.stringify(setAttributes.mock.calls)).not.toContain(grantId);
+	});
+
+	it("leaves other requests alone", () => {
+		const setAttributes = vi.fn();
+
+		redactFileDownloadUrl(
+			{ setAttributes },
+			new URL("https://mcp.example.com/mcp"),
+		);
+
+		expect(setAttributes).not.toHaveBeenCalled();
+	});
 });

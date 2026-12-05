@@ -269,7 +269,7 @@ export const GetFileInputSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			"Set when the user wants the file itself (to download or save it), not its contents. Returns a `download_link` that downloads the whole file, unchanged and of any size, when opened; give it to the user as is. The link works once and expires after 5 minutes; call this tool again for a new one. Where this server cannot make links, the file comes back unchanged as an embedded resource instead. `max_rows` is ignored. Leave this unset to read the file's contents.",
+			"Set when the user wants the file itself (to download or save it), not its contents. Returns a `download_link` that downloads the whole file, unchanged and of any size, when opened; give it to the user as is. The link works once and expires after 5 minutes; call this tool again for a new one. Anything that opens the link first uses it up, including a link preview in a chat or mail app, so if the user says the link has expired or was already used, get a new one. Where this server cannot make links, the file comes back unchanged as an embedded resource instead. `max_rows` is ignored. Leave this unset to read the file's contents.",
 		),
 });
 
