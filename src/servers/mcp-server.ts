@@ -20,6 +20,7 @@ import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answ
 import {
 	FileTooLargeError,
 	UnsupportedFileTypeError,
+	conversationFileFormat,
 } from "../services/clients/get-file/conversation-file";
 import {
 	MODEL_POLL_INTERVAL_MS,
@@ -65,6 +66,10 @@ import { UPSTREAM_CALL_TIMEOUT_MS, withTimeout } from "../spotterviz/timeouts";
 import type { StorageServiceClient } from "../storage-service/storage-service";
 import { fileExtension, parseFileId } from "../streaming-utils";
 import { McpServerError } from "../utils";
+import {
+	FILE_DOWNLOAD_PATH_PREFIX,
+	createFileDownloadGrant,
+} from "./file-download-grant-store";
 import { BaseMCPServer, type Context } from "./mcp-server-base";
 import { getOrCreateLiveboardBachSession } from "./spotter-chat-utils";
 import {
@@ -1860,6 +1865,51 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 		const fileType = fileExtension(file.tsFileId);
 
+		// The user wants the file itself: hand out a link that streams it, so it never
+		// passes through this Worker's memory or the model's context.
+		const downloadGrants = this.ctx.env.FILE_DOWNLOAD_OBJECT as unknown as
+			| DurableObjectNamespace
+			| undefined;
+		const publicOrigin = this.ctx.props.publicOrigin;
+		if (as_file && downloadGrants && publicOrigin) {
+			const format = conversationFileFormat(fileType);
+			if (!format) {
+				return this.createErrorResponse(
+					`Files of type "${fileType || "unknown"}" cannot be downloaded with this tool (supported: csv, pdf, png, jpg). The user can download the file in ThoughtSpot.`,
+					"get_file: unsupported file type",
+				);
+			}
+			const fileName = displayFileName(file.tsFileId);
+			const { grantId, expiresAt } = await createFileDownloadGrant(
+				downloadGrants,
+				{
+					client: {
+						instanceUrl: this.ctx.props.instanceUrl,
+						token: this.getActiveToken(),
+						tenantId: this.sessionInfo?.configInfo?.selfClusterId ?? "",
+						orgId: this.getActiveOrgId() ?? "",
+						userId: this.sessionInfo?.userGUID ?? "",
+					},
+					file,
+					fileName,
+					mimeType: format.mimeType,
+					envelopeMaxBytes: format.maxBytes,
+				},
+			);
+			const downloadLink = `${publicOrigin}${FILE_DOWNLOAD_PATH_PREFIX}${grantId}`;
+			return this.createStructuredContentSuccessResponse(
+				{
+					file_id,
+					file_type: fileType,
+					file_name: fileName,
+					download_link: downloadLink,
+					download_link_expires_at: new Date(expiresAt).toISOString(),
+				},
+				// Not the link: this message goes to tracing, and the link is a credential.
+				`Created a download link for a ${fileType} file`,
+			);
+		}
+
 		try {
 			const result = await this.getThoughtSpotService(recorder, {
 				analyticalSessionId: file.conversationId,
@@ -2360,4 +2410,10 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		}
 	}
+}
+
+// The name a Spotter 3 file was saved under, without the timestamp and random suffix
+// Spotter 3 adds to make it unique: "sales_20261205_034133_nGS5.csv" -> "sales.csv".
+export function displayFileName(tsFileId: string): string {
+	return tsFileId.replace(/_\d{8}_\d{6}_[A-Za-z0-9_-]{4}(?=\.[^.]+$)/, "");
 }

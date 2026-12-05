@@ -269,7 +269,7 @@ export const GetFileInputSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			"For applications that save the file for the user, not for reading it: return the whole file unchanged, as an embedded resource, instead of parsed rows. `max_rows` is ignored. Leave this unset to read the file's contents.",
+			"Set when the user wants the file itself (to download or save it), not its contents. Returns a `download_link` that downloads the whole file, unchanged and of any size, when opened; give it to the user as is. The link works once and expires after 5 minutes; call this tool again for a new one. Where this server cannot make links, the file comes back unchanged as an embedded resource instead. `max_rows` is ignored. Leave this unset to read the file's contents.",
 		),
 });
 
@@ -300,6 +300,20 @@ export const GetFileOutputSchema = z.object({
 		.describe(
 			"CSV files only: true when the file has more rows than were returned.",
 		),
+	file_name: z
+		.string()
+		.optional()
+		.describe("With `as_file`: the name the file downloads as."),
+	download_link: z
+		.string()
+		.optional()
+		.describe(
+			"With `as_file`: a link that downloads the whole file when opened, with no sign-in. It works once and expires at `download_link_expires_at`.",
+		),
+	download_link_expires_at: z
+		.string()
+		.optional()
+		.describe("With `as_file`: when `download_link` stops working (ISO 8601)."),
 });
 
 const GetDataVizSchema = z.object({
@@ -505,7 +519,7 @@ export const ConversationUpdateSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			"A link that downloads the file to the user's computer when opened in a browser where they are signed in to ThoughtSpot. Present for most updates of `type` `file`. When the user asks to download, save, or export the file, give them this link as is; do not call `get_file` for that. Tell the user about each file the Agent produced and offer this link. If an update has no link, tell the user they can download the file from the conversation in ThoughtSpot.",
+			"A link that downloads the file to the user's computer when opened in a browser where they are signed in to ThoughtSpot. Present for most updates of `type` `file`. Tell the user about each file the Agent produced. When the user asks to download, save, or export the file, call `get_file` with `as_file: true` for a link that works without signing in, and give them that; if that fails, give them this link as is. If there is no link at all, tell the user they can download the file from the conversation in ThoughtSpot.",
 		),
 });
 
@@ -1390,7 +1404,7 @@ const getFileToolDefinition = {
 	name: ToolName.GetFile,
 	description: [
 		"Read a file the Analytics Agent produced during an analytical session, such as a CSV of results. Files are announced by `get_session_updates`, each with a `file_id`; pass that `file_id` verbatim.",
-		"Use this when the user asks what a file contains, or asks you to analyze, summarize, chart, or reuse its contents. This reads the file into the conversation; it does not save it to the user's computer. When the user wants the file itself (to download, save, or export it), give them the file's `file_download_url` instead of calling this tool.",
+		"Use this when the user asks what a file contains, or asks you to analyze, summarize, chart, or reuse its contents. When the user wants the file itself (to download, save, or export it), call this with `as_file: true` and give them the `download_link` it returns.",
 		`A CSV file returns its \`columns\` and \`data_rows\` (up to \`max_rows\`, default ${GET_FILE_DEFAULT_MAX_ROWS}); \`total_row_count\` is the size of the whole file and \`truncated\` says whether rows were left out. A PDF or an image (PNG, JPEG) is returned as content of that type. Other file types are not supported.`,
 		"Files expire some time after they are produced. If the file has expired, ask the Analytics Agent to produce it again with `send_session_message`.",
 	].join("\n"),
