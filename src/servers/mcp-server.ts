@@ -18,6 +18,11 @@ import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-da
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
 import {
+	FileTooLargeError,
+	UnsupportedFileTypeError,
+	conversationFileFormat,
+} from "../services/clients/get-file/conversation-file";
+import {
 	MODEL_POLL_INTERVAL_MS,
 	MODEL_POLL_ITERATIONS,
 } from "../services/clients/spotter-model/spotter-model-constants";
@@ -59,7 +64,12 @@ import {
 } from "../spotterviz/dashboard-tools";
 import { UPSTREAM_CALL_TIMEOUT_MS, withTimeout } from "../spotterviz/timeouts";
 import type { StorageServiceClient } from "../storage-service/storage-service";
+import { fileExtension, parseFileId } from "../streaming-utils";
 import { McpServerError } from "../utils";
+import {
+	FILE_DOWNLOAD_PATH_PREFIX,
+	createFileDownloadGrant,
+} from "./file-download-grant-store";
 import { BaseMCPServer, type Context } from "./mcp-server-base";
 import { getOrCreateLiveboardBachSession } from "./spotter-chat-utils";
 import {
@@ -75,6 +85,7 @@ import {
 	GetDashboardStatusInputSchema,
 	GetDataInputSchema,
 	GetDataSourceSuggestionsSchema,
+	GetFileInputSchema,
 	GetModelUpdatesInputSchema,
 	GetRelevantQuestionsSchema,
 	GetSessionUpdatesInputSchema,
@@ -515,6 +526,11 @@ export class MCPServer extends BaseMCPServer {
 			tools = tools.filter((tool) => tool.name !== ToolName.GetData);
 		}
 
+		// Hide get_file where it cannot work (see isGetFileAvailable).
+		if (!this.isGetFileAvailable()) {
+			tools = tools.filter((tool) => tool.name !== ToolName.GetFile);
+		}
+
 		// Filter out orgs tools if feature is disabled
 		if (!this.areOrgToolsAvailable()) {
 			tools = tools.filter(
@@ -684,6 +700,10 @@ export class MCPServer extends BaseMCPServer {
 
 			case ToolName.GetData: {
 				return this.callGetData(request, recorder);
+			}
+
+			case ToolName.GetFile: {
+				return this.callGetFile(request, recorder);
 			}
 
 			case ToolName.CheckConnectivity: {
@@ -1145,6 +1165,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				storageService.appendMessages.bind(storageService),
 				additional_context,
 				!!this.ctx.props.suppressIframes,
+				this.isGetFileAvailable(),
 			);
 		} catch (error) {
 			console.error("Error sending message to Spotter 3 conversation:", error);
@@ -1774,6 +1795,207 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 	}
 
+	/**
+	 * Whether this connection can use get_file. Both of these must hold:
+	 * - the tool is in the client's API version;
+	 * - the user can download data.
+	 * Session updates announce files only then (simplified or raw), so a client
+	 * is never offered a file it cannot read.
+	 */
+	private isGetFileAvailable(): boolean {
+		let versionConfig: VersionConfig;
+		try {
+			versionConfig = resolveApiVersion(this.ctx.props.apiVersion);
+		} catch {
+			// listTools falls back to the latest version the same way.
+			versionConfig = resolveApiVersion();
+		}
+		return (
+			versionConfig.tools.some((tool) => tool.name === ToolName.GetFile) &&
+			this.canDownloadData()
+		);
+	}
+
+	@WithSpan("call-get-file")
+	async callGetFile(
+		request: z.infer<typeof CallToolRequestSchema>,
+		recorder: MetricsRecorder,
+	) {
+		// Repair session info (see ensureSessionInfo) so the gate below is real,
+		// matching listTools.
+		await this.ensureSessionInfo();
+		// Enforce the gate even if a client calls the hidden tool directly.
+		if (!this.canDownloadData()) {
+			return this.createErrorResponse(
+				"You do not have permission to download files (requires the data-download privilege).",
+				"get_file forbidden",
+			);
+		}
+		// A client can also call the tool when it is hidden for another reason.
+		if (!this.isGetFileAvailable()) {
+			return this.createErrorResponse(
+				"The get_file tool is not available for this connection.",
+				"get_file unavailable",
+			);
+		}
+
+		const { file_id, max_rows, as_file } = GetFileInputSchema.parse(
+			request.params.arguments,
+		);
+		const file = parseFileId(file_id);
+		if (!file) {
+			return this.createErrorResponse(
+				'Invalid file_id. Pass the `file_id` of a file announced by the "get_session_updates" tool verbatim.',
+				"get_file: invalid file_id",
+			);
+		}
+		const fileType = fileExtension(file.tsFileId);
+
+		// The user wants the file itself: hand out a link that streams it, so it never
+		// passes through this Worker's memory or the model's context.
+		const downloadGrants = this.ctx.env.FILE_DOWNLOAD_OBJECT as unknown as
+			| DurableObjectNamespace
+			| undefined;
+		const publicOrigin = this.ctx.props.publicOrigin;
+		if (as_file && downloadGrants && publicOrigin) {
+			const format = conversationFileFormat(fileType);
+			if (!format) {
+				return this.createErrorResponse(
+					`Files of type "${fileType || "unknown"}" cannot be downloaded with this tool (supported: csv, pdf, png, jpg). The user can download the file in ThoughtSpot.`,
+					"get_file: unsupported file type",
+				);
+			}
+			const fileName = displayFileName(file.tsFileId);
+			const { grantId, expiresAt } = await createFileDownloadGrant(
+				downloadGrants,
+				{
+					client: {
+						instanceUrl: this.ctx.props.instanceUrl,
+						token: this.getActiveToken(),
+						tenantId: this.sessionInfo?.configInfo?.selfClusterId ?? "",
+						orgId: this.getActiveOrgId() ?? "",
+						userId: this.sessionInfo?.userGUID ?? "",
+					},
+					file,
+					fileName,
+					mimeType: format.mimeType,
+				},
+			);
+			const downloadLink = `${publicOrigin}${FILE_DOWNLOAD_PATH_PREFIX}${grantId}`;
+			return this.createStructuredContentSuccessResponse(
+				{
+					file_id,
+					file_type: fileType,
+					file_name: fileName,
+					download_link: downloadLink,
+					download_link_expires_at: new Date(expiresAt).toISOString(),
+				},
+				// Not the link: this message goes to tracing, and the link is a credential.
+				`Created a download link for a ${fileType} file`,
+			);
+		}
+
+		try {
+			const result = await this.getThoughtSpotService(recorder, {
+				analyticalSessionId: file.conversationId,
+			}).getConversationFile({ file, maxRows: max_rows, asFile: as_file });
+
+			if ("columns" in result) {
+				const totalRowCount = result.total_row_count ?? result.data_rows.length;
+				return this.createStructuredContentSuccessResponse(
+					{
+						file_id,
+						file_type: fileType,
+						columns: result.columns,
+						data_rows: result.data_rows,
+						total_row_count: totalRowCount,
+						truncated: totalRowCount > result.data_rows.length,
+					},
+					`Fetched csv file (${result.data_rows.length} of ${totalRowCount} row(s))`,
+				);
+			}
+
+			// The file itself goes in a content item; the structured part only names it.
+			const structuredContent = { file_id, file_type: fileType };
+			const response = this.createStructuredContentSuccessResponse(
+				structuredContent,
+				`Fetched ${fileType} file`,
+			);
+			response.content.push(
+				result.kind === "image" && !as_file
+					? { type: "image", data: result.data, mimeType: result.mimeType }
+					: {
+							type: "resource",
+							resource: {
+								uri: `thoughtspot-file:///${encodeURIComponent(file.conversationId)}/${encodeURIComponent(file.tsFileId)}`,
+								mimeType: result.mimeType,
+								blob: result.data,
+							},
+						},
+			);
+			return response;
+		} catch (error) {
+			if (error instanceof UnsupportedFileTypeError) {
+				return this.createErrorResponse(
+					`Files of type "${error.fileType || "unknown"}" cannot be read with this tool (supported: csv, pdf, png, jpg). The user can download the file in ThoughtSpot.`,
+					"get_file: unsupported file type",
+				);
+			}
+			if (error instanceof FileTooLargeError) {
+				return this.createErrorResponse(
+					`The file is too large to return (over ${Math.round(error.maxBytes / (1024 * 1024))} MB). The user can download it in ThoughtSpot.`,
+					"get_file: file too large",
+				);
+			}
+			if (error instanceof SpotterAnswerCsvError) {
+				return this.createErrorResponse(
+					"The file could not be read as a CSV table. The user can download it in ThoughtSpot.",
+					"get_file: csv parse error",
+				);
+			}
+
+			// Let a 401 propagate to the central reauth handler in callTool.
+			const status = this.apiErrorStatus(error);
+			if (status === 401) {
+				throw error;
+			}
+			const { summary, statusMessage } = recordGetDataFailure(
+				error,
+				status,
+				"get_file",
+			);
+			const body = error instanceof ThoughtSpotApiError ? error.body : "";
+			if (status === 400 && /FILE_EXPIRED|expired/i.test(body ?? "")) {
+				return this.createErrorResponse(
+					"This file has expired and can no longer be read. Ask the Analytics Agent to produce it again with `send_session_message`.",
+					"get_file: file expired",
+				);
+			}
+			if (status === 403) {
+				return this.createErrorResponse(
+					"You do not have permission to download this file. A PDF also requires the privilege to download visuals.",
+					statusMessage,
+				);
+			}
+			if (status === 404) {
+				return this.createErrorResponse(
+					"The file was not found, or file download is disabled for this ThoughtSpot instance.",
+					statusMessage,
+				);
+			}
+			if (status === 429) {
+				return this.createErrorResponse(
+					"The file download rate limit was reached. Wait a minute and try again.",
+					statusMessage,
+				);
+			}
+			return this.createErrorResponse(
+				`Failed to fetch the file: ${summary}`,
+				statusMessage,
+			);
+		}
+	}
+
 	private _sources: {
 		orgId: string | undefined;
 		list: DataSource[];
@@ -2173,4 +2395,10 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		}
 	}
+}
+
+// The name a Spotter 3 file was saved under, without the timestamp and random suffix
+// Spotter 3 adds to make it unique: "sales_20261205_034133_nGS5.csv" -> "sales.csv".
+export function displayFileName(tsFileId: string): string {
+	return tsFileId.replace(/_\d{8}_\d{6}_[A-Za-z0-9_-]{4}(?=\.[^.]+$)/, "");
 }

@@ -19,6 +19,7 @@ export const UPSTREAM_OPERATION_NAMES = {
 	createAgentConversation: "create_agent_conversation",
 	sendAgentConversationMessageStreaming:
 		"send_agent_conversation_message_streaming",
+	getAgentConversation: "get_agent_conversation",
 	loadAgentConversationAnswer: "load_agent_conversation_answer",
 	fetchAgentArtifact: "fetch_agent_artifact",
 	remintAgentAnswer: "remint_agent_answer",
@@ -32,6 +33,7 @@ export const UPSTREAM_OPERATION_NAMES = {
 	listOrgs: "list_orgs",
 	fetchOrgBearerToken: "fetch_org_bearer_token",
 	getData: "get_data",
+	downloadConversationFile: "download_conversation_file",
 } as const;
 
 export type UpstreamOperation =
@@ -44,6 +46,7 @@ export type UpstreamStreamMessageType =
 	| "answer"
 	| "step_notification"
 	| "question"
+	| "file"
 	| "error"
 	| "raw_untyped";
 

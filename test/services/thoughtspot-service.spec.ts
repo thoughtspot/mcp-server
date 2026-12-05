@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
 import { createRequestMetricsRecorder } from "../../src/metrics/runtime/request-metrics";
 import {
+	SPOTTER3_FILE_BASELINE_TIMEOUT_MS,
 	ThoughtSpotService,
 	createLiveboard,
 	fetchTMLAndCreateLiveboard,
@@ -21,6 +22,7 @@ const mockClient = {
 	exportUnsavedAnswerTML: vi.fn(),
 	createSpotter3Conversation: vi.fn(),
 	sendSpotter3MessageStreaming: vi.fn(),
+	fetchSpotter3ConversationFiles: vi.fn(),
 	importMetadataTML: vi.fn(),
 	searchMetadata: vi.fn(),
 	getSessionInfo: vi.fn(),
@@ -779,6 +781,192 @@ describe("thoughtspot-service", () => {
 					{ is_thinking: true, type: "text", text: "Thinking..." },
 				]);
 			});
+		});
+	});
+
+	describe("sendSpotter3MessageStreaming files the stream did not announce", () => {
+		const encoder = new TextEncoder();
+		const file = (id: string, extra: Record<string, unknown> = {}) => ({
+			ts_file_id: id,
+			display_name: `${id}.csv`,
+			file_type: "csv",
+			...extra,
+		});
+
+		function streamOf(...events: unknown[]) {
+			const read = vi.fn();
+			for (const event of events) {
+				read.mockResolvedValueOnce({
+					done: false,
+					value: encoder.encode(`data: ${JSON.stringify([event])}\n`),
+				});
+			}
+			read.mockResolvedValueOnce({ done: true, value: undefined });
+			mockClient.sendSpotter3MessageStreaming = vi.fn().mockResolvedValue({
+				body: { getReader: vi.fn().mockReturnValue({ read }) },
+			});
+		}
+
+		async function send(includeFiles: boolean) {
+			const appendStoredMessages = vi.fn().mockResolvedValue(undefined);
+			const service = new ThoughtSpotService(mockClient);
+			await service.sendSpotter3MessageStreaming(
+				"conv-1",
+				"Make a csv",
+				SpotterResponseFormat.SIMPLIFIED,
+				appendStoredMessages,
+				undefined,
+				false,
+				includeFiles,
+			);
+			await vi.waitFor(() => {
+				expect(
+					appendStoredMessages.mock.calls.some(([, , isDone]) => isDone),
+				).toBe(true);
+			});
+			const done = appendStoredMessages.mock.calls.find(
+				([, , isDone]) => isDone,
+			);
+			return {
+				appendStoredMessages,
+				doneMessages: (done?.[1] ?? []) as any[],
+			};
+		}
+
+		it("reads the files before sending and announces only the new ones", async () => {
+			const order: string[] = [];
+			mockClient.fetchSpotter3ConversationFiles = vi
+				.fn()
+				.mockImplementationOnce(async () => {
+					order.push("files-before");
+					return [file("old")];
+				})
+				.mockImplementationOnce(async () => [
+					file("old"),
+					file("new"),
+					file("streamed"),
+				]);
+			streamOf({
+				type: "file",
+				files: [file("streamed")],
+			});
+			const sendStream = mockClient.sendSpotter3MessageStreaming;
+			mockClient.sendSpotter3MessageStreaming = vi.fn((...args: unknown[]) => {
+				order.push("send");
+				return sendStream(...args);
+			});
+
+			const { appendStoredMessages } = await send(true);
+
+			expect(order).toEqual(["files-before", "send"]);
+			expect(mockClient.fetchSpotter3ConversationFiles).toHaveBeenCalledWith({
+				conversationId: "conv-1",
+			});
+			const fileNames = appendStoredMessages.mock.calls
+				.flatMap(([, messages]) => messages)
+				.filter((message: any) => message.type === "file")
+				.map((message: any) => message.file_name);
+			expect(fileNames).toEqual(["streamed.csv", "new.csv"]);
+		});
+
+		it("waits for the first read to finish before sending", async () => {
+			let finishBefore: (files: unknown[]) => void = () => {};
+			mockClient.fetchSpotter3ConversationFiles = vi
+				.fn()
+				.mockImplementationOnce(
+					() =>
+						new Promise((resolve) => {
+							finishBefore = resolve;
+						}),
+				)
+				.mockResolvedValue([file("old"), file("new")]);
+			streamOf({
+				type: "text",
+				content: "Done",
+				metadata: { format: "markdown" },
+			});
+			const sendStream = mockClient.sendSpotter3MessageStreaming;
+			const sent = vi.fn((...args: unknown[]) => sendStream(...args));
+			mockClient.sendSpotter3MessageStreaming = sent;
+
+			const sending = send(true);
+			await new Promise((resolve) => setTimeout(resolve, 0));
+			expect(sent).not.toHaveBeenCalled();
+
+			// A file the agent wrote meanwhile must not count as one the conversation already had.
+			finishBefore([file("old")]);
+			const { doneMessages } = await sending;
+
+			expect(sent).toHaveBeenCalledTimes(1);
+			expect(
+				doneMessages
+					.filter((message) => message.type === "file")
+					.map((message) => message.file_name),
+			).toEqual(["new.csv"]);
+		});
+
+		it("sends without file recovery when the first read takes too long", async () => {
+			vi.useFakeTimers();
+			try {
+				mockClient.fetchSpotter3ConversationFiles = vi
+					.fn()
+					.mockImplementationOnce(() => new Promise(() => {}))
+					.mockResolvedValue([file("old"), file("new")]);
+				console.warn = vi.fn();
+				streamOf({
+					type: "text",
+					content: "Done",
+					metadata: { format: "markdown" },
+				});
+
+				const sending = send(true);
+				await vi.advanceTimersByTimeAsync(SPOTTER3_FILE_BASELINE_TIMEOUT_MS);
+				const { doneMessages } = await sending;
+
+				expect(mockClient.sendSpotter3MessageStreaming).toHaveBeenCalled();
+				expect(doneMessages.some((message) => message.type === "file")).toBe(
+					false,
+				);
+				expect(mockClient.fetchSpotter3ConversationFiles).toHaveBeenCalledTimes(
+					1,
+				);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it("announces nothing extra when the first read failed", async () => {
+			mockClient.fetchSpotter3ConversationFiles = vi
+				.fn()
+				.mockRejectedValueOnce(new Error("down"))
+				.mockResolvedValue([file("old"), file("new")]);
+			console.warn = vi.fn();
+			streamOf({
+				type: "text",
+				content: "Done",
+				metadata: { format: "markdown" },
+			});
+
+			const { doneMessages } = await send(true);
+
+			expect(doneMessages.some((message) => message.type === "file")).toBe(
+				false,
+			);
+			expect(mockClient.fetchSpotter3ConversationFiles).toHaveBeenCalledTimes(
+				1,
+			);
+		});
+
+		it("does not read the conversation's files when files are not wanted", async () => {
+			streamOf({
+				type: "text",
+				content: "Done",
+				metadata: { format: "markdown" },
+			});
+
+			await send(false);
+
+			expect(mockClient.fetchSpotter3ConversationFiles).not.toHaveBeenCalled();
 		});
 	});
 

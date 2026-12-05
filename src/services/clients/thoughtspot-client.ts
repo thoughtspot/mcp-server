@@ -18,10 +18,12 @@ import {
 	getAnswerSession,
 } from "./answer/answer-client";
 import { getData } from "./get-data/get-data-client";
+import { downloadSpotter3File } from "./get-file/conversation-file";
 import { fetchOrgBearerToken, listOrgs } from "./orgs/orgs-client";
 import { searchObjects } from "./search-objects/search-objects-client";
 import {
 	createSpotter3Conversation,
+	fetchSpotter3ConversationFiles,
 	loadSpotter3Answer,
 	sendSpotter3MessageStreaming,
 } from "./spotter-3/spotter-3-client";
@@ -131,6 +133,16 @@ export class ThoughtSpotClient extends ThoughtSpotRestApi {
 		params: Params<typeof sendSpotter3MessageStreaming>,
 	) {
 		return sendSpotter3MessageStreaming(this.ctx, params);
+	}
+
+	fetchSpotter3ConversationFiles(
+		params: Params<typeof fetchSpotter3ConversationFiles>,
+	) {
+		return fetchSpotter3ConversationFiles(this.ctx, params);
+	}
+
+	downloadSpotter3File(params: Params<typeof downloadSpotter3File>) {
+		return downloadSpotter3File(this.ctx, params);
 	}
 
 	loadSpotter3Answer(params: Params<typeof loadSpotter3Answer>) {
