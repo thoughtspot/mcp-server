@@ -18,6 +18,9 @@ import {
 } from "../metrics/runtime/tool-metrics";
 import { WithSpan, getActiveSpan } from "../metrics/tracing/tracing-utils";
 import {
+	type FileRef,
+	type FindUnannouncedSpotter3Files,
+	fileExtension,
 	processSpotter3EventStream,
 	processSpotterXEventStream,
 } from "../streaming-utils";
@@ -28,6 +31,14 @@ import {
 	SpotterAnswerCsvError,
 	csvToGetDataViz,
 } from "./clients/get-data/spotter-answer-data";
+import {
+	type ConversationFileKind,
+	GET_FILE_DEFAULT_MAX_ROWS,
+	UnsupportedFileTypeError,
+	bytesToBase64,
+	conversationFileFormat,
+	readBodyCapped,
+} from "./clients/get-file/conversation-file";
 import type {
 	CreateModelSessionResult,
 	FetchWorksheetModelParams,
@@ -53,6 +64,10 @@ import type {
 	SpotterResponseFormat,
 } from "./types";
 
+// How long to wait, before sending a Spotter 3 message, for the list of the files the
+// conversation already has. Past this the message is sent without file recovery.
+export const SPOTTER3_FILE_BASELINE_TIMEOUT_MS = 3_000;
+
 type ThoughtSpotServiceMetricsOptions = {
 	recorder?: MetricsRecorder;
 	metricsEnv?: MetricsEnvLike;
@@ -60,6 +75,16 @@ type ThoughtSpotServiceMetricsOptions = {
 	analyticsContext?: MetricAnalyticsContext;
 	eventIdentity?: MetricEventIdentity;
 };
+
+// What get_file returns: a CSV as parsed rows, anything else as base64 content.
+// With `asFile`, every type comes back as base64 content, a CSV included.
+export type ConversationFile =
+	| ({ kind: "csv" } & GetDataViz)
+	| {
+			kind: ConversationFileKind;
+			mimeType: string;
+			data: string;
+	  };
 
 /**
  * Main ThoughtSpot service class using decorator pattern for tracing
@@ -356,6 +381,58 @@ export class ThoughtSpotService {
 	}
 
 	/**
+	 * Reads a Spotter 3 conversation's file ids now, and returns a lookup for the files
+	 * added after this point that are not in `announced`. Call it before sending the
+	 * message: the first read is awaited, so a file this turn produces can't land in it.
+	 * The lookup finds nothing when that read failed or took too long: without it, every
+	 * file in the conversation would look new.
+	 */
+	private async spotter3UnannouncedFileFinder(
+		conversationId: string,
+	): Promise<FindUnannouncedSpotter3Files> {
+		const listFiles = () =>
+			this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.getAgentConversation,
+				() => this.client.fetchSpotter3ConversationFiles({ conversationId }),
+			);
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const timedOut = new Promise<null>((resolve) => {
+			timer = setTimeout(() => {
+				console.warn(
+					"Reading the conversation's files before sending took too long; skipping file recovery for this turn",
+				);
+				resolve(null);
+			}, SPOTTER3_FILE_BASELINE_TIMEOUT_MS);
+		});
+		const beforeIds = await Promise.race([
+			listFiles().then(
+				(files) => new Set(files.map((file) => file.ts_file_id)),
+				(error) => {
+					console.warn(
+						"Could not read the conversation's files before sending:",
+						error,
+					);
+					return null;
+				},
+			),
+			timedOut,
+		]);
+		clearTimeout(timer);
+		return async (announced) => {
+			if (!beforeIds) {
+				return [];
+			}
+			const files = await listFiles();
+			return files.filter(
+				(file) =>
+					!!file.ts_file_id &&
+					!beforeIds.has(file.ts_file_id) &&
+					!announced.has(file.ts_file_id),
+			);
+		};
+	}
+
+	/**
 	 * Send a message a Spotter 3 conversation, and collect the streaming response asynchronously
 	 */
 	@WithSpan("send-spotter3-message-streaming")
@@ -370,6 +447,7 @@ export class ThoughtSpotService {
 		) => Promise<void>,
 		additionalContext?: string | undefined,
 		suppressIframes = false,
+		includeFiles = false,
 	): Promise<void> {
 		const span = trace.getSpan(context.active());
 		span?.setAttributes({
@@ -381,6 +459,12 @@ export class ThoughtSpotService {
 			const finalMessage = additionalContext
 				? `${message}\n\nAdditional Context:\n${additionalContext}`
 				: message;
+
+			// The conversation's files before this turn, read before the message is sent, so
+			// the end of the stream can tell which files this turn produced.
+			const findUnannouncedFiles = includeFiles
+				? await this.spotter3UnannouncedFileFinder(conversationId)
+				: undefined;
 
 			// Validate the response body inside the observed call so an unusable streaming
 			// response is counted as `upstream_error` instead of a false success.
@@ -414,6 +498,8 @@ export class ThoughtSpotService {
 				appendStoredMessages,
 				streamRecorder,
 				suppressIframes,
+				includeFiles,
+				findUnannouncedFiles,
 			).finally(() => {
 				this.scheduleBackgroundMetricsFlush(streamRecorder);
 			});
@@ -1060,6 +1146,77 @@ export class ThoughtSpotService {
 	}
 
 	/**
+	 * Fetch a file the Analytics Agent produced in a conversation. The type comes
+	 * from the file name; an unsupported one is refused before any download, which
+	 * is rate limited upstream.
+	 */
+	@WithSpan("get-conversation-file")
+	async getConversationFile({
+		file,
+		maxRows = GET_FILE_DEFAULT_MAX_ROWS,
+		asFile = false,
+	}: {
+		file: FileRef;
+		maxRows?: number;
+		asFile?: boolean;
+	}): Promise<ConversationFile> {
+		const span = getActiveSpan();
+		const extension = fileExtension(file.tsFileId);
+		span?.setAttributes({
+			conversation_id: file.conversationId,
+			file_source: file.source,
+			file_type: extension,
+			file_as_file: asFile,
+		});
+
+		const format = conversationFileFormat(extension);
+		if (!format) {
+			throw new UnsupportedFileTypeError(extension);
+		}
+
+		// Read the body inside the observed call, so a file over the size cap or a
+		// broken stream is not counted as an upstream success.
+		const bytes = await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.downloadConversationFile,
+			() => this.fetchFileBytes(file, format.maxBytes),
+		);
+		span?.setAttribute("file_bytes", bytes.byteLength);
+
+		if (format.kind !== "csv" || asFile) {
+			return {
+				kind: format.kind,
+				mimeType: format.mimeType,
+				data: bytesToBase64(bytes),
+			};
+		}
+
+		let viz: GetDataViz;
+		try {
+			viz = csvToGetDataViz(new TextDecoder().decode(bytes), maxRows);
+		} catch (error) {
+			throw error instanceof SpotterAnswerCsvError
+				? error
+				: new SpotterAnswerCsvError(error);
+		}
+		span?.setAttribute("total_row_count", viz.total_row_count ?? 0);
+		return { kind: "csv", ...viz };
+	}
+
+	// The one step of get_file that differs by agent backend.
+	private async fetchFileBytes(
+		file: FileRef,
+		maxBytes: number,
+	): Promise<Uint8Array> {
+		const response = await this.client.downloadSpotter3File({
+			conversationId: file.conversationId,
+			tsFileId: file.tsFileId,
+		});
+		return readBodyCapped(response, maxBytes);
+	}
+
+	/**
+	 * Load an Analytics Agent answer again through its conversation, for fresh
+	 * session/generation ids once the original ones have expired. Re-runs the query.
 	 * Load an Analytics Agent answer again, for fresh session/generation ids once the
 	 * original ones have expired. Re-runs the query. Spotter 3 answers load through their
 	 * conversation message; SpotterX answers are rebuilt from their stored recipe.

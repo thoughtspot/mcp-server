@@ -1,5 +1,9 @@
 import { z } from "zod";
 import { GET_DATA_SUPPORTED_TYPES } from "../services/clients/get-data/get-data-constants";
+import {
+	GET_FILE_DEFAULT_MAX_ROWS,
+	GET_FILE_MAX_ROWS_LIMIT,
+} from "../services/clients/get-file/conversation-file";
 
 export const PingSchema = z.object({});
 
@@ -246,6 +250,72 @@ export const GetDataInputSchema = z.object({
 		),
 });
 
+export const GetFileInputSchema = z.object({
+	file_id: z
+		.string()
+		.describe(
+			"The `file_id` of a file announced by `get_session_updates`, passed verbatim.",
+		),
+	max_rows: z
+		.number()
+		.int()
+		.positive()
+		.max(GET_FILE_MAX_ROWS_LIMIT)
+		.optional()
+		.describe(
+			`CSV files only: the maximum number of rows to return. Defaults to ${GET_FILE_DEFAULT_MAX_ROWS}, at most ${GET_FILE_MAX_ROWS_LIMIT}. Raise this only when you need more of the file.`,
+		),
+	as_file: z
+		.boolean()
+		.optional()
+		.describe(
+			"Set when the user wants the file itself (to download or save it), not its contents. Returns a `download_link` that downloads the whole file, unchanged and of any size, when opened; give it to the user as is. The link works once and expires after 5 minutes; call this tool again for a new one. Anything that opens the link first uses it up, including a link preview in a chat or mail app, so if the user says the link has expired or was already used, get a new one. Where this server cannot make links, the file comes back unchanged as an embedded resource instead. `max_rows` is ignored. Leave this unset to read the file's contents.",
+		),
+});
+
+export const GetFileOutputSchema = z.object({
+	file_id: z.string().describe("The `file_id` that was requested."),
+	file_type: z
+		.string()
+		.describe("The file's type as a lower-case extension, e.g. `csv`."),
+	columns: z
+		.array(z.string())
+		.optional()
+		.describe("CSV files only: the column names, in order."),
+	data_rows: z
+		.array(z.array(z.string()))
+		.optional()
+		.describe(
+			"CSV files only: the data rows, each an array of cell values aligned to `columns`. Cells are the strings the file holds.",
+		),
+	total_row_count: z
+		.number()
+		.optional()
+		.describe(
+			"CSV files only: the number of rows in the whole file, which may exceed the rows returned when capped by `max_rows`.",
+		),
+	truncated: z
+		.boolean()
+		.optional()
+		.describe(
+			"CSV files only: true when the file has more rows than were returned.",
+		),
+	file_name: z
+		.string()
+		.optional()
+		.describe("With `as_file`: the name the file downloads as."),
+	download_link: z
+		.string()
+		.optional()
+		.describe(
+			"With `as_file`: a link that downloads the whole file when opened, with no sign-in. It works once and expires at `download_link_expires_at`.",
+		),
+	download_link_expires_at: z
+		.string()
+		.optional()
+		.describe("With `as_file`: when `download_link` stops working (ISO 8601)."),
+});
+
 const GetDataVizSchema = z.object({
 	viz_id: z
 		.string()
@@ -357,9 +427,16 @@ export const GetSessionUpdatesInputSchema = z.object({
 
 export const ConversationUpdateSchema = z.object({
 	type: z
-		.enum(["text", "text_chunk", "answer", "step_notification", "question"])
+		.enum([
+			"text",
+			"text_chunk",
+			"answer",
+			"step_notification",
+			"question",
+			"file",
+		])
 		.describe(
-			"The type of update: `text` or `text_chunk` for a natural language message from the Analytics Agent, `answer` for a query result, `step_notification` to announce key progress steps which the Agent is working through, or `question` when the Agent needs input from the user before it can continue. Determines which other fields are populated.",
+			"The type of update: `text` or `text_chunk` for a natural language message from the Analytics Agent, `answer` for a query result, `step_notification` to announce key progress steps which the Agent is working through, `question` when the Agent needs input from the user before it can continue, or `file` for a file the Agent produced (sent only when the `get_file` tool is available). Determines which other fields are populated.",
 		),
 	is_thinking: z
 		.boolean()
@@ -419,6 +496,30 @@ export const ConversationUpdateSchema = z.object({
 		.optional()
 		.describe(
 			"An embeddable URL for displaying the answer as an interactive visualization. Only present when `type` is `answer`, and only if embedded visualizations are enabled for this connection. If your environment supports iframes, you can use this URL as-is (do not modify it) to display an interactive chart or table. The URL can be stored and displayed again later: when it is rendered with the ThoughtSpot Visual Embed SDK, an answer older than its session lifetime is regenerated automatically. If your environment does not support iframes, you can share this URL unchanged with the user as a link to view the interactive visualization in a browser.",
+		),
+	file_id: z
+		.string()
+		.optional()
+		.describe(
+			"A unique identifier for the file. Only present when `type` is `file`. Pass it to `get_file` verbatim to read the file's contents.",
+		),
+	file_name: z
+		.string()
+		.optional()
+		.describe(
+			"The name of the file as the user sees it in ThoughtSpot. Only present when `type` is `file`.",
+		),
+	file_type: z
+		.string()
+		.optional()
+		.describe(
+			"The file's type as a lower-case extension, for example `csv` or `pdf`. Only present when `type` is `file`.",
+		),
+	file_download_url: z
+		.string()
+		.optional()
+		.describe(
+			"A link that downloads the file to the user's computer when opened in a browser where they are signed in to ThoughtSpot. Present for most updates of `type` `file`. Tell the user about each file the Agent produced. When the user asks to download, save, or export the file, call `get_file` with `as_file: true` for a link that works without signing in, and give them that; if that fails, give them this link as is. If there is no link at all, tell the user they can download the file from the conversation in ThoughtSpot.",
 		),
 });
 
@@ -679,6 +780,7 @@ export enum ToolName {
 	CheckConnectivity = "check_connectivity",
 	SearchObjects = "search_objects",
 	GetData = "get_data",
+	GetFile = "get_file",
 	CreateAnalysisSession = "create_analysis_session",
 	SendSessionMessage = "send_session_message",
 	GetSessionUpdates = "get_session_updates",
@@ -1040,7 +1142,7 @@ export const toolDefinitionsV2 = [
 	},
 	{
 		...GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION,
-		description: `${GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION.description} The \`session_updates\` are returned in their raw and unmodified form. The shape of each update may be different, and there are no guarantees on what fields may be present. For \`answer\` updates, an \`answer_id\` field is added: pass it verbatim to the \`create_dashboard\` tool, or to \`get_data\` with \`object_type\` \`ANALYTICS_AGENT_ANSWER\`.`,
+		description: `${GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION.description} The \`session_updates\` are returned in their raw and unmodified form. The shape of each update may be different, and there are no guarantees on what fields may be present. For \`answer\` updates, an \`answer_id\` field is added: pass it verbatim to the \`create_dashboard\` tool, or to \`get_data\` with \`object_type\` \`ANALYTICS_AGENT_ANSWER\`. When the \`get_file\` tool is available, a \`file_id\` is added for each file the Agent produced: on each entry of a \`file\` update's \`files\` list, or on the update that announces the file. Pass it verbatim to \`get_file\` to read the file.`,
 		outputSchema: z.toJSONSchema(GetSessionUpdatesRawOutputSchema),
 	},
 	{
@@ -1295,6 +1397,29 @@ export const toolDefinitionsV5 = [
 	modifyDashboardToolDefinition,
 	getDashboardStatusToolDefinition,
 ];
+
+// The get_file tool (read a file the Analytics Agent produced). Gated behind the
+// data-download privilege at runtime in listTools/callGetFile, like get_data.
+const getFileToolDefinition = {
+	name: ToolName.GetFile,
+	description: [
+		"Read a file the Analytics Agent produced during an analytical session, such as a CSV of results. Files are announced by `get_session_updates`, each with a `file_id`; pass that `file_id` verbatim.",
+		"Use this when the user asks what a file contains, or asks you to analyze, summarize, chart, or reuse its contents. When the user wants the file itself (to download, save, or export it), call this with `as_file: true` and give them the `download_link` it returns.",
+		`A CSV file returns its \`columns\` and \`data_rows\` (up to \`max_rows\`, default ${GET_FILE_DEFAULT_MAX_ROWS}); \`total_row_count\` is the size of the whole file and \`truncated\` says whether rows were left out. A PDF or an image (PNG, JPEG) is returned as content of that type. Other file types are not supported.`,
+		"Files expire some time after they are produced. If the file has expired, ask the Analytics Agent to produce it again with `send_session_message`.",
+	].join("\n"),
+	inputSchema: z.toJSONSchema(GetFileInputSchema),
+	outputSchema: z.toJSONSchema(GetFileOutputSchema),
+	annotations: {
+		title: "Get File",
+		readOnlyHint: true,
+		destructiveHint: false,
+		openWorldHint: false,
+	},
+};
+
+// V6 — get_file (read files the Analytics Agent produces). Includes all V5 tools.
+export const toolDefinitionsV6 = [...toolDefinitionsV5, getFileToolDefinition];
 
 // SendSessionMessage has a slightly different contract for SpotterX
 export const sendSessionMessageToolDefinitionSpotterX = {
