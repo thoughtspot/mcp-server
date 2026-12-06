@@ -1,6 +1,6 @@
 import { type ResolveConfigFn, instrumentDO } from "@microlabs/otel-cf-workers";
 import { McpAgent } from "agents/mcp";
-import { installBaton } from "./baton";
+import { installAgentInsights } from "./agent-insights";
 import { checkMcpInstanceAllowed } from "./instance-allowlist";
 import type { BaseMCPServer, Context } from "./servers/mcp-server-base";
 import type { Props } from "./utils";
@@ -100,11 +100,11 @@ export function instrumentedMCPServer<T extends BaseMCPServer>(
 		}
 
 		async init() {
-			await installBaton(
+			await installAgentInsights(
 				this.server,
 				this.env as any,
 				this.props?.instanceUrl,
-				() => this.server.cachedSessionInfo(),
+				() => this.server.getCachedSessionInfo(),
 			);
 			await this.server.init();
 		}

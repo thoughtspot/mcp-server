@@ -551,7 +551,7 @@ export abstract class BaseMCPServer extends Server {
 	}
 
 	/** This session's ThoughtSpot user and org as init() fetched them. Never fetches. */
-	cachedSessionInfo(): SessionInfo | undefined {
+	getCachedSessionInfo(): SessionInfo | undefined {
 		return this.sessionInfo;
 	}
 

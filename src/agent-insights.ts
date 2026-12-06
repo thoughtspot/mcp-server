@@ -7,16 +7,18 @@ import type { SessionInfo } from "./services/types";
  * under, e.g. {"https://team1.thoughtspot.cloud": "demo-cluster"}. Instances not
  * in the map, and every instance when the variable is unset, run without Baton.
  */
-export const BATON_CLUSTERS_ENV_VAR = "BATON_CLUSTERS";
+export const AGENT_INSIGHTS_CLUSTERS_ENV_VAR = "AGENT_INSIGHTS_CLUSTERS";
 
 const CLUSTER_NAME_MAX_LENGTH = 64;
 
-export class BatonClustersConfigError extends Error {}
+export class AgentInsightsClustersConfigError extends Error {}
 
-export type BatonClusters = Map<string, string>;
+export type AgentInsightsClusters = Map<string, string>;
 
-/** Throws BatonClustersConfigError on malformed config. */
-export function parseBatonClusters(raw: unknown): BatonClusters {
+/** Throws AgentInsightsClustersConfigError on malformed config. */
+export function parseAgentInsightsClusters(
+	raw: unknown,
+): AgentInsightsClusters {
 	if (raw === undefined || raw === null) {
 		return new Map();
 	}
@@ -29,33 +31,33 @@ export function parseBatonClusters(raw: unknown): BatonClusters {
 		try {
 			parsed = JSON.parse(raw);
 		} catch (error) {
-			throw new BatonClustersConfigError(
-				`${BATON_CLUSTERS_ENV_VAR} is not valid JSON: ${(error as Error).message}`,
+			throw new AgentInsightsClustersConfigError(
+				`${AGENT_INSIGHTS_CLUSTERS_ENV_VAR} is not valid JSON: ${(error as Error).message}`,
 			);
 		}
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-		throw new BatonClustersConfigError(
-			`${BATON_CLUSTERS_ENV_VAR} must be a JSON object of instance URL -> name`,
+		throw new AgentInsightsClustersConfigError(
+			`${AGENT_INSIGHTS_CLUSTERS_ENV_VAR} must be a JSON object of instance URL -> name`,
 		);
 	}
 
-	const clusters: BatonClusters = new Map();
+	const clusters: AgentInsightsClusters = new Map();
 	for (const [url, name] of Object.entries(parsed)) {
 		if (
 			typeof name !== "string" ||
 			!name.trim() ||
 			name.length > CLUSTER_NAME_MAX_LENGTH
 		) {
-			throw new BatonClustersConfigError(
-				`${BATON_CLUSTERS_ENV_VAR} entry for "${url}" must be a name of 1 to ${CLUSTER_NAME_MAX_LENGTH} characters`,
+			throw new AgentInsightsClustersConfigError(
+				`${AGENT_INSIGHTS_CLUSTERS_ENV_VAR} entry for "${url}" must be a name of 1 to ${CLUSTER_NAME_MAX_LENGTH} characters`,
 			);
 		}
 		try {
 			clusters.set(validateAndSanitizeUrl(url), name.trim());
 		} catch (error) {
-			throw new BatonClustersConfigError(
-				`${BATON_CLUSTERS_ENV_VAR} has an invalid instance URL "${url}": ${(error as Error).message}`,
+			throw new AgentInsightsClustersConfigError(
+				`${AGENT_INSIGHTS_CLUSTERS_ENV_VAR} has an invalid instance URL "${url}": ${(error as Error).message}`,
 			);
 		}
 	}
@@ -66,18 +68,23 @@ export function parseBatonClusters(raw: unknown): BatonClusters {
  * The name for this instance, or undefined when Baton is off for it. A
  * malformed config turns Baton off rather than failing the session.
  */
-export function batonClusterName(
+export function agentInsightsClusterName(
 	env: Record<string, unknown> | undefined,
 	instanceUrl: string | undefined,
 ): string | undefined {
 	if (!instanceUrl) {
 		return undefined;
 	}
-	let clusters: BatonClusters;
+	let clusters: AgentInsightsClusters;
 	try {
-		clusters = parseBatonClusters(env?.[BATON_CLUSTERS_ENV_VAR]);
+		clusters = parseAgentInsightsClusters(
+			env?.[AGENT_INSIGHTS_CLUSTERS_ENV_VAR],
+		);
 	} catch (error) {
-		console.error("Invalid Baton cluster configuration", error);
+		console.error(
+			`Invalid ${AGENT_INSIGHTS_CLUSTERS_ENV_VAR}; agent insights stay off`,
+			error,
+		);
 		return undefined;
 	}
 	try {
@@ -88,7 +95,7 @@ export function batonClusterName(
 }
 
 /** Every tool any API version can serve, once per name. */
-export function batonToolCatalog(): { name: string }[] {
+export function agentInsightsToolCatalog(): { name: string }[] {
 	const byName = new Map<string, { name: string }>();
 	for (const version of VERSION_REGISTRY) {
 		for (const tool of version.tools) {
@@ -105,7 +112,7 @@ export function batonToolCatalog(): { name: string }[] {
  * Org when Orgs are on, else inside the cluster. Org ids repeat across
  * clusters, so they are prefixed with the cluster name.
  */
-export function batonPrincipal(
+export function agentInsightsPrincipal(
 	clusterName: string,
 	session: SessionInfo | undefined,
 ) {
@@ -134,18 +141,14 @@ export function batonPrincipal(
 	};
 }
 
-/**
- * Wraps the server when this session's instance is in
- * BATON_CLUSTERS and BATON_DSN is set. Never throws: a Baton problem leaves
- * the session running without it.
- */
-export async function installBaton(
+/** Never throws: a Baton problem leaves the session running without it. */
+export async function installAgentInsights(
 	server: object,
 	env: Record<string, unknown> | undefined,
 	instanceUrl: string | undefined,
 	sessionInfo?: () => SessionInfo | undefined,
 ): Promise<boolean> {
-	const clusterName = batonClusterName(env, instanceUrl);
+	const clusterName = agentInsightsClusterName(env, instanceUrl);
 	const dsn = env?.BATON_DSN;
 	if (!clusterName || typeof dsn !== "string" || !dsn) {
 		return false;
@@ -160,18 +163,21 @@ export async function installBaton(
 			resultCaptureMode: "full",
 			// Sessions list tools asynchronously and Durable Objects restart between
 			// requests, so a call can reach Baton before any tools/list in that copy.
-			tools: batonToolCatalog(),
+			tools: agentInsightsToolCatalog(),
 			resolvePrincipal: () => {
 				try {
-					return batonPrincipal(clusterName, sessionInfo?.());
+					return agentInsightsPrincipal(clusterName, sessionInfo?.());
 				} catch {
-					return batonPrincipal(clusterName, undefined);
+					return agentInsightsPrincipal(clusterName, undefined);
 				}
 			},
 		});
 		return true;
 	} catch (error) {
-		console.error("Baton install failed; continuing without it", error);
+		console.error(
+			"Agent insights install failed; continuing without them",
+			error,
+		);
 		return false;
 	}
 }

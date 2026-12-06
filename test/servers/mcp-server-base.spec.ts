@@ -356,11 +356,11 @@ describe("MCP Server Base", () => {
 		});
 	});
 
-	describe("cachedSessionInfo", () => {
+	describe("getCachedSessionInfo", () => {
 		it("is undefined before init and the fetched session after", async () => {
-			expect(server.cachedSessionInfo()).toBeUndefined();
+			expect(server.getCachedSessionInfo()).toBeUndefined();
 			await server.init();
-			expect(server.cachedSessionInfo()?.userGUID).toBe("test-user-123");
+			expect(server.getCachedSessionInfo()?.userGUID).toBe("test-user-123");
 		});
 
 		it("never fetches when init's fetch failed", async () => {
@@ -375,7 +375,7 @@ describe("MCP Server Base", () => {
 			await testServer.init();
 			const fetches = getSessionInfo.mock.calls.length;
 
-			expect(testServer.cachedSessionInfo()).toBeUndefined();
+			expect(testServer.getCachedSessionInfo()).toBeUndefined();
 			expect(getSessionInfo).toHaveBeenCalledTimes(fetches);
 		});
 	});

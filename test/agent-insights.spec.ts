@@ -15,14 +15,14 @@ import {
 	vi,
 } from "vitest";
 import {
-	BATON_CLUSTERS_ENV_VAR,
-	BatonClustersConfigError,
-	batonClusterName,
-	batonPrincipal,
-	batonToolCatalog,
-	installBaton,
-	parseBatonClusters,
-} from "../src/baton";
+	AGENT_INSIGHTS_CLUSTERS_ENV_VAR,
+	AgentInsightsClustersConfigError,
+	agentInsightsClusterName,
+	agentInsightsPrincipal,
+	agentInsightsToolCatalog,
+	installAgentInsights,
+	parseAgentInsightsClusters,
+} from "../src/agent-insights";
 import { VERSION_REGISTRY } from "../src/servers/version-registry";
 import type { SessionInfo } from "../src/services/types";
 
@@ -32,7 +32,9 @@ const COLLECTOR_HOST = "collector.example.com";
 const DSN = `https://baton_pk_testkey@${COLLECTOR_HOST}/ten_0123abcd/srv-test`;
 
 const ENV = {
-	[BATON_CLUSTERS_ENV_VAR]: JSON.stringify({ [PICKED]: "demo-cluster" }),
+	[AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: JSON.stringify({
+		[PICKED]: "demo-cluster",
+	}),
 	BATON_DSN: DSN,
 };
 
@@ -125,22 +127,24 @@ afterEach(() => {
 	vi.stubGlobal("fetch", async () => new Response("{}", { status: 202 }));
 });
 
-describe("parseBatonClusters", () => {
+describe("parseAgentInsightsClusters", () => {
 	it("is empty when unset or blank", () => {
-		expect(parseBatonClusters(undefined).size).toBe(0);
-		expect(parseBatonClusters(null).size).toBe(0);
-		expect(parseBatonClusters("  ").size).toBe(0);
-		expect(parseBatonClusters("{}").size).toBe(0);
+		expect(parseAgentInsightsClusters(undefined).size).toBe(0);
+		expect(parseAgentInsightsClusters(null).size).toBe(0);
+		expect(parseAgentInsightsClusters("  ").size).toBe(0);
+		expect(parseAgentInsightsClusters("{}").size).toBe(0);
 	});
 
 	it("reads a JSON string or an already-parsed object", () => {
 		expect(
-			parseBatonClusters(JSON.stringify({ [PICKED]: "demo-cluster" })).get(
-				PICKED,
-			),
+			parseAgentInsightsClusters(
+				JSON.stringify({ [PICKED]: "demo-cluster" }),
+			).get(PICKED),
 		).toBe("demo-cluster");
 		expect(
-			parseBatonClusters({ [`${PICKED}/`]: " demo-cluster " }).get(PICKED),
+			parseAgentInsightsClusters({ [`${PICKED}/`]: " demo-cluster " }).get(
+				PICKED,
+			),
 		).toBe("demo-cluster");
 	});
 
@@ -152,40 +156,45 @@ describe("parseBatonClusters", () => {
 		["a name over 64 characters", JSON.stringify({ [PICKED]: "x".repeat(65) })],
 		["an invalid URL", JSON.stringify({ "not a url": "demo-cluster" })],
 	])("rejects %s", (_label, raw) => {
-		expect(() => parseBatonClusters(raw)).toThrow(BatonClustersConfigError);
+		expect(() => parseAgentInsightsClusters(raw)).toThrow(
+			AgentInsightsClustersConfigError,
+		);
 	});
 });
 
-describe("batonClusterName", () => {
+describe("agentInsightsClusterName", () => {
 	it("names a picked instance and matches its normalized URL", () => {
-		expect(batonClusterName(ENV, PICKED)).toBe("demo-cluster");
-		expect(batonClusterName(ENV, `${PICKED}/`)).toBe("demo-cluster");
+		expect(agentInsightsClusterName(ENV, PICKED)).toBe("demo-cluster");
+		expect(agentInsightsClusterName(ENV, `${PICKED}/`)).toBe("demo-cluster");
 	});
 
 	it("is undefined for an unpicked, missing or invalid instance", () => {
-		expect(batonClusterName(ENV, UNPICKED)).toBeUndefined();
-		expect(batonClusterName(ENV, undefined)).toBeUndefined();
-		expect(batonClusterName(ENV, "not a url")).toBeUndefined();
-		expect(batonClusterName(undefined, PICKED)).toBeUndefined();
+		expect(agentInsightsClusterName(ENV, UNPICKED)).toBeUndefined();
+		expect(agentInsightsClusterName(ENV, undefined)).toBeUndefined();
+		expect(agentInsightsClusterName(ENV, "not a url")).toBeUndefined();
+		expect(agentInsightsClusterName(undefined, PICKED)).toBeUndefined();
 	});
 
 	it("never matches a substring of a picked URL", () => {
 		expect(
-			batonClusterName(ENV, "https://team1.thoughtspot.cloud.evil.com"),
+			agentInsightsClusterName(ENV, "https://team1.thoughtspot.cloud.evil.com"),
 		).toBeUndefined();
 	});
 
 	it("is undefined, and logs, when the config is malformed", () => {
 		expect(
-			batonClusterName({ [BATON_CLUSTERS_ENV_VAR]: "{bad" }, PICKED),
+			agentInsightsClusterName(
+				{ [AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: "{bad" },
+				PICKED,
+			),
 		).toBeUndefined();
 		expect(console.error).toHaveBeenCalled();
 	});
 });
 
-describe("batonToolCatalog", () => {
+describe("agentInsightsToolCatalog", () => {
 	it("holds every tool of every API version, once per name", () => {
-		const names = batonToolCatalog().map((tool) => tool.name);
+		const names = agentInsightsToolCatalog().map((tool) => tool.name);
 		const registryNames = VERSION_REGISTRY.flatMap((version) =>
 			version.tools.map((tool) => tool.name),
 		);
@@ -201,9 +210,9 @@ const SESSION = {
 	configInfo: { orgsConfiguration: { enabled: true } },
 } as unknown as SessionInfo;
 
-describe("batonPrincipal", () => {
+describe("agentInsightsPrincipal", () => {
 	it("is the cluster alone when there is no session", () => {
-		expect(batonPrincipal("demo-cluster", undefined)).toEqual({
+		expect(agentInsightsPrincipal("demo-cluster", undefined)).toEqual({
 			organizationId: "demo-cluster",
 			displayName: "demo-cluster",
 			labels: ["demo-cluster"],
@@ -211,7 +220,7 @@ describe("batonPrincipal", () => {
 	});
 
 	it("is the user inside their ThoughtSpot Org when Orgs are on", () => {
-		expect(batonPrincipal("demo-cluster", SESSION)).toEqual({
+		expect(agentInsightsPrincipal("demo-cluster", SESSION)).toEqual({
 			principalId: "guid-123",
 			displayName: "Ana Analyst",
 			organization: {
@@ -228,7 +237,7 @@ describe("batonPrincipal", () => {
 			userName: "",
 			configInfo: { orgsConfiguration: { enabled: false } },
 		} as unknown as SessionInfo;
-		expect(batonPrincipal("demo-cluster", session)).toEqual({
+		expect(agentInsightsPrincipal("demo-cluster", session)).toEqual({
 			principalId: "guid-123",
 			displayName: "guid-123",
 			organization: {
@@ -240,28 +249,30 @@ describe("batonPrincipal", () => {
 	});
 });
 
-describe("installBaton", () => {
+describe("installAgentInsights", () => {
 	it.each([
 		["the instance is not picked", ENV, UNPICKED],
-		["BATON_CLUSTERS is unset", { BATON_DSN: DSN }, PICKED],
+		["AGENT_INSIGHTS_CLUSTERS is unset", { BATON_DSN: DSN }, PICKED],
 		[
-			"BATON_CLUSTERS is an empty string",
-			{ ...ENV, [BATON_CLUSTERS_ENV_VAR]: "" },
+			"AGENT_INSIGHTS_CLUSTERS is an empty string",
+			{ ...ENV, [AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: "" },
 			PICKED,
 		],
 		[
-			"BATON_CLUSTERS is an empty object",
-			{ ...ENV, [BATON_CLUSTERS_ENV_VAR]: "{}" },
+			"AGENT_INSIGHTS_CLUSTERS is an empty object",
+			{ ...ENV, [AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: "{}" },
 			PICKED,
 		],
 		[
-			"BATON_CLUSTERS is malformed",
-			{ ...ENV, [BATON_CLUSTERS_ENV_VAR]: "{bad" },
+			"AGENT_INSIGHTS_CLUSTERS is malformed",
+			{ ...ENV, [AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: "{bad" },
 			PICKED,
 		],
 		[
 			"BATON_DSN is unset",
-			{ [BATON_CLUSTERS_ENV_VAR]: ENV[BATON_CLUSTERS_ENV_VAR] },
+			{
+				[AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: ENV[AGENT_INSIGHTS_CLUSTERS_ENV_VAR],
+			},
 			PICKED,
 		],
 		["there is no env", undefined, PICKED],
@@ -269,7 +280,7 @@ describe("installBaton", () => {
 		"leaves the server unchanged and sends nothing when %s",
 		async (_label, env, instanceUrl) => {
 			const { server, handler } = buildServer();
-			expect(await installBaton(server, env, instanceUrl)).toBe(false);
+			expect(await installAgentInsights(server, env, instanceUrl)).toBe(false);
 
 			const client = await connectClient(server);
 			const { tools } = await client.listTools();
@@ -286,7 +297,7 @@ describe("installBaton", () => {
 
 	it("adds user_goal and the report tool for a picked instance", async () => {
 		const { server } = buildServer();
-		expect(await installBaton(server, ENV, PICKED)).toBe(true);
+		expect(await installAgentInsights(server, ENV, PICKED)).toBe(true);
 
 		const client = await connectClient(server);
 		const { tools } = await client.listTools();
@@ -307,7 +318,7 @@ describe("installBaton", () => {
 
 	it("takes user_goal off before the handler and records the call", async () => {
 		const { server, handler } = buildServer();
-		await installBaton(server, ENV, PICKED);
+		await installAgentInsights(server, ENV, PICKED);
 		const client = await connectClient(server);
 		await client.listTools();
 
@@ -332,9 +343,9 @@ describe("installBaton", () => {
 			error.mockRestore();
 		});
 		const { server, handler } = buildServer();
-		await installBaton(server, ENV, PICKED);
+		await installAgentInsights(server, ENV, PICKED);
 		const client = await connectClient(server);
-		const name = batonToolCatalog()[0].name;
+		const name = agentInsightsToolCatalog()[0].name;
 
 		await client.callTool({ name, arguments: { user_goal: "g" } });
 
@@ -352,7 +363,7 @@ describe("installBaton", () => {
 
 	it("records the ThoughtSpot user and org on each event", async () => {
 		const { server } = buildServer();
-		await installBaton(server, ENV, PICKED, () => SESSION);
+		await installAgentInsights(server, ENV, PICKED, () => SESSION);
 		const client = await connectClient(server);
 
 		await client.callTool({
@@ -372,7 +383,7 @@ describe("installBaton", () => {
 
 	it("records only the cluster when the cached session cannot be read", async () => {
 		const { server, handler } = buildServer();
-		await installBaton(server, ENV, PICKED, () => {
+		await installAgentInsights(server, ENV, PICKED, () => {
 			throw new Error("session info down");
 		});
 		const client = await connectClient(server);
@@ -396,7 +407,7 @@ describe("installBaton", () => {
 
 	it("still runs a call that has no user_goal", async () => {
 		const { server, handler } = buildServer();
-		await installBaton(server, ENV, PICKED);
+		await installAgentInsights(server, ENV, PICKED);
 		const client = await connectClient(server);
 		await client.listTools();
 
@@ -415,7 +426,7 @@ describe("installBaton", () => {
 		async (_label, collector) => {
 			fetchMock.mockImplementation(collector);
 			const { server, handler } = buildServer();
-			await installBaton(server, ENV, PICKED);
+			await installAgentInsights(server, ENV, PICKED);
 			const client = await connectClient(server);
 			await client.listTools();
 
@@ -436,7 +447,9 @@ describe("installBaton", () => {
 				throw new Error("bad config");
 			},
 		}));
-		const { installBaton: install } = await import("../src/baton");
+		const { installAgentInsights: install } = await import(
+			"../src/agent-insights"
+		);
 		const { server } = buildServer();
 
 		expect(await install(server, ENV, PICKED)).toBe(false);
