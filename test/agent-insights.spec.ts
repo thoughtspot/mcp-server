@@ -308,12 +308,11 @@ describe("installAgentInsights", () => {
 			(tool) => !TOOLS.some((t) => t.name === tool.name),
 		);
 		const context = (
-			report?.inputSchema.properties as Record<
-				string,
-				{ additionalProperties?: unknown }
-			>
+			report?.inputSchema.properties as Record<string, { anyOf?: unknown[] }>
 		)?.context;
-		expect(context?.additionalProperties).toBe(true);
+		expect(context?.anyOf).toContainEqual(
+			expect.objectContaining({ type: "object", additionalProperties: true }),
+		);
 	});
 
 	it("takes user_goal off before the handler and records the call", async () => {
