@@ -5,6 +5,7 @@ import type {
 	AuroraSessionContext,
 	AuroraSessionInitResult,
 } from "../../src/spotterviz/types";
+import { DEFAULT_SPOTTERVIZ_TENANT_FLAGS } from "../../src/spotterviz/types";
 
 const INSTANCE_URL = "https://test.thoughtspot.com";
 const BEARER = "test-bearer-token";
@@ -91,7 +92,12 @@ describe("SpotterVizClient", () => {
 				}),
 			);
 
-			const client = new SpotterVizClient(INSTANCE_URL, BEARER, "fr-FR");
+			const client = new SpotterVizClient(
+				INSTANCE_URL,
+				BEARER,
+				DEFAULT_SPOTTERVIZ_TENANT_FLAGS,
+				"fr-FR",
+			);
 			await client.createAuroraSession(bachSession);
 
 			const body = JSON.parse((fetch as any).mock.calls[0][1].body);
@@ -107,7 +113,7 @@ describe("SpotterVizClient", () => {
 				}),
 			);
 
-			const client = new SpotterVizClient(INSTANCE_URL, BEARER, undefined, {
+			const client = new SpotterVizClient(INSTANCE_URL, BEARER, {
 				isChartSkillsEnabled: false,
 				isInsightTileEnabled: true,
 			});

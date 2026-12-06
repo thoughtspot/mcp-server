@@ -178,9 +178,8 @@ export abstract class BaseMCPServer extends Server {
 			this.sessionInfo.configInfo ?? {};
 		return {
 			// "inherit" follows SpotterViz, which is on if we got here.
-			isChartSkillsEnabled: ["true", "inherit"].includes(
-				String(isChartSkillsEnabled),
-			),
+			isChartSkillsEnabled:
+				isChartSkillsEnabled === "true" || isChartSkillsEnabled === "inherit",
 			isInsightTileEnabled: isInsightTileEnabled === true,
 		};
 	}
@@ -414,7 +413,6 @@ export abstract class BaseMCPServer extends Server {
 			new SpotterVizClient(
 				this.ctx.props.instanceUrl,
 				this.getActiveToken(),
-				undefined,
 				this.getSpotterVizTenantFlags(),
 			),
 			recorder,

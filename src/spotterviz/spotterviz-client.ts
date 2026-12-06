@@ -18,8 +18,8 @@ export class SpotterVizClient {
 	constructor(
 		readonly instanceUrl: string,
 		private readonly bearerToken: string,
-		private readonly locale: string = "en-US",
 		private readonly tenantFlags: SpotterVizTenantFlags = DEFAULT_SPOTTERVIZ_TENANT_FLAGS,
+		private readonly locale: string = "en-US",
 	) {}
 
 	/**
