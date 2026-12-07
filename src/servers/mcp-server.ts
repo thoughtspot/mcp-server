@@ -1957,8 +1957,14 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				);
 			}
 			if (error instanceof FileTooLargeError) {
+				const limit = `The file is too large to return (over ${Math.round(error.maxBytes / (1024 * 1024))} MB).`;
+				// A download link streams the file with no size cap, so point there when
+				// one can be made and the caller did not already ask for it.
+				const canLink = !as_file && !!downloadGrants && !!publicOrigin;
 				return this.createErrorResponse(
-					`The file is too large to return (over ${Math.round(error.maxBytes / (1024 * 1024))} MB). The user can download it in ThoughtSpot.`,
+					canLink
+						? `${limit} To give the user the file, call get_file again with \`as_file: true\` for a download link. Otherwise the user can download it in ThoughtSpot.`
+						: `${limit} The user can download it in ThoughtSpot.`,
 					"get_file: file too large",
 				);
 			}

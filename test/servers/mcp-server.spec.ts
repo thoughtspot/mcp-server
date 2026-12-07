@@ -1376,6 +1376,44 @@ describe("MCP Server", () => {
 				expect(downloads.instances.size).toBe(0);
 			});
 
+			it("suggests a download link when a file is too large to return", async () => {
+				mockClient().downloadSpotter3File.mockResolvedValueOnce(
+					new Response("a,b\n", {
+						headers: { "content-length": String(11 * 1024 * 1024) },
+					}),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("big_Ab12.csv"),
+				});
+
+				expect(result.isError).toBe(true);
+				const text = (result.content as any[])[0].text;
+				expect(text).toMatch(/too large to return \(over 10 MB\)/);
+				expect(text).toMatch(/call get_file again with `as_file: true`/);
+			});
+
+			it("does not suggest a link when the inline fallback is too large", async () => {
+				mockProps.publicOrigin = undefined;
+				mockClient().downloadSpotter3File.mockResolvedValueOnce(
+					new Response("a,b\n", {
+						headers: { "content-length": String(11 * 1024 * 1024) },
+					}),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("big_Ab12.csv"),
+					as_file: true,
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).not.toMatch(/as_file/);
+			});
+
 			it("returns the file inline when the server has no public origin", async () => {
 				mockProps.publicOrigin = undefined;
 				mockClient().downloadSpotter3File.mockResolvedValueOnce(
@@ -1496,9 +1534,10 @@ describe("MCP Server", () => {
 			const result = await callTool("get_file", { file_id: fileId });
 
 			expect(result.isError).toBe(true);
-			expect((result.content as any[])[0].text).toMatch(
-				/too large to return \(over 10 MB\)/,
-			);
+			const text = (result.content as any[])[0].text;
+			expect(text).toMatch(/too large to return \(over 10 MB\)/);
+			// No download links on this server, so nothing to suggest.
+			expect(text).not.toMatch(/as_file/);
 		});
 
 		it("reports a file that is not a CSV table", async () => {
