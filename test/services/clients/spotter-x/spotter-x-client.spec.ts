@@ -76,6 +76,7 @@ describe("spotter-x-client", () => {
 						"user-agent": "ThoughtSpot-ts-client",
 						Authorization: `Bearer ${mockBearerToken}`,
 						"x-request-id": expect.any(String),
+						"x-ba-request-origin": "mcp",
 					},
 					body: expect.any(String),
 				},
@@ -202,6 +203,20 @@ describe("spotter-x-client", () => {
 			expect(headers["user-agent"]).toBe("ThoughtSpot-ts-client");
 			expect(headers.Authorization).toBe(`Bearer ${mockBearerToken}`);
 			expect(headers).not.toHaveProperty("x-thoughtspot-orgs");
+		});
+
+		it("should name the MCP server as the request origin", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ session: { id: "session-123" } }),
+			});
+
+			await client.createSpotterXConversation({});
+
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(init.headers["x-ba-request-origin"]).toBe("mcp");
+			// The origin detail is not this server's to send yet
+			expect(init.headers).not.toHaveProperty("x-ba-request-origin-detail");
 		});
 	});
 
@@ -463,6 +478,18 @@ describe("spotter-x-client", () => {
 			expect(init.method).toBe("POST");
 			expect(init.headers["x-requested-by"]).toBe("ThoughtSpot");
 			expect(JSON.parse(init.body)).toEqual(recipe);
+		});
+
+		it("names the MCP server as the request origin", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ session_id: "s", gen_no: 1 }),
+			});
+
+			await client.remintSpotterXAnswer({ recipe: {} });
+
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(init.headers["x-ba-request-origin"]).toBe("mcp");
 		});
 
 		it.each([
