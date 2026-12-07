@@ -36,6 +36,9 @@ export async function createSpotterXConversation(
 	const endpoint = "/agents/v1/agents/spotterx/sessions";
 	const response = await fetchApi(ctx, endpoint, {
 		...spotterXRequestOptions(),
+		// Names this server as the request origin, so the warehouse queries behind the
+		// session's answers can be attributed to MCP traffic
+		headers: { "x-ba-request-origin": "mcp" },
 		json: {
 			user_id: ctx.userId,
 			tenant_id: ctx.tenantId,
@@ -229,7 +232,11 @@ export async function remintSpotterXAnswer(
 	{ recipe }: { recipe: unknown },
 ): Promise<{ sessionIdentifier: string; generationNumber: number }> {
 	const response = await fetchApi(ctx, "/conversation/v2/answer/remint", {
-		headers: { "x-requested-by": "ThoughtSpot" },
+		headers: {
+			"x-requested-by": "ThoughtSpot",
+			// Same origin as on session create; this call does not go through the base agent
+			"x-ba-request-origin": "mcp",
+		},
 		json: recipe,
 	});
 
