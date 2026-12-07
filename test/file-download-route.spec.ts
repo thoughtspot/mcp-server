@@ -269,6 +269,23 @@ describe("handleFileDownload", () => {
 		expect(await response.text()).toMatch(/Call get_file again/);
 	});
 
+	it("answers 502, not 410, when the grant store returns an error", async () => {
+		const namespace = {
+			idFromName: (name: string) => name,
+			get: () => ({
+				fetch: async () => new Response("", { status: 500 }),
+			}),
+		} as unknown as DurableObjectNamespace;
+		vi.spyOn(console, "error").mockImplementation(() => {});
+
+		const response = await handleFileDownload(
+			linkRequest("A".repeat(43)),
+			namespace,
+		);
+
+		expect(response.status).toBe(502);
+	});
+
 	it("refuses an unknown link without calling ThoughtSpot", async () => {
 		const { namespace } = fakeFileDownloadNamespace();
 		const download = vi.spyOn(conversationFile, "downloadSpotter3File");

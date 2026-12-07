@@ -110,7 +110,8 @@ export async function createFileDownloadGrant(
 
 /**
  * Take a grant: it is returned once, then gone. Null when the id is malformed, unknown,
- * already used or expired.
+ * already used or expired. Throws when the grant store fails, so the caller can tell
+ * that apart from a dead link.
  */
 export async function takeFileDownloadGrant(
 	namespace: DurableObjectNamespace,
@@ -123,8 +124,13 @@ export async function takeFileDownloadGrant(
 		"https://internal/file-download/take",
 		{ method: "POST" },
 	);
-	if (!response.ok) {
+	if (response.status === 404) {
 		return null;
+	}
+	if (!response.ok) {
+		throw new Error(
+			`Failed to take a file download grant (${response.status})`,
+		);
 	}
 	return (await response.json()) as FileDownloadGrant;
 }

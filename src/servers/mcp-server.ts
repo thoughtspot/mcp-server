@@ -1880,22 +1880,32 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				);
 			}
 			const fileName = displayFileName(file.tsFileId);
-			const { grantId, expiresAt } = await createFileDownloadGrant(
-				downloadGrants,
-				{
-					client: {
-						instanceUrl: this.ctx.props.instanceUrl,
-						token: this.getActiveToken(),
-						tenantId: this.sessionInfo?.configInfo?.selfClusterId ?? "",
-						orgId: this.getActiveOrgId() ?? "",
-						userId: this.sessionInfo?.userGUID ?? "",
+			let grantId: string;
+			let expiresAt: number;
+			try {
+				({ grantId, expiresAt } = await createFileDownloadGrant(
+					downloadGrants,
+					{
+						client: {
+							instanceUrl: this.ctx.props.instanceUrl,
+							token: this.getActiveToken(),
+							tenantId: this.sessionInfo?.configInfo?.selfClusterId ?? "",
+							orgId: this.getActiveOrgId() ?? "",
+							userId: this.sessionInfo?.userGUID ?? "",
+						},
+						file,
+						fileName,
+						mimeType: format.mimeType,
+						envelopeMaxBytes: format.maxBytes,
 					},
-					file,
-					fileName,
-					mimeType: format.mimeType,
-					envelopeMaxBytes: format.maxBytes,
-				},
-			);
+				));
+			} catch (error) {
+				console.error("Could not create a file download grant:", error);
+				return this.createErrorResponse(
+					"A download link could not be created just now. Call get_file again; if it keeps failing, the user can download the file in ThoughtSpot.",
+					"get_file: download link not created",
+				);
+			}
 			const downloadLink = `${publicOrigin}${FILE_DOWNLOAD_PATH_PREFIX}${grantId}`;
 			return this.createStructuredContentSuccessResponse(
 				{
