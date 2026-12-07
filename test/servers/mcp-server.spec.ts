@@ -1214,6 +1214,28 @@ describe("MCP Server", () => {
 				expect(downloads.instances.size).toBe(0);
 			});
 
+			it("says to try again when the download link can't be created", async () => {
+				(server as any).ctx.env.FILE_DOWNLOAD_OBJECT = {
+					idFromName: (name: string) => name,
+					get: () => ({
+						fetch: async () => new Response("", { status: 500 }),
+					}),
+				};
+				vi.spyOn(console, "error").mockImplementation(() => {});
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("total_sales_20261205_034133_M_Jr.csv"),
+					as_file: true,
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toMatch(
+					/download link could not be created just now/,
+				);
+			});
+
 			it("suggests a download link when a file is too large to return", async () => {
 				mockClient().downloadSpotter3File.mockResolvedValueOnce(
 					new Response("a,b\n", {
