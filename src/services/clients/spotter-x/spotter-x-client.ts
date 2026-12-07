@@ -10,11 +10,6 @@ import {
 	ThoughtSpotApiError,
 } from "../../types";
 
-// Names this server as the origin of a request that mints a SpotterX answer, so the warehouse
-// queries behind the answer can be attributed to MCP traffic. Sent on every such request.
-const REQUEST_ORIGIN_HEADER = "x-ba-request-origin";
-const REQUEST_ORIGIN_MCP = "mcp";
-
 // SpotterX requests omit the org header
 function spotterXRequestOptions(): ApiRequestOptions {
 	return {
@@ -41,7 +36,9 @@ export async function createSpotterXConversation(
 	const endpoint = "/agents/v1/agents/spotterx/sessions";
 	const response = await fetchApi(ctx, endpoint, {
 		...spotterXRequestOptions(),
-		headers: { [REQUEST_ORIGIN_HEADER]: REQUEST_ORIGIN_MCP },
+		// Names this server as the request origin, so the warehouse queries behind the
+		// session's answers can be attributed to MCP traffic
+		headers: { "x-ba-request-origin": "mcp" },
 		json: {
 			user_id: ctx.userId,
 			tenant_id: ctx.tenantId,
@@ -237,7 +234,8 @@ export async function remintSpotterXAnswer(
 	const response = await fetchApi(ctx, "/conversation/v2/answer/remint", {
 		headers: {
 			"x-requested-by": "ThoughtSpot",
-			[REQUEST_ORIGIN_HEADER]: REQUEST_ORIGIN_MCP,
+			// Same origin as on session create; this call does not go through the base agent
+			"x-ba-request-origin": "mcp",
 		},
 		json: recipe,
 	});
