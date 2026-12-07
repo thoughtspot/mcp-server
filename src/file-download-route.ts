@@ -62,8 +62,9 @@ function textResponse(status: number, message: string): Response {
  * GET /files/download/<grant id>: the link `get_file` returns with `as_file`.
  *
  * The file is streamed from ThoughtSpot as it arrives and never read into memory, so it
- * has no size cap here. The one exception is a SpotterX file the gateway wraps in a JSON
- * envelope: that has to be read and decoded, so it keeps the usual cap. The grant is used
+ * has no size cap here. The one exception is a SpotterX gateway whose storage can't
+ * stream: the file then comes wrapped in a JSON envelope that has to be read and decoded,
+ * so it keeps the usual cap. The grant is used
  * up by this request whether or not the download succeeds; a host that needs the file
  * again calls `get_file` again.
  */
@@ -103,11 +104,24 @@ export async function handleFileDownload(
 	try {
 		const { file } = grant;
 		if (file.source === "spotterx") {
-			const upstream = await downloadSpotterXFile(grant.client, {
+			const request = {
 				conversationId: file.conversationId,
 				filename: file.tsFileId,
 				version: file.version,
-			});
+			};
+			let upstream: Response;
+			try {
+				upstream = await downloadSpotterXFile(grant.client, {
+					...request,
+					raw: true,
+				});
+			} catch (error) {
+				// 501: this engine's storage can't stream; take the base64 route instead.
+				if (!(error instanceof ThoughtSpotApiError && error.status === 501)) {
+					throw error;
+				}
+				upstream = await downloadSpotterXFile(grant.client, request);
+			}
 			const isEnvelope = (upstream.headers.get("content-type") ?? "")
 				.toLowerCase()
 				.includes("application/json");

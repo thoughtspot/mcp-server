@@ -171,7 +171,11 @@ describe("handleFileDownload", () => {
 				},
 			});
 
-		it("streams a file the gateway sends as it is", async () => {
+		// The raw route is not available on this gateway, so the base64 route is used.
+		const notStreamable = () =>
+			new ThoughtSpotApiError(501, "downloadSpotterXFile", "");
+
+		it("streams the file from the gateway's raw route", async () => {
 			const { namespace } = fakeFileDownloadNamespace();
 			const { grantId } = await createFileDownloadGrant(
 				namespace,
@@ -190,28 +194,59 @@ describe("handleFileDownload", () => {
 				conversationId: "session-1",
 				filename: "q3.csv",
 				version: 2,
+				raw: true,
 			});
+			expect(download).toHaveBeenCalledOnce();
 			expect(await response.text()).toBe("a,b\n1,2\n");
 		});
 
-		it("decodes a file the gateway wraps in a JSON envelope", async () => {
+		it("falls back to the JSON envelope when the raw route can't stream", async () => {
 			const { namespace } = fakeFileDownloadNamespace();
 			const { grantId } = await createFileDownloadGrant(
 				namespace,
 				spotterXGrant(),
 			);
-			vi.spyOn(spotterXClient, "downloadSpotterXFile").mockResolvedValue(
-				new Response(JSON.stringify({ data: btoa("a,b\n") }), {
-					headers: { "content-type": "application/json" },
-				}),
-			);
+			const download = vi
+				.spyOn(spotterXClient, "downloadSpotterXFile")
+				.mockRejectedValueOnce(notStreamable())
+				.mockResolvedValueOnce(
+					new Response(JSON.stringify({ data: btoa("a,b\n") }), {
+						headers: { "content-type": "application/json" },
+					}),
+				);
 
 			const response = await handleFileDownload(
 				linkRequest(grantId),
 				namespace,
 			);
 
+			expect(download).toHaveBeenLastCalledWith(grantFor().client, {
+				conversationId: "session-1",
+				filename: "q3.csv",
+				version: 2,
+			});
 			expect(await response.text()).toBe("a,b\n");
+		});
+
+		it("does not fall back when the raw route refuses the file", async () => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(
+				namespace,
+				spotterXGrant(),
+			);
+			const download = vi
+				.spyOn(spotterXClient, "downloadSpotterXFile")
+				.mockRejectedValueOnce(
+					new ThoughtSpotApiError(404, "downloadSpotterXFile", ""),
+				);
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(response.status).toBe(404);
+			expect(download).toHaveBeenCalledOnce();
 		});
 
 		it("refuses an enveloped file over the cap", async () => {
@@ -220,11 +255,13 @@ describe("handleFileDownload", () => {
 				namespace,
 				spotterXGrant(),
 			);
-			vi.spyOn(spotterXClient, "downloadSpotterXFile").mockResolvedValue(
-				new Response(JSON.stringify({ data: btoa("x".repeat(2000)) }), {
-					headers: { "content-type": "application/json" },
-				}),
-			);
+			vi.spyOn(spotterXClient, "downloadSpotterXFile")
+				.mockRejectedValueOnce(notStreamable())
+				.mockResolvedValueOnce(
+					new Response(JSON.stringify({ data: btoa("x".repeat(2000)) }), {
+						headers: { "content-type": "application/json" },
+					}),
+				);
 
 			const response = await handleFileDownload(
 				linkRequest(grantId),
