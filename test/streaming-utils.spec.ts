@@ -1742,6 +1742,24 @@ describe("processSpotterXEventStream file markers", () => {
 		});
 	});
 
+	it("does not announce a file in a subfolder, which a file_id can't name", async () => {
+		const storage = makeMockStorage();
+
+		await run(
+			sse(
+				fileMarker({
+					filename: "files/reports/q3.csv",
+					ref_id: "f1",
+					version: 0,
+				}),
+			),
+			storage,
+			true,
+		);
+
+		expect(storage.appendMessages).toHaveBeenCalledWith(CONV_ID, [], true);
+	});
+
 	it("stores a file message for each file, once, with the namespace stripped", async () => {
 		const storage = makeMockStorage();
 		const recorder: MetricsRecorder = {

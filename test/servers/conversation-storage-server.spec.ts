@@ -577,6 +577,16 @@ describe("ConversationStorageServerSQLite", () => {
 			expect(await files()).toEqual(["a.csv", "b.pdf"]);
 		});
 
+		it("does not record Spotter 3 files, which get_file does not check here", async () => {
+			await server.fetch(
+				makeRequest("POST", "append", {
+					messages: [fileMessage("s3.csv", "spotter3")],
+				}),
+			);
+
+			expect(await files()).toEqual([]);
+		});
+
 		it("records a file announced by a raw update, which has no type", async () => {
 			const { file_id } = fileMessage("raw.csv");
 			await server.fetch(

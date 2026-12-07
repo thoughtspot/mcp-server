@@ -158,11 +158,12 @@ export class ConversationStorageServerSQLite {
 		}
 
 		// A simplified `file` update and a raw update that announces a file both
-		// carry the file id at the top level.
+		// carry the file id at the top level. Only SpotterX files are checked against
+		// this record; the Spotter 3 route checks the caller itself.
 		const newFiles = newMessages.flatMap((message) => {
 			const fileId = (message as { file_id?: unknown }).file_id;
 			const file = typeof fileId === "string" ? parseFileId(fileId) : undefined;
-			return file ? [file.tsFileId] : [];
+			return file?.source === "spotterx" ? [file.tsFileId] : [];
 		});
 		if (newFiles.length > 0) {
 			const files = await this.getFiles();
