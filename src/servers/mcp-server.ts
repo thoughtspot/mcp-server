@@ -1854,8 +1854,17 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		// confirm this user was shown the file rather than trust the id alone.
 		// (The Spotter 3 route checks the conversation against the caller itself.)
 		if (file.source === "spotterx") {
-			const storageService = await this.getStorageService();
-			const knownFiles = await storageService.getFiles(file.conversationId);
+			let knownFiles: string[];
+			try {
+				const storageService = await this.getStorageService();
+				knownFiles = await storageService.getFiles(file.conversationId);
+			} catch (error) {
+				console.error("Could not read the files shown to this user:", error);
+				return this.createErrorResponse(
+					"The file could not be checked just now. Call get_file again; if it keeps failing, the user can download the file in ThoughtSpot.",
+					"get_file: file record unavailable",
+				);
+			}
 			if (!knownFiles.includes(file.tsFileId)) {
 				return this.createErrorResponse(
 					"This file was not found in your analytical sessions, or it is more than 7 days old. Pass the `file_id` of a file announced to you by `get_session_updates`, or ask the Analytics Agent to produce the file again.",

@@ -140,9 +140,9 @@ export async function readSpotterXFileBody(
 	response: Response,
 	maxBytes: number,
 ): Promise<Uint8Array> {
-	const isEnvelope = (response.headers.get("content-type") ?? "").includes(
-		"application/json",
-	);
+	const isEnvelope = (response.headers.get("content-type") ?? "")
+		.toLowerCase()
+		.includes("application/json");
 	if (!isEnvelope) {
 		return readBodyCapped(response, maxBytes);
 	}
@@ -183,7 +183,8 @@ async function readEnvelopeBase64(
 		throw new Error("The artifact download returned no content");
 	}
 	// Line breaks would put a slice boundary inside a 4-character group.
-	return /\s/.test(base64) ? base64.replace(/\s+/g, "") : base64;
+	// Python's urlsafe_b64encode uses - and _, which atob rejects.
+	return base64.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
 }
 
 function base64DecodedLength(base64: string): number {

@@ -1171,6 +1171,23 @@ describe("MCP Server", () => {
 				expect(mockClient().downloadSpotterXFile).not.toHaveBeenCalled();
 			});
 
+			it("says to try again when the file record can't be read", async () => {
+				getFiles.mockRejectedValueOnce(new Error("storage unavailable"));
+				vi.spyOn(console, "error").mockImplementation(() => {});
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: spotterXFileId("q3-revenue.csv"),
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toMatch(
+					/could not be checked just now/,
+				);
+				expect(mockClient().downloadSpotterXFile).not.toHaveBeenCalled();
+			});
+
 			it("send_session_message announces files on a SpotterX session", async () => {
 				vi.spyOn(server as any, "getStorageService").mockReturnValue({
 					initializeConversation: vi.fn().mockResolvedValue(undefined),

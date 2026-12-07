@@ -645,10 +645,10 @@ function spotterXFileMarker(item: SpotterXStreamItem) {
 	const fileRef =
 		item?.result?.event?.custom_metadata?.ts_file_ref ??
 		item?.result?.raw_event?.custom_metadata?.ts_file_ref;
-	return {
-		fileRef,
-		fileName: fileRef?.filename?.replace(SPOTTERX_FILES_NAMESPACE, ""),
-	};
+	const fileName = fileRef?.filename?.replace(SPOTTERX_FILES_NAMESPACE, "");
+	// shortcut: a nested name (files/reports/q3.csv) can't go in a file_id, so it is
+	// not announced; handle it if SpotterX starts writing into subfolders.
+	return { fileRef, fileName: isPathSegment(fileName) ? fileName : undefined };
 }
 
 // Parsed JSON contents from SpotterXFunctionResponse for an NLS answer

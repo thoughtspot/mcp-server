@@ -150,6 +150,17 @@ describe("readSpotterXFileBody", () => {
 		},
 	);
 
+	it("decodes URL-safe base64, and a Content-Type in any case", async () => {
+		// 0xfb 0xff encodes to "-_8" in URL-safe base64.
+		const response = new Response(
+			JSON.stringify({ filename: "a.png", data: "-_8=" }),
+			{ headers: { "content-type": "Application/JSON" } },
+		);
+		expect([...(await readSpotterXFileBody(response, 100))]).toEqual([
+			0xfb, 0xff,
+		]);
+	});
+
 	it("fails on an envelope with no content", async () => {
 		await expect(
 			readSpotterXFileBody(envelope({ filename: "q3.csv" }), 100),

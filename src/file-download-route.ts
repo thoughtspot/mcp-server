@@ -108,9 +108,9 @@ export async function handleFileDownload(
 				filename: file.tsFileId,
 				version: file.version,
 			});
-			const isEnvelope = (upstream.headers.get("content-type") ?? "").includes(
-				"application/json",
-			);
+			const isEnvelope = (upstream.headers.get("content-type") ?? "")
+				.toLowerCase()
+				.includes("application/json");
 			body = isEnvelope
 				? await readSpotterXFileBody(upstream, grant.envelopeMaxBytes)
 				: upstream.body;
