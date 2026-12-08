@@ -14,7 +14,8 @@ const CSV_MAX_BYTES = 10 * MB;
 // Returned in-band as base64, which costs the client about 4/3 of this.
 const BINARY_MAX_BYTES = 5 * MB;
 
-export type ConversationFileKind = "csv" | "pdf" | "image";
+// "file": returned whole, unparsed (PDF, Excel).
+export type ConversationFileKind = "csv" | "file" | "image";
 
 export interface ConversationFileFormat {
 	kind: ConversationFileKind;
@@ -24,11 +25,23 @@ export interface ConversationFileFormat {
 
 const FILE_FORMATS: Record<string, ConversationFileFormat> = {
 	csv: { kind: "csv", mimeType: "text/csv", maxBytes: CSV_MAX_BYTES },
-	pdf: { kind: "pdf", mimeType: "application/pdf", maxBytes: BINARY_MAX_BYTES },
+	pdf: {
+		kind: "file",
+		mimeType: "application/pdf",
+		maxBytes: BINARY_MAX_BYTES,
+	},
+	xlsx: {
+		kind: "file",
+		mimeType:
+			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		maxBytes: BINARY_MAX_BYTES,
+	},
 	png: { kind: "image", mimeType: "image/png", maxBytes: BINARY_MAX_BYTES },
 	jpg: { kind: "image", mimeType: "image/jpeg", maxBytes: BINARY_MAX_BYTES },
 	jpeg: { kind: "image", mimeType: "image/jpeg", maxBytes: BINARY_MAX_BYTES },
 };
+
+export const SUPPORTED_FILE_TYPES = "csv, pdf, xlsx, png, jpg";
 
 // The format get_file returns for a file extension, or undefined when unsupported.
 export function conversationFileFormat(

@@ -19,6 +19,7 @@ import type { GetDataResult } from "../services/clients/get-data/get-data-types"
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
 import {
 	FileTooLargeError,
+	SUPPORTED_FILE_TYPES,
 	UnsupportedFileTypeError,
 	conversationFileFormat,
 } from "../services/clients/get-file/conversation-file";
@@ -64,7 +65,13 @@ import {
 } from "../spotterviz/dashboard-tools";
 import { UPSTREAM_CALL_TIMEOUT_MS, withTimeout } from "../spotterviz/timeouts";
 import type { StorageServiceClient } from "../storage-service/storage-service";
-import { fileExtension, parseFileId } from "../streaming-utils";
+import {
+	displayFileName,
+	fileExtension,
+	parseFileId,
+} from "../streaming-utils";
+
+export { displayFileName };
 import { McpServerError } from "../utils";
 import {
 	FILE_DOWNLOAD_PATH_PREFIX,
@@ -1884,7 +1891,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			const format = conversationFileFormat(fileType);
 			if (!format) {
 				return this.createErrorResponse(
-					`Files of type "${fileType || "unknown"}" cannot be downloaded with this tool (supported: csv, pdf, png, jpg). The user can download the file in ThoughtSpot.`,
+					`Files of type "${fileType || "unknown"}" cannot be downloaded with this tool (supported: ${SUPPORTED_FILE_TYPES}). The user can download the file in ThoughtSpot.`,
 					"get_file: unsupported file type",
 				);
 			}
@@ -1950,11 +1957,24 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			}
 
 			// The file itself goes in a content item; the structured part only names it.
-			const structuredContent = { file_id, file_type: fileType };
+			const fileName = displayFileName(file.tsFileId);
+			const structuredContent = {
+				file_id,
+				file_type: fileType,
+				file_name: fileName,
+			};
 			const response = this.createStructuredContentSuccessResponse(
 				structuredContent,
 				`Fetched ${fileType} file`,
 			);
+			// Some hosts drop a resource they can't show (Claude.ai does for a PDF), so
+			// say what is attached and how to get the file another way.
+			if (result.kind === "file" && !as_file) {
+				response.content.push({
+					type: "text",
+					text: `${fileName} is attached as ${result.mimeType}. If you cannot read it, call get_file again with \`as_file: true\` and give the user the download link.`,
+				});
+			}
 			response.content.push(
 				result.kind === "image" && !as_file
 					? { type: "image", data: result.data, mimeType: result.mimeType }
@@ -1971,7 +1991,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		} catch (error) {
 			if (error instanceof UnsupportedFileTypeError) {
 				return this.createErrorResponse(
-					`Files of type "${error.fileType || "unknown"}" cannot be read with this tool (supported: csv, pdf, png, jpg). The user can download the file in ThoughtSpot.`,
+					`Files of type "${error.fileType || "unknown"}" cannot be read with this tool (supported: ${SUPPORTED_FILE_TYPES}). The user can download the file in ThoughtSpot.`,
 					"get_file: unsupported file type",
 				);
 			}
@@ -2435,10 +2455,4 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		}
 	}
-}
-
-// The name a Spotter 3 file was saved under, without the timestamp and random suffix
-// Spotter 3 adds to make it unique: "sales_20261205_034133_nGS5.csv" -> "sales.csv".
-export function displayFileName(tsFileId: string): string {
-	return tsFileId.replace(/_\d{8}_\d{6}_[A-Za-z0-9_-]{4}(?=\.[^.]+$)/, "");
 }

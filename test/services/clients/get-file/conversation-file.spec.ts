@@ -20,7 +20,12 @@ const ctx = {
 describe("conversationFileFormat", () => {
 	it.each([
 		["csv", "csv", "text/csv"],
-		["pdf", "pdf", "application/pdf"],
+		["pdf", "file", "application/pdf"],
+		[
+			"xlsx",
+			"file",
+			"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+		],
 		["png", "image", "image/png"],
 		["jpg", "image", "image/jpeg"],
 		["jpeg", "image", "image/jpeg"],
@@ -28,7 +33,7 @@ describe("conversationFileFormat", () => {
 		expect(conversationFileFormat(extension)).toMatchObject({ kind, mimeType });
 	});
 
-	it.each(["xlsx", "", "constructor", "toString"])(
+	it.each(["docx", "", "constructor", "toString"])(
 		"has no format for %j",
 		(extension) => {
 			expect(conversationFileFormat(extension)).toBeUndefined();
