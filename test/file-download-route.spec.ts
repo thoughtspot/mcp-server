@@ -200,6 +200,28 @@ describe("handleFileDownload", () => {
 			expect(await response.text()).toBe("a,b\n1,2\n");
 		});
 
+		it("streams a JSON file from the raw route unchanged", async () => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(
+				namespace,
+				spotterXGrant(),
+			);
+			const file = '[{"region":"East","Total sales":1}]';
+			vi.spyOn(spotterXClient, "downloadSpotterXFile").mockResolvedValue(
+				new Response(file, {
+					headers: { "content-type": "application/json" },
+				}),
+			);
+
+			const response = await handleFileDownload(
+				linkRequest(grantId),
+				namespace,
+			);
+
+			expect(response.status).toBe(200);
+			expect(await response.text()).toBe(file);
+		});
+
 		it("falls back to the JSON envelope when the raw route can't stream", async () => {
 			const { namespace } = fakeFileDownloadNamespace();
 			const { grantId } = await createFileDownloadGrant(
