@@ -71,6 +71,9 @@ export interface SessionInfo {
 		};
 		showSpotterPastConversations?: boolean;
 		isSpotterXEnabled?: boolean;
+		isInsightTileEnabled?: boolean;
+		/** Stored as a string in Callosum; "inherit" follows SpotterViz. */
+		isChartSkillsEnabled?: "true" | "false" | "inherit";
 	};
 }
 
