@@ -98,7 +98,11 @@ function isPathSegment(value: unknown): value is string {
 export function parseFileId(fileId: string): FileRef | undefined {
 	try {
 		const parsed = JSON.parse(fileId);
+		// A version that is there must be a revision number; don't turn a bad one
+		// into a request for the latest revision.
+		const hasVersion = parsed !== null && Object.hasOwn(parsed, "version");
 		if (
+			(!hasVersion || isArtifactVersion(parsed.version)) &&
 			FILE_SOURCES.includes(parsed?.source) &&
 			isPathSegment(parsed.conversation_id) &&
 			isPathSegment(parsed.ts_file_id)
@@ -107,7 +111,7 @@ export function parseFileId(fileId: string): FileRef | undefined {
 				source: parsed.source,
 				conversationId: parsed.conversation_id,
 				tsFileId: parsed.ts_file_id,
-				...(isArtifactVersion(parsed.version) && { version: parsed.version }),
+				...(hasVersion && { version: parsed.version }),
 			};
 		}
 	} catch {
