@@ -67,6 +67,52 @@ export async function createSpotterXConversation(
 		);
 	}
 
+	return extractSessionId(response);
+}
+
+/*
+ * Create a SpotterX session bound to a saved Analyst. The Analyst's instructions, data sources
+ * and connectors are applied server-side, and access to the Analyst is enforced here (404 when
+ * unknown, 403 when not permitted).
+ *
+ * CreateAnalystSessionRequest accepts no settings_override or labels, so enable_spotql,
+ * gen_ui_summary and connector approvals rely on the server's defaults for Analyst sessions.
+ */
+export async function createSpotterXAnalystSession(
+	ctx: ClientContext,
+	{
+		analystId,
+		isSpotterChatHistoryEnabled,
+	}: {
+		analystId: string;
+		isSpotterChatHistoryEnabled: boolean;
+	},
+): Promise<AgentConversation> {
+	const endpoint = "/agents/v1/sessions/analyst-sessions";
+	const response = await fetchApi(ctx, endpoint, {
+		...spotterXRequestOptions(),
+		headers: { "x-ba-request-origin": "mcp" },
+		json: {
+			analyst_id: analystId,
+			saved: isSpotterChatHistoryEnabled,
+		},
+	});
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		throw new ThoughtSpotApiError(
+			response.status,
+			"createSpotterXAnalystSession",
+			errorText,
+		);
+	}
+
+	return extractSessionId(response);
+}
+
+async function extractSessionId(
+	response: Response,
+): Promise<AgentConversation> {
 	const data: any = await response.json();
 	const conversationId = data?.session?.id ?? data?.id;
 	if (!conversationId) {

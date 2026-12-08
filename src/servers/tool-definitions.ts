@@ -325,19 +325,32 @@ export const CreateAnalysisSessionOutputSchema = z.object({
 		),
 });
 
-// Create a session on a saved Analyst. Spotter 3 only; the SpotterX variant is unchanged.
-export const CreateAnalysisSessionWithAnalystInputSchema =
+// Create a session on a saved Analyst. `connectorNotice` is appended to the `analyst_id`
+// description; Spotter 3 passes the MCP connector notice, SpotterX (which applies the Analyst's
+// connectors server-side) passes none.
+const buildCreateAnalysisSessionWithAnalystInputSchema = (
+	connectorNotice?: string,
+) =>
 	CreateAnalysisSessionSpotter3InputSchema.extend({
 		analyst_id: z
 			.string()
 			.trim()
 			.optional()
 			.describe(
-				`The ID of a saved Analyst (a UUID, not its name) to run this session on. Only pass it when the user explicitly asks to use a specific Analyst; omit it to use the default Analytics Agent. The session stays on this Analyst for its whole life, so follow-up messages do not need it again; to use a different Analyst, start a new session with its \`analyst_id\`. Find Analyst IDs with \`list_analysts\` (or from the Analyst's URL in ThoughtSpot). Cannot be combined with \`data_source_id\`, because the Analyst brings its own data sources. If the ID is unknown or the user cannot access it, the tool returns an error (\`analyst_not_found\` or \`analyst_forbidden\`) instead of falling back to the default agent. ${MCP_CONNECTORS_UNSUPPORTED_NOTICE}`,
+				`The ID of a saved Analyst (a UUID, not its name) to run this session on. Only pass it when the user explicitly asks to use a specific Analyst; omit it to use the default Analytics Agent. The session stays on this Analyst for its whole life, so follow-up messages do not need it again; to use a different Analyst, start a new session with its \`analyst_id\`. Find Analyst IDs with \`list_analysts\` (or from the Analyst's URL in ThoughtSpot). Cannot be combined with \`data_source_id\`, because the Analyst brings its own data sources. If the ID is unknown or the user cannot access it, the tool returns an error (\`analyst_not_found\` or \`analyst_forbidden\`) instead of falling back to the default agent.${connectorNotice ? ` ${connectorNotice}` : ""}`,
 			),
 	});
 
-export const CreateAnalysisSessionWithAnalystOutputSchema =
+export const CreateAnalysisSessionWithAnalystInputSchema =
+	buildCreateAnalysisSessionWithAnalystInputSchema(
+		MCP_CONNECTORS_UNSUPPORTED_NOTICE,
+	);
+
+// SpotterX: same fields, but the description carries no connector notice
+export const CreateAnalysisSessionWithAnalystSpotterXInputSchema =
+	buildCreateAnalysisSessionWithAnalystInputSchema();
+
+const CreateAnalysisSessionAnalystOutputSchema =
 	CreateAnalysisSessionOutputSchema.extend({
 		analyst: z
 			.object({
@@ -345,6 +358,14 @@ export const CreateAnalysisSessionWithAnalystOutputSchema =
 			})
 			.optional()
 			.describe("Present when the session was created with `analyst_id`."),
+	});
+
+// SpotterX applies the Analyst's connectors server-side, so there is no `connector_notice`
+export const CreateAnalysisSessionWithAnalystSpotterXOutputSchema =
+	CreateAnalysisSessionAnalystOutputSchema;
+
+export const CreateAnalysisSessionWithAnalystOutputSchema =
+	CreateAnalysisSessionAnalystOutputSchema.extend({
 		connector_notice: z
 			.string()
 			.optional()
@@ -996,12 +1017,18 @@ export const FinalizeModelOutputSchema = z.object({
 		.describe("Link to open the saved model (when saved)."),
 });
 
-// Spotter 3 create_analysis_session (no analyst_id). Also used on SpotterX clusters, where
-// Analysts are not supported.
+// Shared create_analysis_session description text, split around the Analyst sentence
+const CREATE_ANALYSIS_SESSION_DESCRIPTION_START =
+	"Start an analytical session with the Analytics Agent. This is the first step in a three-step workflow: create a session, send a message, then poll for updates. You do not need to find a data source first: by default the Agent selects one automatically from the question. Once created, you can use the returned `analytical_session_id` to send analytical questions via `send_session_message` and retrieve answers via `get_session_updates`. Sessions are conversational, so you can ask follow-up questions in the same session without creating a new one. Using a single analytical session is preferable, because it reuses the same data source selection.";
+const CREATE_ANALYSIS_SESSION_ANALYST_SENTENCE =
+	"If the user asks to use a specific Analyst (a saved, purpose-built Spotter agent), pass its `analyst_id`; otherwise omit it.";
+const CREATE_ANALYSIS_SESSION_DESCRIPTION_END =
+	"When the user's intent is to create a dashboard, use the first message in this session to plan: ask the Analytics Agent what data and metrics are available for the topic, what trends or breakdowns would be most meaningful, and what chart types best fit the data. Use the Agent's response to form a dashboard plan before requesting any specific charts.";
+
+// Create_analysis_session without `analyst_id`.
 export const createAnalysisSessionToolDefinitionSpotter3 = {
 	name: ToolName.CreateAnalysisSession,
-	description:
-		"Start an analytical session with the Analytics Agent. This is the first step in a three-step workflow: create a session, send a message, then poll for updates. You do not need to find a data source first: by default the Agent selects one automatically from the question. Once created, you can use the returned `analytical_session_id` to send analytical questions via `send_session_message` and retrieve answers via `get_session_updates`. Sessions are conversational, so you can ask follow-up questions in the same session without creating a new one. Using a single analytical session is preferable, because it reuses the same data source selection. When the user's intent is to create a dashboard, use the first message in this session to plan: ask the Analytics Agent what data and metrics are available for the topic, what trends or breakdowns would be most meaningful, and what chart types best fit the data. Use the Agent's response to form a dashboard plan before requesting any specific charts.",
+	description: `${CREATE_ANALYSIS_SESSION_DESCRIPTION_START} ${CREATE_ANALYSIS_SESSION_DESCRIPTION_END}`,
 	inputSchema: z.toJSONSchema(CreateAnalysisSessionSpotter3InputSchema),
 	outputSchema: z.toJSONSchema(CreateAnalysisSessionOutputSchema),
 	annotations: {
@@ -1391,12 +1418,11 @@ ${DASHBOARD_RESULT_CONTRACT_BRIEF}`,
 	},
 };
 
-// Analysts: create_analysis_session with `analyst_id`. Spotter 3 only: on SpotterX clusters the
-// server swaps in the plain Spotter 3 create_analysis_session, which has no `analyst_id`.
+// Analysts: create_analysis_session with `analyst_id` (Spotter 3). SpotterX has its own variant
+// below, without the connector notice.
 export const createAnalysisSessionToolDefinitionWithAnalyst = {
 	name: ToolName.CreateAnalysisSession,
-	description:
-		"Start an analytical session with the Analytics Agent. This is the first step in a three-step workflow: create a session, send a message, then poll for updates. You do not need to find a data source first: by default the Agent selects one automatically from the question. Once created, you can use the returned `analytical_session_id` to send analytical questions via `send_session_message` and retrieve answers via `get_session_updates`. Sessions are conversational, so you can ask follow-up questions in the same session without creating a new one. Using a single analytical session is preferable, because it reuses the same data source selection. If the user asks to use a specific Analyst (a saved, purpose-built Spotter agent), pass its `analyst_id`; otherwise omit it. When using an Analyst, tell the user its connectors are not applied over MCP. When the user's intent is to create a dashboard, use the first message in this session to plan: ask the Analytics Agent what data and metrics are available for the topic, what trends or breakdowns would be most meaningful, and what chart types best fit the data. Use the Agent's response to form a dashboard plan before requesting any specific charts.",
+	description: `${CREATE_ANALYSIS_SESSION_DESCRIPTION_START} ${CREATE_ANALYSIS_SESSION_ANALYST_SENTENCE} When using an Analyst, tell the user its connectors are not applied over MCP. ${CREATE_ANALYSIS_SESSION_DESCRIPTION_END}`,
 	inputSchema: z.toJSONSchema(CreateAnalysisSessionWithAnalystInputSchema),
 	outputSchema: z.toJSONSchema(CreateAnalysisSessionWithAnalystOutputSchema),
 	annotations: {
@@ -1407,14 +1433,39 @@ export const createAnalysisSessionToolDefinitionWithAnalyst = {
 	},
 };
 
-// list_analysts is Spotter 3 only: on SpotterX clusters the server drops it.
-export const listAnalystsToolDefinition = {
+const buildListAnalystsToolDefinition = (connectorNotice?: string) => ({
 	name: ToolName.ListAnalysts,
-	description: `List the Analysts the user can access, with each Analyst's ID, name and description. An Analyst is a saved, purpose-built Spotter agent with its own instructions and data sources. Only call this when the user explicitly asks to see, find or choose Analysts; do not call it for ordinary data questions. Results are paginated: if \`next_cursor\` is returned and the user wants more, call again with it as \`cursor\`. To use an Analyst the user picks, call \`create_analysis_session\` with its \`id\` as \`analyst_id\`. ${MCP_CONNECTORS_UNSUPPORTED_NOTICE}`,
+	description: `List the Analysts the user can access, with each Analyst's ID, name and description. An Analyst is a saved, purpose-built Spotter agent with its own instructions and data sources. Only call this when the user explicitly asks to see, find or choose Analysts; do not call it for ordinary data questions. Results are paginated: if \`next_cursor\` is returned and the user wants more, call again with it as \`cursor\`. To use an Analyst the user picks, call \`create_analysis_session\` with its \`id\` as \`analyst_id\`.${connectorNotice ? ` ${connectorNotice}` : ""}`,
 	inputSchema: z.toJSONSchema(ListAnalystsInputSchema),
 	outputSchema: z.toJSONSchema(ListAnalystsOutputSchema),
 	annotations: {
 		title: "List Analysts",
+		readOnlyHint: true,
+		destructiveHint: false,
+		openWorldHint: false,
+	},
+});
+
+export const listAnalystsToolDefinition = buildListAnalystsToolDefinition(
+	MCP_CONNECTORS_UNSUPPORTED_NOTICE,
+);
+
+// SpotterX applies the Analyst's connectors server-side, so no connector notice
+export const listAnalystsToolDefinitionSpotterX =
+	buildListAnalystsToolDefinition();
+
+// create_analysis_session with `analyst_id` for SpotterX, without the connector notice
+export const createAnalysisSessionToolDefinitionSpotterXWithAnalyst = {
+	name: ToolName.CreateAnalysisSession,
+	description: `${CREATE_ANALYSIS_SESSION_DESCRIPTION_START} ${CREATE_ANALYSIS_SESSION_ANALYST_SENTENCE} ${CREATE_ANALYSIS_SESSION_DESCRIPTION_END}`,
+	inputSchema: z.toJSONSchema(
+		CreateAnalysisSessionWithAnalystSpotterXInputSchema,
+	),
+	outputSchema: z.toJSONSchema(
+		CreateAnalysisSessionWithAnalystSpotterXOutputSchema,
+	),
+	annotations: {
+		title: "Create Analysis Session",
 		readOnlyHint: true,
 		destructiveHint: false,
 		openWorldHint: false,

@@ -72,6 +72,7 @@ import { getOrCreateLiveboardBachSession } from "./spotter-chat-utils";
 import {
 	CreateAnalysisSessionSpotter3InputSchema,
 	CreateAnalysisSessionWithAnalystInputSchema,
+	CreateAnalysisSessionWithAnalystSpotterXInputSchema,
 	CreateDashboardInputSchema,
 	CreateDashboardLegacyInputSchema,
 	CreateLiveboardSchema,
@@ -97,7 +98,8 @@ import {
 	SendSessionMessageSpotterXInputSchema,
 	SwitchOrgInputSchema,
 	ToolName,
-	createAnalysisSessionToolDefinitionSpotter3,
+	createAnalysisSessionToolDefinitionSpotterXWithAnalyst,
+	listAnalystsToolDefinitionSpotterX,
 	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
 import {
@@ -488,16 +490,17 @@ export class MCPServer extends BaseMCPServer {
 					sendSessionMessageToolDefinitionSpotterX,
 				);
 			}
-			// Analysts are Spotter 3 only for now: SpotterX sessions cannot take an analyst_id, so
-			// offer the plain create_analysis_session there and drop list_analysts, which would
-			// offer something the user cannot use.
-			tools = tools
-				.filter((tool) => tool.name !== ToolName.ListAnalysts)
-				.map((tool) =>
-					tool.name === ToolName.CreateAnalysisSession
-						? createAnalysisSessionToolDefinitionSpotter3
-						: tool,
-				);
+			// SpotterX applies an Analyst's connectors server-side, so swap in the SpotterX variants
+			// of create_analysis_session and list_analysts, which carry no connector notice.
+			tools = tools.map((tool) => {
+				if (tool.name === ToolName.CreateAnalysisSession) {
+					return createAnalysisSessionToolDefinitionSpotterXWithAnalyst;
+				}
+				if (tool.name === ToolName.ListAnalysts) {
+					return listAnalystsToolDefinitionSpotterX;
+				}
+				return tool;
+			});
 		}
 
 		// Select which get_session_updates tool to expose based on raw session updates flag (for
@@ -932,10 +935,23 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		recorder: MetricsRecorder,
 	) {
 		const span = trace.getSpan(context.active());
-		const { data_source_id } = CreateAnalysisSessionSpotter3InputSchema.parse(
-			request.params.arguments,
-		);
+		const { data_source_id, analyst_id } =
+			CreateAnalysisSessionWithAnalystSpotterXInputSchema.parse(
+				request.params.arguments,
+			);
 		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
+
+		if (analyst_id !== undefined) {
+			span?.setAttribute("analyst_id", analyst_id);
+			const malformed = this.malformedAnalystIdResponse(analyst_id);
+			if (malformed) {
+				return malformed;
+			}
+			if (data_source_id) {
+				return this.analystWithDataSourceErrorResponse();
+			}
+			return this.callCreateAnalystSessionSpotterX(analyst_id, recorder);
+		}
 
 		// No data source or auto mode check here unlike Spotter 3. This is because in SpotterX we
 		// may be creating a session to chat about a liveboard, and dashboard_id is only passed
@@ -955,10 +971,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				throw error;
 			}
 
-			return this.createErrorResponse(
-				"Your authentication has expired, please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
-				"User authentication has expired, prompting them to reauthenticate",
-			);
+			return this.reauthErrorResponse();
 		}
 		recorder.setAnalyticsContext({
 			analyticalSessionId: response.conversation_id,
@@ -971,6 +984,63 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		return this.createStructuredContentSuccessResponse(
 			{ analytical_session_id: response.conversation_id },
 			"Conversation created successfully",
+		);
+	}
+
+	private reauthErrorResponse() {
+		return this.createErrorResponse(
+			"Your authentication has expired, please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
+			"User authentication has expired, prompting them to reauthenticate",
+		);
+	}
+
+	/**
+	 * Create a SpotterX session bound to a saved Analyst. SpotterX enforces access on create and
+	 * applies the Analyst's connectors server-side, so the response carries no connector notice.
+	 */
+	private async callCreateAnalystSessionSpotterX(
+		analystId: string,
+		recorder: MetricsRecorder,
+	) {
+		const span = trace.getSpan(context.active());
+
+		let response: AgentConversation;
+		try {
+			response = await this.getThoughtSpotService(
+				recorder,
+			).createSpotterXAnalystSession(
+				analystId,
+				this.isSpotterChatHistoryEnabled(),
+			);
+		} catch (error) {
+			if (this.apiErrorStatus(error) === 401) {
+				return this.reauthErrorResponse();
+			}
+			const analystError = this.analystErrorResponse(error, analystId);
+			if (analystError) {
+				return analystError;
+			}
+			throw error;
+		}
+
+		recorder.setAnalyticsContext({
+			analyticalSessionId: response.conversation_id,
+		});
+		span?.setAttribute("analytical_session_id", response.conversation_id);
+
+		return this.createStructuredContentSuccessResponse(
+			{
+				analytical_session_id: response.conversation_id,
+				analyst: { id: analystId },
+			},
+			"Analyst conversation created successfully",
+		);
+	}
+
+	private analystWithDataSourceErrorResponse() {
+		return this.createErrorResponse(
+			"`analyst_id` cannot be combined with `data_source_id`: the Analyst brings its own data sources. Pass only `analyst_id` to use the Analyst, or only `data_source_id` to use the default Analytics Agent on that data source.",
+			"Create analysis session rejected: analyst_id combined with data_source_id",
 		);
 	}
 
@@ -994,7 +1064,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	 * turns a rethrown 401 into the reauthenticate response, so it is deliberately not handled here.
 	 *
 	 * Upstream strings (agents proxy `proxy/convex/analysts.go`, convex `spots/authz.py` and
-	 * `chat_service.py`): Spotter 3 create returns 400 "Spot <id> not found" for an unknown
+	 * `chat_service.py`): SpotterX returns 404 `analyst "<id>" not found` and 403
+	 * `access to analyst "<id>" denied`. Spotter 3 create returns 400 "Spot <id> not found" for an unknown
 	 * Analyst; access denied is 403 with error_code SPOT_ACCESS_DENIED ("You do not have
 	 * permission to access this spot.", details "id: <id>"). A 403 only counts as the Analyst's
 	 * when the body names the Analyst or the spot, so an unrelated 403 (for example a gateway or
@@ -1006,7 +1077,14 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		// Spotter 3 conversation create reports an unknown spot as a 400 "Spot <id> not found".
 		// A 400 "Failed to load spot <id>" is a load failure, not a missing Analyst, so it is not
 		// mapped here.
-		if (status === 400 && /spot \S+ not found/i.test(body)) {
+		// SpotterX reports an unknown Analyst as a 404 whose message is `analyst "<id>" not found`
+		// (agents proxy `mapAnalystError`), so it must name the Analyst; a route-level 404 does
+		// not and is rethrown.
+		const namesAnalyst = body.toLowerCase().includes(analystId.toLowerCase());
+		if (
+			(status === 404 && namesAnalyst) ||
+			(status === 400 && /spot \S+ not found/i.test(body))
+		) {
 			return this.createErrorResponse(
 				`analyst_not_found: Analyst "${analystId}" was not found. Check the ID, or use \`list_analysts\` (if available) to find the Analysts the user can access. The session was not created.`,
 				"Create analysis session rejected: analyst not found",
@@ -1014,8 +1092,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 		if (
 			status === 403 &&
-			(body.toLowerCase().includes(analystId.toLowerCase()) ||
-				/(?:^|[^a-z])(?:spot|analyst)(?:[^a-z]|$)/i.test(body))
+			(namesAnalyst || /(?:^|[^a-z])(?:spot|analyst)(?:[^a-z]|$)/i.test(body))
 		) {
 			return this.createErrorResponse(
 				`analyst_forbidden: The user does not have access to Analyst "${analystId}". Ask the Analyst's owner or a ThoughtSpot administrator to share it, or use \`list_analysts\` (if available) to find the Analysts the user can access. The session was not created.`,
@@ -1038,10 +1115,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const span = trace.getSpan(context.active());
 
 		if (dataSourceId) {
-			return this.createErrorResponse(
-				"`analyst_id` cannot be combined with `data_source_id`: the Analyst brings its own data sources. Pass only `analyst_id` to use the Analyst, or only `data_source_id` to use the default Analytics Agent on that data source.",
-				"Create analysis session rejected: analyst_id combined with data_source_id",
-			);
+			return this.analystWithDataSourceErrorResponse();
 		}
 
 		let response: AgentConversation;
