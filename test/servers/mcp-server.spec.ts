@@ -1221,7 +1221,7 @@ describe("MCP Server", () => {
 				});
 			});
 
-			it("refuses a file type it cannot serve", async () => {
+			it("makes a link for any file type ThoughtSpot produced", async () => {
 				await server.init();
 				const { callTool } = connect(server);
 
@@ -1230,8 +1230,17 @@ describe("MCP Server", () => {
 					as_file: true,
 				});
 
-				expect(result.isError).toBe(true);
-				expect(downloads.instances.size).toBe(0);
+				expect(result.isError).toBeUndefined();
+				const content = result.structuredContent as any;
+				const grantId = content.download_link.split("/").pop();
+				const { takeFileDownloadGrant } = await import(
+					"../../src/servers/file-download-grant-store"
+				);
+				const grant = await takeFileDownloadGrant(downloads.namespace, grantId);
+				expect(grant).toMatchObject({
+					fileName: "model_Ab12.pkl",
+					mimeType: "application/octet-stream",
+				});
 			});
 
 			it("says to try again when the download link can't be created", async () => {
@@ -1402,7 +1411,10 @@ describe("MCP Server", () => {
 			});
 		});
 
-		it("refuses an unsupported file type without downloading it", async () => {
+		it("returns a file of any other type whole as an embedded resource", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("PK-docx"),
+			);
 			await server.init();
 			const { callTool } = connect(server);
 
@@ -1410,9 +1422,11 @@ describe("MCP Server", () => {
 				file_id: fileIdFor("notes.docx"),
 			});
 
-			expect(result.isError).toBe(true);
-			expect((result.content as any[])[0].text).toMatch(/type "docx"/);
-			expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
+			expect(result.isError).toBeUndefined();
+			expect((result.content as any[])[2].resource).toMatchObject({
+				mimeType: "application/octet-stream",
+				blob: btoa("PK-docx"),
+			});
 		});
 
 		it("returns an error for a malformed file_id", async () => {

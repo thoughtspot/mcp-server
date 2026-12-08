@@ -14,7 +14,7 @@ const CSV_MAX_BYTES = 10 * MB;
 // Returned in-band as base64, which costs the client about 4/3 of this.
 const BINARY_MAX_BYTES = 5 * MB;
 
-// "file": returned whole, unparsed (PDF, Excel).
+// "file": returned whole, unparsed (PDF, Excel, and any type not listed here).
 export type ConversationFileKind = "csv" | "file" | "image";
 
 export interface ConversationFileFormat {
@@ -39,24 +39,25 @@ const FILE_FORMATS: Record<string, ConversationFileFormat> = {
 	png: { kind: "image", mimeType: "image/png", maxBytes: BINARY_MAX_BYTES },
 	jpg: { kind: "image", mimeType: "image/jpeg", maxBytes: BINARY_MAX_BYTES },
 	jpeg: { kind: "image", mimeType: "image/jpeg", maxBytes: BINARY_MAX_BYTES },
+	gif: { kind: "image", mimeType: "image/gif", maxBytes: BINARY_MAX_BYTES },
+	webp: { kind: "image", mimeType: "image/webp", maxBytes: BINARY_MAX_BYTES },
 };
 
-export const SUPPORTED_FILE_TYPES = "csv, pdf, xlsx, png, jpg";
+// ThoughtSpot decides which types a tenant may download, so any other type is
+// passed on whole rather than refused here.
+const OTHER_FILE_FORMAT: ConversationFileFormat = {
+	kind: "file",
+	mimeType: "application/octet-stream",
+	maxBytes: BINARY_MAX_BYTES,
+};
 
-// The format get_file returns for a file extension, or undefined when unsupported.
+// The format get_file returns for a file extension.
 export function conversationFileFormat(
 	extension: string,
-): ConversationFileFormat | undefined {
+): ConversationFileFormat {
 	return Object.hasOwn(FILE_FORMATS, extension)
 		? FILE_FORMATS[extension]
-		: undefined;
-}
-
-export class UnsupportedFileTypeError extends Error {
-	constructor(readonly fileType: string) {
-		super(`Unsupported file type: ${fileType || "(none)"}`);
-		this.name = "UnsupportedFileTypeError";
-	}
+		: OTHER_FILE_FORMAT;
 }
 
 export class FileTooLargeError extends Error {

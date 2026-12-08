@@ -34,7 +34,6 @@ import {
 import {
 	type ConversationFileKind,
 	GET_FILE_DEFAULT_MAX_ROWS,
-	UnsupportedFileTypeError,
 	bytesToBase64,
 	conversationFileFormat,
 	readBodyCapped,
@@ -1170,9 +1169,6 @@ export class ThoughtSpotService {
 		});
 
 		const format = conversationFileFormat(extension);
-		if (!format) {
-			throw new UnsupportedFileTypeError(extension);
-		}
 
 		// Read the body inside the observed call, so a file over the size cap or a
 		// broken stream is not counted as an upstream success.
