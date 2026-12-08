@@ -3,7 +3,6 @@ import {
 	toolDefinitionsV2,
 	toolDefinitionsV3,
 	toolDefinitionsV4,
-	toolDefinitionsV5,
 	toolDefinitionsV6,
 } from "./tool-definitions";
 
@@ -62,18 +61,16 @@ export function getReleaseDateIdentifier(
  */
 export const VERSION_REGISTRY: VersionConfig[] = [
 	{
-		// get_file (read files the Analytics Agent produces) is in beta only until
-		// it has a release date.
 		version: ["beta"],
 		tools: [...toolDefinitionsV6],
 		description: "Beta version",
 	},
 	{
-		// Dashboard designer tools. Release date is a placeholder until the release is scheduled.
+		// Dashboard designer tools and get_file. Release date is a placeholder until the release is scheduled.
 		version: ["latest", "2026-10-14"],
-		tools: [...toolDefinitionsV5],
+		tools: [...toolDefinitionsV6],
 		description:
-			"Dashboard designer: create_dashboard organises and styles, modify_dashboard and get_dashboard_status added",
+			"Dashboard designer: create_dashboard organises and styles, modify_dashboard and get_dashboard_status added; get_file added (read files the Analytics Agent produces)",
 	},
 	{
 		version: ["2026-10-02"],
