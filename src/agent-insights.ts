@@ -1,5 +1,11 @@
+import type {
+	BatonHandle,
+	Organization,
+	Principal,
+	SupportedServer,
+} from "@goodtiming/baton-sdk";
 import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
-import { VERSION_REGISTRY } from "./servers/version-registry";
+import { resolveApiVersion } from "./servers/version-registry";
 import type { SessionInfo } from "./services/types";
 
 /**
@@ -94,19 +100,6 @@ export function agentInsightsClusterName(
 	}
 }
 
-/** Every tool any API version can serve, once per name. */
-export function agentInsightsToolCatalog(): { name: string }[] {
-	const byName = new Map<string, { name: string }>();
-	for (const version of VERSION_REGISTRY) {
-		for (const tool of version.tools) {
-			if (!byName.has(tool.name)) {
-				byName.set(tool.name, tool);
-			}
-		}
-	}
-	return [...byName.values()];
-}
-
 /**
  * Who is calling, for Baton: the ThoughtSpot user, inside their ThoughtSpot
  * Org when Orgs are on, else inside the cluster. Org ids repeat across
@@ -115,12 +108,13 @@ export function agentInsightsToolCatalog(): { name: string }[] {
 export function agentInsightsPrincipal(
 	clusterName: string,
 	session: SessionInfo | undefined,
-) {
+): Principal | Organization {
 	const orgId = session?.configInfo?.orgsConfiguration?.enabled
 		? session.currentOrgId
 		: undefined;
-	const organization =
-		orgId === undefined || orgId === null || String(orgId) === ""
+	// Not a truthiness test: the default org's id is 0, and may arrive as a number.
+	const organization: Organization =
+		orgId == null || orgId === ""
 			? {
 					organizationId: clusterName,
 					displayName: clusterName,
@@ -141,43 +135,42 @@ export function agentInsightsPrincipal(
 	};
 }
 
+export interface AgentInsightsOptions {
+	env: object | undefined;
+	instanceUrl: string | undefined;
+	apiVersion: string | undefined;
+	getSessionInfo: () => SessionInfo | undefined;
+}
+
 /** Never throws: a Baton problem leaves the session running without it. */
 export async function installAgentInsights(
-	server: object,
-	env: Record<string, unknown> | undefined,
-	instanceUrl: string | undefined,
-	sessionInfo?: () => SessionInfo | undefined,
-): Promise<boolean> {
-	const clusterName = agentInsightsClusterName(env, instanceUrl);
-	const dsn = env?.BATON_DSN;
+	server: SupportedServer,
+	{ env, instanceUrl, apiVersion, getSessionInfo }: AgentInsightsOptions,
+): Promise<BatonHandle | undefined> {
+	const vars = env as Record<string, unknown> | undefined;
+	const clusterName = agentInsightsClusterName(vars, instanceUrl);
+	const dsn = vars?.BATON_DSN;
 	if (!clusterName || typeof dsn !== "string" || !dsn) {
-		return false;
+		return undefined;
 	}
 	try {
 		// Loaded only for picked instances, so other sessions never evaluate the SDK.
 		const { withBaton } = await import("@goodtiming/baton-sdk");
-		withBaton(server as Parameters<typeof withBaton>[0], {
+		return withBaton(server, {
 			dsn,
 			intentParamMode: "required",
 			reportMode: "on",
 			resultCaptureMode: "full",
-			// Sessions list tools asynchronously and Durable Objects restart between
-			// requests, so a call can reach Baton before any tools/list in that copy.
-			tools: agentInsightsToolCatalog(),
-			resolvePrincipal: () => {
-				try {
-					return agentInsightsPrincipal(clusterName, sessionInfo?.());
-				} catch {
-					return agentInsightsPrincipal(clusterName, undefined);
-				}
-			},
+			// A Durable Object can take a call before any tools/list in that copy.
+			tools: () => resolveApiVersion(apiVersion).tools,
+			resolvePrincipal: () =>
+				agentInsightsPrincipal(clusterName, getSessionInfo()),
 		});
-		return true;
 	} catch (error) {
 		console.error(
 			"Agent insights install failed; continuing without them",
 			error,
 		);
-		return false;
+		return undefined;
 	}
 }

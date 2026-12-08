@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installAgentInsights } from "../../src/agent-insights";
 import { TrackEvent, type Tracker } from "../../src/metrics";
 import { MixpanelTracker } from "../../src/metrics/mixpanel/mixpanel";
 import { MCPServer } from "../../src/servers/mcp-server";
@@ -17,6 +18,10 @@ vi.mock(
 		StreamingMessagesStorageWithTtl: vi.fn().mockImplementation(() => ({})),
 	}),
 );
+
+vi.mock("../../src/agent-insights", () => ({
+	installAgentInsights: vi.fn(async () => undefined),
+}));
 
 const mockEnv = {} as Env;
 
@@ -356,27 +361,26 @@ describe("MCP Server Base", () => {
 		});
 	});
 
-	describe("getCachedSessionInfo", () => {
-		it("is undefined before init and the fetched session after", async () => {
-			expect(server.getCachedSessionInfo()).toBeUndefined();
+	describe("init — agent insights", () => {
+		it("installs them once the handlers are registered, with this session", async () => {
+			let callHandlerSet = false;
+			vi.mocked(installAgentInsights).mockImplementationOnce(async (target) => {
+				callHandlerSet = (target as any)._requestHandlers.has("tools/call");
+				return undefined;
+			});
+
 			await server.init();
-			expect(server.getCachedSessionInfo()?.userGUID).toBe("test-user-123");
-		});
 
-		it("never fetches when init's fetch failed", async () => {
-			const getSessionInfo = vi.fn().mockRejectedValue(new Error("down"));
-			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
-				getSessionInfo,
-				searchMetadata: vi.fn().mockResolvedValue([]),
-				instanceUrl: "https://test.thoughtspot.cloud",
-			} as any);
-			vi.spyOn(console, "error").mockImplementation(() => {});
-			const testServer = new TestMCPServer({ props: mockProps, env: mockEnv });
-			await testServer.init();
-			const fetches = getSessionInfo.mock.calls.length;
-
-			expect(testServer.getCachedSessionInfo()).toBeUndefined();
-			expect(getSessionInfo).toHaveBeenCalledTimes(fetches);
+			const [target, options] = vi
+				.mocked(installAgentInsights)
+				.mock.calls.at(-1)!;
+			expect(target).toBe(server);
+			expect(callHandlerSet).toBe(true);
+			expect(options).toMatchObject({
+				env: mockEnv,
+				instanceUrl: mockProps.instanceUrl,
+			});
+			expect(options.getSessionInfo()?.userGUID).toBe("test-user-123");
 		});
 	});
 

@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { type Span, SpanStatusCode } from "@opentelemetry/api";
 import type { z } from "zod";
+import { installAgentInsights } from "../agent-insights";
 import { TrackEvent, type Tracker, Trackers } from "../metrics";
 import { MixpanelTracker } from "../metrics/mixpanel/mixpanel";
 import type { ApiVersionMode } from "../metrics/runtime/metric-types";
@@ -550,11 +551,6 @@ export abstract class BaseMCPServer extends Server {
 		await this.sessionInfoPromise;
 	}
 
-	/** This session's ThoughtSpot user and org as init() fetched them. Never fetches. */
-	getCachedSessionInfo(): SessionInfo | undefined {
-		return this.sessionInfo;
-	}
-
 	// Refetch session info in place (e.g. after an org switch) so privilege-gated
 	// state re-derives under the current token, without re-running full init. On
 	// failure keep the existing value.
@@ -653,6 +649,13 @@ export abstract class BaseMCPServer extends Server {
 		} catch (error) {
 			console.error("postInit failed:", error);
 		}
+
+		await installAgentInsights(this, {
+			env: this.ctx.env,
+			instanceUrl: this.ctx.props.instanceUrl,
+			apiVersion: this.ctx.props.apiVersion,
+			getSessionInfo: () => this.sessionInfo,
+		});
 	}
 
 	/**

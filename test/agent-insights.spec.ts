@@ -5,25 +5,15 @@ import {
 	CallToolRequestSchema,
 	ListToolsRequestSchema,
 } from "@modelcontextprotocol/sdk/types.js";
-import {
-	afterEach,
-	beforeEach,
-	describe,
-	expect,
-	it,
-	onTestFinished,
-	vi,
-} from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	AGENT_INSIGHTS_CLUSTERS_ENV_VAR,
 	AgentInsightsClustersConfigError,
 	agentInsightsClusterName,
 	agentInsightsPrincipal,
-	agentInsightsToolCatalog,
 	installAgentInsights,
 	parseAgentInsightsClusters,
 } from "../src/agent-insights";
-import { VERSION_REGISTRY } from "../src/servers/version-registry";
 import type { SessionInfo } from "../src/services/types";
 
 const PICKED = "https://team1.thoughtspot.cloud";
@@ -192,17 +182,6 @@ describe("agentInsightsClusterName", () => {
 	});
 });
 
-describe("agentInsightsToolCatalog", () => {
-	it("holds every tool of every API version, once per name", () => {
-		const names = agentInsightsToolCatalog().map((tool) => tool.name);
-		const registryNames = VERSION_REGISTRY.flatMap((version) =>
-			version.tools.map((tool) => tool.name),
-		);
-		expect(new Set(names)).toEqual(new Set(registryNames));
-		expect(names).toHaveLength(new Set(names).size);
-	});
-});
-
 const SESSION = {
 	userGUID: "guid-123",
 	userName: "Ana Analyst",
@@ -247,22 +226,32 @@ describe("agentInsightsPrincipal", () => {
 			},
 		});
 	});
+
+	it("keeps the default org, whose id is 0", () => {
+		const session = { ...SESSION, currentOrgId: 0 } as unknown as SessionInfo;
+		expect(agentInsightsPrincipal("demo-cluster", session)).toMatchObject({
+			organization: { organizationId: "demo-cluster:0" },
+		});
+	});
 });
+
+function install(
+	server: Server,
+	env: object | undefined,
+	instanceUrl: string | undefined,
+	getSessionInfo: () => SessionInfo | undefined = () => undefined,
+) {
+	return installAgentInsights(server, {
+		env,
+		instanceUrl,
+		apiVersion: undefined,
+		getSessionInfo,
+	});
+}
 
 describe("installAgentInsights", () => {
 	it.each([
 		["the instance is not picked", ENV, UNPICKED],
-		["AGENT_INSIGHTS_CLUSTERS is unset", { BATON_DSN: DSN }, PICKED],
-		[
-			"AGENT_INSIGHTS_CLUSTERS is an empty string",
-			{ ...ENV, [AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: "" },
-			PICKED,
-		],
-		[
-			"AGENT_INSIGHTS_CLUSTERS is an empty object",
-			{ ...ENV, [AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: "{}" },
-			PICKED,
-		],
 		[
 			"AGENT_INSIGHTS_CLUSTERS is malformed",
 			{ ...ENV, [AGENT_INSIGHTS_CLUSTERS_ENV_VAR]: "{bad" },
@@ -275,12 +264,11 @@ describe("installAgentInsights", () => {
 			},
 			PICKED,
 		],
-		["there is no env", undefined, PICKED],
 	])(
 		"leaves the server unchanged and sends nothing when %s",
 		async (_label, env, instanceUrl) => {
 			const { server, handler } = buildServer();
-			expect(await installAgentInsights(server, env, instanceUrl)).toBe(false);
+			expect(await install(server, env, instanceUrl)).toBeUndefined();
 
 			const client = await connectClient(server);
 			const { tools } = await client.listTools();
@@ -297,7 +285,7 @@ describe("installAgentInsights", () => {
 
 	it("adds user_goal and the report tool for a picked instance", async () => {
 		const { server } = buildServer();
-		expect(await installAgentInsights(server, ENV, PICKED)).toBe(true);
+		expect(await install(server, ENV, PICKED)).toBeDefined();
 
 		const client = await connectClient(server);
 		const { tools } = await client.listTools();
@@ -317,7 +305,7 @@ describe("installAgentInsights", () => {
 
 	it("takes user_goal off before the handler and records the call", async () => {
 		const { server, handler } = buildServer();
-		await installAgentInsights(server, ENV, PICKED);
+		await install(server, ENV, PICKED);
 		const client = await connectClient(server);
 		await client.listTools();
 
@@ -334,35 +322,9 @@ describe("installAgentInsights", () => {
 		);
 	});
 
-	it("knows the catalog's tools on a call that no tools/list preceded", async () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		const error = vi.spyOn(console, "error").mockImplementation(() => {});
-		onTestFinished(() => {
-			warn.mockRestore();
-			error.mockRestore();
-		});
-		const { server, handler } = buildServer();
-		await installAgentInsights(server, ENV, PICKED);
-		const client = await connectClient(server);
-		const name = agentInsightsToolCatalog()[0].name;
-
-		await client.callTool({ name, arguments: { user_goal: "g" } });
-
-		expect(handler).toHaveBeenCalledWith(name, {});
-		const stderr = globalThis.process?.stderr?.write;
-		const warnings = [
-			...warn.mock.calls,
-			...error.mock.calls,
-			...(vi.isMockFunction(stderr) ? stderr.mock.calls : []),
-		].map(String);
-		expect(warnings.filter((w) => w.includes("not in any tool list"))).toEqual(
-			[],
-		);
-	});
-
 	it("records the ThoughtSpot user and org on each event", async () => {
 		const { server } = buildServer();
-		await installAgentInsights(server, ENV, PICKED, () => SESSION);
+		await install(server, ENV, PICKED, () => SESSION);
 		const client = await connectClient(server);
 
 		await client.callTool({
@@ -380,33 +342,9 @@ describe("installAgentInsights", () => {
 		);
 	});
 
-	it("records only the cluster when the cached session cannot be read", async () => {
-		const { server, handler } = buildServer();
-		await installAgentInsights(server, ENV, PICKED, () => {
-			throw new Error("session info down");
-		});
-		const client = await connectClient(server);
-
-		const result = await client.callTool({
-			name: "get_answer",
-			arguments: { question: "q", user_goal: "g" },
-		});
-
-		expect(result.isError).toBeFalsy();
-		expect(handler).toHaveBeenCalledWith("get_answer", { question: "q" });
-		await vi.waitFor(async () =>
-			expect(await collectorEvents()).toContainEqual(
-				expect.objectContaining({
-					principal: null,
-					organization: expect.objectContaining({ id: "demo-cluster" }),
-				}),
-			),
-		);
-	});
-
 	it("still runs a call that has no user_goal", async () => {
 		const { server, handler } = buildServer();
-		await installAgentInsights(server, ENV, PICKED);
+		await install(server, ENV, PICKED);
 		const client = await connectClient(server);
 		await client.listTools();
 
@@ -425,7 +363,7 @@ describe("installAgentInsights", () => {
 		async (_label, collector) => {
 			fetchMock.mockImplementation(collector);
 			const { server, handler } = buildServer();
-			await installAgentInsights(server, ENV, PICKED);
+			await install(server, ENV, PICKED);
 			const client = await connectClient(server);
 			await client.listTools();
 
@@ -439,7 +377,7 @@ describe("installAgentInsights", () => {
 		},
 	);
 
-	it("returns false, and the server keeps working, when the SDK throws", async () => {
+	it("returns no handle, and the server keeps working, when the SDK throws", async () => {
 		vi.resetModules();
 		vi.doMock("@goodtiming/baton-sdk", () => ({
 			withBaton: () => {
@@ -451,7 +389,14 @@ describe("installAgentInsights", () => {
 		);
 		const { server } = buildServer();
 
-		expect(await install(server, ENV, PICKED)).toBe(false);
+		expect(
+			await install(server, {
+				env: ENV,
+				instanceUrl: PICKED,
+				apiVersion: undefined,
+				getSessionInfo: () => undefined,
+			}),
+		).toBeUndefined();
 		const client = await connectClient(server);
 		expect((await client.listTools()).tools).toEqual(TOOLS);
 

@@ -21,16 +21,7 @@ vi.mock("@microlabs/otel-cf-workers", () => ({
 	ResolveConfigFn: vi.fn(),
 }));
 
-const callOrder: string[] = [];
-vi.mock("../src/agent-insights", () => ({
-	installAgentInsights: vi.fn(async () => {
-		callOrder.push("installAgentInsights");
-		return false;
-	}),
-}));
-
 import { McpAgent } from "agents/mcp";
-import { installAgentInsights } from "../src/agent-insights";
 import { instrumentedMCPServer } from "../src/cloudflare-utils";
 
 class MockMCPServer {
@@ -379,37 +370,5 @@ describe("instrumentedMCPServer - INSTANCE_ALLOWLIST_BY_HOST", () => {
 		);
 
 		expect(response.status).toBe(403);
-	});
-});
-
-describe("instrumentedMCPServer init()", () => {
-	it("offers the session to agent insights before the server registers its handlers", async () => {
-		callOrder.length = 0;
-		class OrderedServer {
-			constructor(public ctx: any) {}
-			async init() {
-				callOrder.push("server.init");
-			}
-			getCachedSessionInfo() {
-				return { userGUID: "user-1" };
-			}
-		}
-		const Agent = instrumentedMCPServer(OrderedServer as any, vi.fn());
-		const agent = new Agent({} as any, {} as any) as any;
-		const env = { AGENT_INSIGHTS_CLUSTERS: "{}" };
-		agent.env = env;
-		agent.props = { instanceUrl: "https://team1.thoughtspot.cloud" };
-
-		await agent.init();
-
-		expect(installAgentInsights).toHaveBeenCalledWith(
-			agent.server,
-			env,
-			"https://team1.thoughtspot.cloud",
-			expect.any(Function),
-		);
-		const sessionInfo = vi.mocked(installAgentInsights).mock.calls[0][3];
-		expect(sessionInfo?.()).toEqual({ userGUID: "user-1" });
-		expect(callOrder).toEqual(["installAgentInsights", "server.init"]);
 	});
 });
