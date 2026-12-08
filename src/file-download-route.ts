@@ -109,9 +109,9 @@ export async function handleFileDownload(
 				filename: file.tsFileId,
 				version: file.version,
 			};
-			let upstream: Response;
+			let raw: Response | undefined;
 			try {
-				upstream = await downloadSpotterXFile(grant.client, {
+				raw = await downloadSpotterXFile(grant.client, {
 					...request,
 					raw: true,
 				});
@@ -120,14 +120,15 @@ export async function handleFileDownload(
 				if (!(error instanceof ThoughtSpotApiError && error.status === 501)) {
 					throw error;
 				}
-				upstream = await downloadSpotterXFile(grant.client, request);
 			}
-			const isEnvelope = (upstream.headers.get("content-type") ?? "")
-				.toLowerCase()
-				.includes("application/json");
-			body = isEnvelope
-				? await readSpotterXFileBody(upstream, grant.envelopeMaxBytes)
-				: upstream.body;
+			// The raw route always sends the file itself, even a JSON file served as
+			// application/json, so only the base64 route's answer can be an envelope.
+			body = raw
+				? raw.body
+				: await readSpotterXFileBody(
+						await downloadSpotterXFile(grant.client, request),
+						grant.envelopeMaxBytes,
+					);
 		} else {
 			body = (
 				await downloadSpotter3File(grant.client, {
