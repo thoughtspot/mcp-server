@@ -1862,52 +1862,60 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			| DurableObjectNamespace
 			| undefined;
 		const publicOrigin = this.ctx.props.publicOrigin;
-		if (as_file && downloadGrants && publicOrigin) {
-			const format = conversationFileFormat(fileType);
-			const fileName = displayFileName(file.tsFileId);
-			let grantId: string;
-			let expiresAt: number;
-			try {
-				({ grantId, expiresAt } = await createFileDownloadGrant(
-					downloadGrants,
-					{
-						client: {
-							instanceUrl: this.ctx.props.instanceUrl,
-							token: this.getActiveToken(),
-							tenantId: this.sessionInfo?.configInfo?.selfClusterId ?? "",
-							orgId: this.getActiveOrgId() ?? "",
-							userId: this.sessionInfo?.userGUID ?? "",
+		try {
+			const service = this.getThoughtSpotService(recorder, {
+				analyticalSessionId: file.conversationId,
+			});
+			if (as_file && downloadGrants && publicOrigin) {
+				// Check the file can still be downloaded, so an expired or missing file
+				// gets its error now, not a link that fails when the user opens it.
+				await service.checkConversationFile(file);
+				const format = conversationFileFormat(fileType);
+				const fileName = displayFileName(file.tsFileId);
+				let grantId: string;
+				let expiresAt: number;
+				try {
+					({ grantId, expiresAt } = await createFileDownloadGrant(
+						downloadGrants,
+						{
+							client: {
+								instanceUrl: this.ctx.props.instanceUrl,
+								token: this.getActiveToken(),
+								tenantId: this.sessionInfo?.configInfo?.selfClusterId ?? "",
+								orgId: this.getActiveOrgId() ?? "",
+								userId: this.sessionInfo?.userGUID ?? "",
+							},
+							file,
+							fileName,
+							mimeType: format.mimeType,
 						},
-						file,
-						fileName,
-						mimeType: format.mimeType,
+					));
+				} catch (error) {
+					console.error("Could not create a file download grant:", error);
+					return this.createErrorResponse(
+						"A download link could not be created just now. Call get_file again; if it keeps failing, the user can download the file in ThoughtSpot.",
+						"get_file: download link not created",
+					);
+				}
+				const downloadLink = `${publicOrigin}${FILE_DOWNLOAD_PATH_PREFIX}${grantId}`;
+				return this.createStructuredContentSuccessResponse(
+					{
+						file_id,
+						file_type: fileType,
+						file_name: fileName,
+						download_link: downloadLink,
+						download_link_expires_at: new Date(expiresAt).toISOString(),
 					},
-				));
-			} catch (error) {
-				console.error("Could not create a file download grant:", error);
-				return this.createErrorResponse(
-					"A download link could not be created just now. Call get_file again; if it keeps failing, the user can download the file in ThoughtSpot.",
-					"get_file: download link not created",
+					// Not the link: this message goes to tracing, and the link is a credential.
+					`Created a download link for a ${fileType} file`,
 				);
 			}
-			const downloadLink = `${publicOrigin}${FILE_DOWNLOAD_PATH_PREFIX}${grantId}`;
-			return this.createStructuredContentSuccessResponse(
-				{
-					file_id,
-					file_type: fileType,
-					file_name: fileName,
-					download_link: downloadLink,
-					download_link_expires_at: new Date(expiresAt).toISOString(),
-				},
-				// Not the link: this message goes to tracing, and the link is a credential.
-				`Created a download link for a ${fileType} file`,
-			);
-		}
 
-		try {
-			const result = await this.getThoughtSpotService(recorder, {
-				analyticalSessionId: file.conversationId,
-			}).getConversationFile({ file, maxRows: max_rows, asFile: as_file });
+			const result = await service.getConversationFile({
+				file,
+				maxRows: max_rows,
+				asFile: as_file,
+			});
 
 			if ("columns" in result) {
 				const totalRowCount = result.total_row_count ?? result.data_rows.length;
@@ -1994,8 +2002,14 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				);
 			}
 			if (status === 403) {
+				// ThoughtSpot also asks for the visual download privilege for a PDF or an image.
+				const isVisual = /^(pdf|png|jpe?g|gif|svg|webp|bmp|tiff?)$/.test(
+					fileType,
+				);
 				return this.createErrorResponse(
-					"You do not have permission to download this file. A PDF also requires the privilege to download visuals.",
+					isVisual
+						? `You do not have permission to download this file. ${fileType === "pdf" ? "A PDF" : "An image"} also requires the privilege to download visuals.`
+						: "You do not have permission to download this file.",
 					statusMessage,
 				);
 			}

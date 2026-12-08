@@ -1198,16 +1198,35 @@ export class ThoughtSpotService {
 		return { kind: "csv", ...viz };
 	}
 
-	// The one step of get_file that differs by agent backend.
+	/*
+	 * Check that a file can still be downloaded, by opening the download and
+	 * dropping the body. Throws what reading the file would (expired, forbidden,
+	 * not found).
+	 */
+	@WithSpan("check-conversation-file")
+	async checkConversationFile(file: FileRef): Promise<void> {
+		await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.downloadConversationFile,
+			async () => {
+				const response = await this.openFile(file);
+				await response.body?.cancel();
+			},
+		);
+	}
+
 	private async fetchFileBytes(
 		file: FileRef,
 		maxBytes: number,
 	): Promise<Uint8Array> {
-		const response = await this.client.downloadSpotter3File({
+		return readBodyCapped(await this.openFile(file), maxBytes);
+	}
+
+	// The one step of get_file that differs by agent backend.
+	private openFile(file: FileRef): Promise<Response> {
+		return this.client.downloadSpotter3File({
 			conversationId: file.conversationId,
 			tsFileId: file.tsFileId,
 		});
-		return readBodyCapped(response, maxBytes);
 	}
 
 	/**
