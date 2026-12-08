@@ -78,12 +78,12 @@ describe("analysts-client", () => {
 		});
 	});
 
-	it("defaults a missing analysts list and total_size", async () => {
+	it("defaults a missing analysts list and leaves a missing total_size undefined", async () => {
 		respond({});
 
 		expect(
 			await client.searchAnalysts({ recordSize: 2, recordOffset: 0 }),
-		).toEqual({ analysts: [], totalSize: 0 });
+		).toEqual({ analysts: [], totalSize: undefined });
 	});
 
 	it.each([500, 403])(

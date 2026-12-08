@@ -17,7 +17,8 @@ export interface SearchAnalystsParams {
 
 export interface SearchAnalystsResult {
 	analysts: Analyst[];
-	totalSize: number;
+	/** Undefined when the backend did not report a total. */
+	totalSize?: number;
 }
 
 /** Raw `AnalystItem` from convex `POST /convex/spots/public/search` (subset we read). */
