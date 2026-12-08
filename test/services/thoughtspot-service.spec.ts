@@ -270,6 +270,40 @@ describe("thoughtspot-service", () => {
 		});
 	});
 
+	describe("createSpotterXAnalystSession", () => {
+		const spotterXClient = { ...mockClient };
+
+		it("passes the analyst and chat history setting to the client", async () => {
+			spotterXClient.createSpotterXAnalystSession = vi
+				.fn()
+				.mockResolvedValue({ conversation_id: "conv-xa" });
+
+			const service = new ThoughtSpotService(spotterXClient);
+			const result = await service.createSpotterXAnalystSession(
+				"analyst-1",
+				true,
+			);
+
+			expect(spotterXClient.createSpotterXAnalystSession).toHaveBeenCalledWith({
+				analystId: "analyst-1",
+				isSpotterChatHistoryEnabled: true,
+			});
+			expect(result).toEqual({ conversation_id: "conv-xa" });
+		});
+
+		it("rethrows when session creation fails", async () => {
+			spotterXClient.createSpotterXAnalystSession = vi
+				.fn()
+				.mockRejectedValue(new Error("SpotterX API Error"));
+
+			const service = new ThoughtSpotService(spotterXClient);
+
+			await expect(
+				service.createSpotterXAnalystSession("analyst-1", false),
+			).rejects.toThrow("SpotterX API Error");
+		});
+	});
+
 	describe("sendSpotter3MessageStreaming", () => {
 		it("records upstream streaming metrics and flushes stream message metrics in the background", async () => {
 			vi.useFakeTimers();

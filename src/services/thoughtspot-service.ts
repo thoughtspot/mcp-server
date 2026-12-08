@@ -497,6 +497,44 @@ export class ThoughtSpotService {
 	}
 
 	/**
+	 * Create a SpotterX conversation bound to a saved Analyst
+	 */
+	@WithSpan("create-spotterx-analyst-session")
+	async createSpotterXAnalystSession(
+		analystId: string,
+		isSpotterChatHistoryEnabled: boolean,
+	): Promise<AgentConversation> {
+		const span = trace.getSpan(context.active());
+		span?.setAttribute("analyst_id", analystId);
+
+		try {
+			const response = await this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.createAgentConversation,
+				() =>
+					this.client.createSpotterXAnalystSession({
+						analystId,
+						isSpotterChatHistoryEnabled,
+					}),
+			);
+
+			span?.setStatus({
+				code: SpanStatusCode.OK,
+				message: "SpotterX analyst conversation created",
+			});
+			span?.setAttribute("conversation_id", response.conversation_id);
+
+			return response;
+		} catch (error) {
+			console.error("Error creating SpotterX analyst conversation:", error);
+			span?.setStatus({
+				code: SpanStatusCode.ERROR,
+				message: (error as Error).message,
+			});
+			throw error;
+		}
+	}
+
+	/**
 	 * Send a message a SpotterX conversation, and collect the streaming response asynchronously
 	 */
 	@WithSpan("send-spotterx-message-streaming")
