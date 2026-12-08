@@ -19,8 +19,6 @@ import type { GetDataResult } from "../services/clients/get-data/get-data-types"
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
 import {
 	FileTooLargeError,
-	SUPPORTED_FILE_TYPES,
-	UnsupportedFileTypeError,
 	conversationFileFormat,
 } from "../services/clients/get-file/conversation-file";
 import {
@@ -1889,12 +1887,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const publicOrigin = this.ctx.props.publicOrigin;
 		if (as_file && downloadGrants && publicOrigin) {
 			const format = conversationFileFormat(fileType);
-			if (!format) {
-				return this.createErrorResponse(
-					`Files of type "${fileType || "unknown"}" cannot be downloaded with this tool (supported: ${SUPPORTED_FILE_TYPES}). The user can download the file in ThoughtSpot.`,
-					"get_file: unsupported file type",
-				);
-			}
 			const fileName = displayFileName(file.tsFileId);
 			let grantId: string;
 			let expiresAt: number;
@@ -1989,12 +1981,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 			return response;
 		} catch (error) {
-			if (error instanceof UnsupportedFileTypeError) {
-				return this.createErrorResponse(
-					`Files of type "${error.fileType || "unknown"}" cannot be read with this tool (supported: ${SUPPORTED_FILE_TYPES}). The user can download the file in ThoughtSpot.`,
-					"get_file: unsupported file type",
-				);
-			}
 			if (error instanceof FileTooLargeError) {
 				const limit = `The file is too large to return (over ${Math.round(error.maxBytes / (1024 * 1024))} MB).`;
 				// A download link streams the file with no size cap, so point there when

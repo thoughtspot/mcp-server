@@ -29,14 +29,19 @@ describe("conversationFileFormat", () => {
 		["png", "image", "image/png"],
 		["jpg", "image", "image/jpeg"],
 		["jpeg", "image", "image/jpeg"],
+		["gif", "image", "image/gif"],
+		["webp", "image", "image/webp"],
 	])("maps %s to %s (%s)", (extension, kind, mimeType) => {
 		expect(conversationFileFormat(extension)).toMatchObject({ kind, mimeType });
 	});
 
 	it.each(["docx", "", "constructor", "toString"])(
-		"has no format for %j",
+		"passes %j on whole as an unknown binary",
 		(extension) => {
-			expect(conversationFileFormat(extension)).toBeUndefined();
+			expect(conversationFileFormat(extension)).toMatchObject({
+				kind: "file",
+				mimeType: "application/octet-stream",
+			});
 		},
 	);
 });

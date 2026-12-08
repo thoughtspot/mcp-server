@@ -1405,7 +1405,7 @@ const getFileToolDefinition = {
 	description: [
 		"Read a file the Analytics Agent produced during an analytical session, such as a CSV of results. Files are announced by `get_session_updates`, each with a `file_id`; pass that `file_id` verbatim.",
 		"Use this when the user asks what a file contains, or asks you to analyze, summarize, chart, or reuse its contents. When the user wants the file itself (to download, save, or export it), call this with `as_file: true` and give them the `download_link` it returns.",
-		`A CSV file returns its \`columns\` and \`data_rows\` (up to \`max_rows\`, default ${GET_FILE_DEFAULT_MAX_ROWS}); \`total_row_count\` is the size of the whole file and \`truncated\` says whether rows were left out. A PDF or an Excel file (XLSX) is returned whole as an embedded resource, and an image (PNG, JPEG) as image content. Other file types are not supported.`,
+		`A CSV file returns its \`columns\` and \`data_rows\` (up to \`max_rows\`, default ${GET_FILE_DEFAULT_MAX_ROWS}); \`total_row_count\` is the size of the whole file and \`truncated\` says whether rows were left out. An image (PNG, JPEG, GIF, WebP) is returned as image content, and any other file (for example a PDF or an Excel file) whole as an embedded resource.`,
 		"Files expire some time after they are produced. If the file has expired, ask the Analytics Agent to produce it again with `send_session_message`.",
 	].join("\n"),
 	inputSchema: z.toJSONSchema(GetFileInputSchema),
