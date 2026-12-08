@@ -5,7 +5,7 @@ import { MixpanelTracker } from "../../src/metrics/mixpanel/mixpanel";
 import { ANALYTICS_ENGINE_SCHEMA_VERSION } from "../../src/metrics/runtime/analytics-engine-sink";
 import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
 import { NOOP_METRICS_RECORDER } from "../../src/metrics/runtime/metrics-recorder";
-import { MCPServer } from "../../src/servers/mcp-server";
+import { MCPServer, displayFileName } from "../../src/servers/mcp-server";
 import { SpotterXAnswerAccessDeniedError } from "../../src/services/clients/spotter-x/spotter-x-client";
 import * as thoughtspotClient from "../../src/services/clients/thoughtspot-client";
 import { ThoughtSpotService } from "../../src/services/thoughtspot-service";
@@ -13,6 +13,7 @@ import {
 	SpotterResponseFormat,
 	ThoughtSpotApiError,
 } from "../../src/services/types";
+import { fakeFileDownloadNamespace } from "../helpers/fake-file-download-namespace";
 import { makeRequest } from "./helpers";
 
 // Mock the MixpanelTracker
@@ -266,8 +267,8 @@ describe("MCP Server", () => {
 
 			const result = await listTools();
 
-			// Latest version: 13 tools (6 non-OAuth base + 4 model tools + get_data + 2 dashboard tools)
-			expect(result.tools).toHaveLength(13);
+			// Latest version: 14 tools (6 non-OAuth base + 4 model tools + get_data + 2 dashboard tools + get_file)
+			expect(result.tools).toHaveLength(14);
 			expect(result.tools?.map((t) => t.name)).toEqual([
 				"check_connectivity",
 				"search_objects",
@@ -282,6 +283,7 @@ describe("MCP Server", () => {
 				"get_data",
 				"modify_dashboard",
 				"get_dashboard_status",
+				"get_file",
 			]);
 		});
 
@@ -404,7 +406,7 @@ describe("MCP Server", () => {
 			const result = await listTools();
 
 			// No tool in this set is a datasource discovery tool, so filtering has no effect
-			expect(result.tools).toHaveLength(13);
+			expect(result.tools).toHaveLength(14);
 			expect(result.tools?.map((t) => t.name)).toEqual([
 				"check_connectivity",
 				"search_objects",
@@ -419,6 +421,7 @@ describe("MCP Server", () => {
 				"get_data",
 				"modify_dashboard",
 				"get_dashboard_status",
+				"get_file",
 			]);
 		});
 
@@ -451,7 +454,8 @@ describe("MCP Server", () => {
 				expect(tools.map((t) => t.name).indexOf("send_session_message")).toBe(
 					3,
 				);
-				expect(tools).toHaveLength(13);
+				// Beta and latest both have get_file.
+				expect(tools).toHaveLength(14);
 
 				const [messageTool] = messageTools;
 				const properties = (messageTool.inputSchema as any).properties;
@@ -529,6 +533,7 @@ describe("MCP Server", () => {
 			...BASE_TOOLS,
 			"get_data",
 			...DASHBOARD_DESIGNER_TOOLS,
+			"get_file",
 		];
 		const MODEL_TOOLS = [
 			"create_model_session",
@@ -597,6 +602,7 @@ describe("MCP Server", () => {
 				...MODEL_TOOLS,
 				"get_data",
 				...DASHBOARD_DESIGNER_TOOLS,
+				"get_file",
 			]);
 		});
 
@@ -945,6 +951,606 @@ describe("MCP Server", () => {
 			expect((result.content as any[])[0].text).toMatch(
 				/do not have permission to download data/i,
 			);
+		});
+	});
+
+	describe("get_file", () => {
+		const fileIdFor = (tsFileId: string) =>
+			JSON.stringify({
+				source: "spotter3",
+				conversation_id: "conv-1",
+				ts_file_id: tsFileId,
+			});
+		const fileId = fileIdFor("load_time_20261119_SgGd.csv");
+
+		const mockClient = () =>
+			new thoughtspotClient.ThoughtSpotClient({
+				instanceUrl: "https://test.thoughtspot.cloud",
+				token: "test-access-token",
+				tenantId: "",
+				orgId: "",
+				userId: "",
+			}) as any;
+
+		const toolNames = async () => {
+			const { listTools } = connect(server);
+			return (await listTools()).tools.map((tool: any) => tool.name);
+		};
+
+		// get_file is in the beta and latest API versions.
+		beforeEach(() => {
+			mockProps.apiVersion = "beta";
+			mockClient().downloadSpotter3File = vi.fn();
+		});
+
+		// Session updates announce files only to a client that can call get_file.
+		it.each([
+			{ name: "beta version with the privilege", expected: true },
+			{ name: "latest version", apiVersion: undefined, expected: true },
+			{
+				name: "an older dated version",
+				apiVersion: "2026-10-02",
+				expected: false,
+			},
+			{ name: "no data-download privilege", privileges: [], expected: false },
+			{ name: "raw session updates", raw: true, expected: true },
+		])(
+			"send_session_message includes files=$expected for $name",
+			async ({ expected, ...overrides }) => {
+				if ("apiVersion" in overrides) {
+					mockProps.apiVersion = overrides.apiVersion;
+				}
+				if (overrides.raw) {
+					mockProps.enableRawSessionUpdates = true;
+				}
+				vi.spyOn(server as any, "getStorageService").mockReturnValue({
+					initializeConversation: vi.fn().mockResolvedValue(undefined),
+					appendMessages: vi.fn().mockResolvedValue(undefined),
+				});
+				const send = vi
+					.spyOn(ThoughtSpotService.prototype, "sendSpotter3MessageStreaming")
+					.mockResolvedValue(undefined);
+				await server.init();
+				if (overrides.privileges) {
+					(server as any).sessionInfo.privileges = overrides.privileges;
+				}
+				const { callTool } = connect(server);
+
+				await callTool("send_session_message", {
+					analytical_session_id: "conv-1",
+					message: "Export load times as a CSV",
+				});
+
+				expect(send).toHaveBeenCalledWith(
+					"conv-1",
+					"Export load times as a CSV",
+					overrides.raw
+						? SpotterResponseFormat.RAW
+						: SpotterResponseFormat.SIMPLIFIED,
+					expect.any(Function),
+					undefined,
+					false,
+					expected,
+				);
+			},
+		);
+
+		it("tells the model to give the user the download link instead of reading the file", async () => {
+			await server.init();
+			const { listTools } = connect(server);
+			const { tools } = await listTools();
+			const getFile = tools.find((tool: any) => tool.name === "get_file");
+			const update = (
+				tools.find((tool: any) => tool.name === "get_session_updates") as any
+			).outputSchema.properties.session_updates.items.properties;
+
+			expect(getFile?.description).toMatch(
+				/call this with `as_file: true` and give them the `download_link`/,
+			);
+			expect(update.file_download_url.description).toMatch(
+				/call `get_file` with `as_file: true`/,
+			);
+		});
+
+		it.each([
+			[
+				"total_sales_by_region_20261205_034133_nGS5.csv",
+				"total_sales_by_region.csv",
+			],
+			["regional_sales_20261205_031726_M_Jr.csv", "regional_sales.csv"],
+			["report.pdf", "report.pdf"],
+		])("names %s as %s", (tsFileId, name) => {
+			expect(displayFileName(tsFileId)).toBe(name);
+		});
+
+		it("is listed in the beta API version", async () => {
+			await server.init();
+			expect(await toolNames()).toContain("get_file");
+		});
+
+		it("is listed in the latest API version", async () => {
+			mockProps.apiVersion = undefined;
+			await server.init();
+			expect(await toolNames()).toContain("get_file");
+		});
+
+		it("is not listed in an API version dated before it", async () => {
+			mockProps.apiVersion = "2026-10-02";
+			await server.init();
+			expect(await toolNames()).not.toContain("get_file");
+		});
+
+		it("is not listed when the user lacks the data-download privilege", async () => {
+			await server.init();
+			(server as any).sessionInfo.privileges = [];
+			expect(await toolNames()).not.toContain("get_file");
+		});
+
+		it("is listed and callable with raw session updates", async () => {
+			mockProps.enableRawSessionUpdates = true;
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("region,revenue\nwest,10\n"),
+			);
+			await server.init();
+			const { tools } = await (server as any).listTools();
+			expect(tools.map((tool: any) => tool.name)).toContain("get_file");
+			const rawUpdates = tools.find(
+				(tool: any) => tool.name === "get_session_updates",
+			);
+			expect(rawUpdates.description).toMatch(/Pass it verbatim to `get_file`/);
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: fileId });
+
+			expect(result.isError).toBeUndefined();
+			expect(result.structuredContent).toMatchObject({
+				file_type: "csv",
+				columns: ["region", "revenue"],
+				data_rows: [["west", "10"]],
+			});
+		});
+
+		// The tool cannot work in this case, so it is neither listed nor callable.
+		it.each([
+			{
+				name: "an API version without the tool",
+				setup: () => {
+					mockProps.apiVersion = "2026-10-02";
+				},
+			},
+		])("is hidden and refused with $name", async ({ setup }) => {
+			await server.init();
+			setup();
+			// Listed directly: the test connection carries one request.
+			const { tools } = await (server as any).listTools();
+			expect(tools.map((tool: any) => tool.name)).not.toContain("get_file");
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: fileId });
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any[])[0].text).toMatch(
+				/not available for this connection/,
+			);
+			expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
+		});
+
+		it("refuses a direct call when the user lacks the data-download privilege", async () => {
+			await server.init();
+			(server as any).sessionInfo.privileges = [];
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: fileId });
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any[])[0].text).toMatch(
+				/do not have permission to download files/i,
+			);
+			expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
+		});
+
+		it("returns a CSV file as rows capped by max_rows", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("Cluster,Load time\nA,1.2\nB,3.4\nC,5.6\n"),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", {
+				file_id: fileId,
+				max_rows: 2,
+			});
+
+			expect(result.isError).toBeUndefined();
+			expect(mockClient().downloadSpotter3File).toHaveBeenCalledWith({
+				conversationId: "conv-1",
+				tsFileId: "load_time_20261119_SgGd.csv",
+			});
+			expect(result.structuredContent).toEqual({
+				file_id: fileId,
+				file_type: "csv",
+				columns: ["Cluster", "Load time"],
+				data_rows: [
+					["A", "1.2"],
+					["B", "3.4"],
+				],
+				total_row_count: 3,
+				truncated: true,
+			});
+		});
+
+		it("reports a CSV file returned whole as not truncated", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("Cluster\nA\n"),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: fileId });
+
+			expect(result.structuredContent).toMatchObject({
+				data_rows: [["A"]],
+				total_row_count: 1,
+				truncated: false,
+			});
+		});
+
+		it("returns a PDF as an embedded resource", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("%PDF-1.7"),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+			const pdfId = fileIdFor("Report_Ab12.pdf");
+
+			const result = await callTool("get_file", { file_id: pdfId });
+
+			expect(result.isError).toBeUndefined();
+			expect(result.structuredContent).toEqual({
+				file_id: pdfId,
+				file_type: "pdf",
+				file_name: "Report_Ab12.pdf",
+			});
+			// A host that drops the resource still tells the model how to get the file.
+			expect((result.content as any[])[1].text).toMatch(
+				/Report_Ab12\.pdf is attached as application\/pdf.*`as_file: true`/,
+			);
+			expect((result.content as any[])[2]).toEqual({
+				type: "resource",
+				resource: {
+					uri: "thoughtspot-file:///conv-1/Report_Ab12.pdf",
+					mimeType: "application/pdf",
+					blob: btoa("%PDF-1.7"),
+				},
+			});
+		});
+
+		describe("as_file download links", () => {
+			const origin = "https://mcp.example.com";
+			let downloads: ReturnType<typeof fakeFileDownloadNamespace>;
+
+			beforeEach(() => {
+				downloads = fakeFileDownloadNamespace();
+				(server as any).ctx.env.FILE_DOWNLOAD_OBJECT = downloads.namespace;
+				mockProps.publicOrigin = origin;
+				// The file is checked before a link is made.
+				mockClient().downloadSpotter3File.mockImplementation(
+					async () => new Response("a,b\n"),
+				);
+			});
+
+			afterEach(() => {
+				mockProps.publicOrigin = undefined;
+			});
+
+			it("returns a single-use link instead of the file", async () => {
+				await server.init();
+				const { callTool } = connect(server);
+				const id = fileIdFor("total_sales_20261205_034133_M_Jr.csv");
+
+				const result = await callTool("get_file", {
+					file_id: id,
+					as_file: true,
+				});
+
+				// Opened once to check the file, not read.
+				expect(mockClient().downloadSpotter3File).toHaveBeenCalledOnce();
+				const content = result.structuredContent as any;
+				expect(content).toMatchObject({
+					file_id: id,
+					file_type: "csv",
+					file_name: "total_sales.csv",
+				});
+				expect(content.download_link).toMatch(
+					/^https:\/\/mcp\.example\.com\/files\/download\/[A-Za-z0-9_-]{43}$/,
+				);
+				expect(Date.parse(content.download_link_expires_at)).toBeGreaterThan(
+					Date.now(),
+				);
+				expect((result.content as any[]).length).toBe(1);
+
+				// The grant holds the caller's credentials and this one file.
+				const grantId = content.download_link.split("/").pop();
+				const { takeFileDownloadGrant } = await import(
+					"../../src/servers/file-download-grant-store"
+				);
+				const grant = await takeFileDownloadGrant(downloads.namespace, grantId);
+				expect(grant).toMatchObject({
+					client: {
+						instanceUrl: "https://test.thoughtspot.cloud",
+						token: "test-access-token",
+					},
+					file: {
+						source: "spotter3",
+						conversationId: "conv-1",
+						tsFileId: "total_sales_20261205_034133_M_Jr.csv",
+					},
+				});
+				expect(Object.keys(grant ?? {}).sort()).toEqual([
+					"client",
+					"expiresAt",
+					"file",
+				]);
+			});
+
+			it("makes a link for any file type ThoughtSpot produced", async () => {
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("model_Ab12.pkl"),
+					as_file: true,
+				});
+
+				expect(result.isError).toBeUndefined();
+				expect(result.structuredContent).toMatchObject({
+					file_type: "pkl",
+					file_name: "model_Ab12.pkl",
+				});
+			});
+
+			it.each([
+				[400, '{"error_code":"FILE_EXPIRED"}', /has expired/],
+				[404, "File not found", /was not found/],
+			])(
+				"makes no link when the file can't be downloaded (%i)",
+				async (status, body, message) => {
+					mockClient().downloadSpotter3File.mockRejectedValueOnce(
+						new ThoughtSpotApiError(status, "downloadSpotter3File", body),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					const result = await callTool("get_file", {
+						file_id: fileIdFor("total_sales_20261205_034133_M_Jr.csv"),
+						as_file: true,
+					});
+
+					expect(result.isError).toBe(true);
+					expect((result.content as any[])[0].text).toMatch(message);
+					expect(downloads.instances.size).toBe(0);
+				},
+			);
+
+			it("says to try again when the download link can't be created", async () => {
+				(server as any).ctx.env.FILE_DOWNLOAD_OBJECT = {
+					idFromName: (name: string) => name,
+					get: () => ({
+						fetch: async () => new Response("", { status: 500 }),
+					}),
+				};
+				vi.spyOn(console, "error").mockImplementation(() => {});
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("total_sales_20261205_034133_M_Jr.csv"),
+					as_file: true,
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toMatch(
+					/download link could not be created just now/,
+				);
+			});
+
+			it("suggests a download link when a file is too large to return", async () => {
+				mockClient().downloadSpotter3File.mockResolvedValueOnce(
+					new Response("a,b\n", {
+						headers: { "content-length": String(11 * 1024 * 1024) },
+					}),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("big_Ab12.csv"),
+				});
+
+				expect(result.isError).toBe(true);
+				const text = (result.content as any[])[0].text;
+				expect(text).toMatch(/too large to return \(over 10 MB\)/);
+				expect(text).toMatch(/call get_file again with `as_file: true`/);
+			});
+
+			it("refuses as_file when the server has no public origin", async () => {
+				mockProps.publicOrigin = undefined;
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: fileIdFor("x_Ab12.csv"),
+					as_file: true,
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toMatch(
+					/cannot make download links/,
+				);
+				expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
+			});
+		});
+
+		it("returns an image as image content", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("png-bytes"),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", {
+				file_id: fileIdFor("chart.PNG"),
+			});
+
+			expect((result.content as any[])[1]).toEqual({
+				type: "image",
+				mimeType: "image/png",
+				data: btoa("png-bytes"),
+			});
+		});
+
+		it("returns an Excel file whole as an embedded resource", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("PK-xlsx"),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", {
+				file_id: fileIdFor("sales_20261205_034133_nGS5.xlsx"),
+			});
+
+			expect(result.isError).toBeUndefined();
+			expect(result.structuredContent).toMatchObject({
+				file_type: "xlsx",
+				file_name: "sales.xlsx",
+			});
+			expect((result.content as any[])[2].resource).toMatchObject({
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+				blob: btoa("PK-xlsx"),
+			});
+		});
+
+		it("returns a file of any other type whole as an embedded resource", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("PK-docx"),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", {
+				file_id: fileIdFor("notes.docx"),
+			});
+
+			expect(result.isError).toBeUndefined();
+			expect((result.content as any[])[2].resource).toMatchObject({
+				mimeType: "application/octet-stream",
+				blob: btoa("PK-docx"),
+			});
+		});
+
+		it("returns an error for a malformed file_id", async () => {
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: "report.csv" });
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any[])[0].text).toMatch(/Invalid file_id/);
+			expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
+		});
+
+		it("refuses a file over the size cap", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("a,b\n", {
+					headers: { "content-length": String(11 * 1024 * 1024) },
+				}),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: fileId });
+
+			expect(result.isError).toBe(true);
+			const text = (result.content as any[])[0].text;
+			expect(text).toMatch(/too large to return \(over 10 MB\)/);
+			// No download links on this server, so nothing to suggest.
+			expect(text).not.toMatch(/as_file/);
+		});
+
+		it("reports a file that is not a CSV table", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(new Response(""));
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: fileId });
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any[])[0].text).toMatch(
+				/could not be read as a CSV table/,
+			);
+		});
+
+		it.each([
+			[400, '{"error_code":"FILE_EXPIRED"}', /has expired/],
+			[403, "Download not permitted", /do not have permission/],
+			[404, "File not found", /was not found, or file download is disabled/],
+			[429, "rate limit", /rate limit was reached/],
+			[500, "boom", /Failed to fetch the file/],
+			[400, "Invalid file name", /Failed to fetch the file/],
+		])(
+			"maps an upstream %i (%s) to a clear error",
+			async (status, body, message) => {
+				mockClient().downloadSpotter3File.mockRejectedValueOnce(
+					new ThoughtSpotApiError(status, "downloadSpotter3File", body),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", { file_id: fileId });
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toMatch(message);
+			},
+		);
+
+		it.each([
+			["report_20261205_034133_nGS5.pdf", "A PDF also requires"],
+			["chart_20261205_034133_nGS5.png", "An image also requires"],
+			["data_20261205_034133_nGS5.csv", undefined],
+		])(
+			"names the visual privilege on a 403 only when it applies (%s)",
+			async (name, extra) => {
+				mockClient().downloadSpotter3File.mockRejectedValueOnce(
+					new ThoughtSpotApiError(403, "downloadSpotter3File", ""),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", { file_id: fileIdFor(name) });
+
+				const text = (result.content as any[])[0].text;
+				expect(text).toMatch(/do not have permission to download this file/);
+				if (extra) {
+					expect(text).toContain(extra);
+				} else {
+					expect(text).not.toMatch(/visuals/);
+				}
+			},
+		);
+
+		it("asks the user to reauthenticate on an upstream 401", async () => {
+			mockClient().downloadSpotter3File.mockRejectedValueOnce(
+				new ThoughtSpotApiError(401, "downloadSpotter3File", ""),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", { file_id: fileId });
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any[])[0].text).toMatch(/reauthenticate/);
 		});
 	});
 
@@ -1320,6 +1926,7 @@ describe("MCP Server", () => {
 				SpotterResponseFormat.SIMPLIFIED,
 				expect.any(Function),
 				undefined,
+				true,
 				true,
 			);
 		});
@@ -2557,6 +3164,7 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				undefined,
 				false,
+				true,
 			);
 		});
 
@@ -2577,6 +3185,7 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				"The user is focused on North America",
 				false,
+				true,
 			);
 		});
 

@@ -153,3 +153,47 @@ export async function loadSpotter3Answer(
 	}
 	return { sessionIdentifier, generationNumber };
 }
+
+/** A file in a Spotter 3 conversation, as `code_execution_files` lists it. */
+export interface Spotter3ConversationFile {
+	ts_file_id?: string;
+	display_name?: string;
+	file_type?: string;
+	created_at?: string;
+	expired?: boolean;
+}
+
+/*
+ * The files the Analytics Agent has produced in a Spotter 3 conversation, across all of
+ * its turns. The conversation lists them in `code_execution_files`, keyed by file id.
+ */
+export async function fetchSpotter3ConversationFiles(
+	ctx: ClientContext,
+	{ conversationId }: { conversationId: string },
+): Promise<Spotter3ConversationFile[]> {
+	const endpoint = `/conversation/v2/${encodeURIComponent(conversationId)}`;
+	const response = await fetchApi(ctx, endpoint, {
+		headers: { "x-requested-by": "ThoughtSpot" },
+	});
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		throw new ThoughtSpotApiError(
+			response.status,
+			"getAgentConversation",
+			errorText,
+		);
+	}
+
+	const body = (await response.json()) as {
+		code_execution_files?: unknown;
+	};
+	const files = body?.code_execution_files;
+	if (!files || typeof files !== "object") {
+		return [];
+	}
+	return Object.values(files).filter(
+		(file): file is Spotter3ConversationFile =>
+			!!file && typeof file === "object",
+	);
+}

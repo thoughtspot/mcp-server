@@ -45,6 +45,161 @@ async function closeStreamOnFatalError(
 	}
 }
 
+// Which agent backend holds a file. get_file routes on it, so a file id stays
+// valid if the connection later moves to another backend.
+export type FileSource = "spotter3";
+const FILE_SOURCES: readonly string[] = ["spotter3"] satisfies FileSource[];
+
+// What a file id names.
+export interface FileRef {
+	source: FileSource;
+	conversationId: string;
+	tsFileId: string;
+}
+
+// Names a file by its backend, conversation and upstream file id, so get_file
+// needs one value and the parts cannot be mismatched. Parsed by `parseFileId`.
+export function buildFileId(
+	conversationId: string,
+	tsFileId: string,
+	source: FileSource = "spotter3",
+): string {
+	return JSON.stringify({
+		source,
+		conversation_id: conversationId,
+		ts_file_id: tsFileId,
+	});
+}
+
+// One URL path segment: not empty, no separator, and not a dot segment, which
+// a URL parser would resolve to a different route.
+function isPathSegment(value: unknown): value is string {
+	return (
+		typeof value === "string" &&
+		value !== "" &&
+		value !== "." &&
+		value !== ".." &&
+		!/[/\\]/.test(value)
+	);
+}
+
+export function parseFileId(fileId: string): FileRef | undefined {
+	try {
+		const parsed = JSON.parse(fileId);
+		if (
+			FILE_SOURCES.includes(parsed?.source) &&
+			isPathSegment(parsed.conversation_id) &&
+			isPathSegment(parsed.ts_file_id)
+		) {
+			return {
+				source: parsed.source,
+				conversationId: parsed.conversation_id,
+				tsFileId: parsed.ts_file_id,
+			};
+		}
+	} catch {
+		// Not JSON: fall through.
+	}
+	return undefined;
+}
+
+// The ThoughtSpot route that serves a Spotter 3 file. It authenticates with the
+// ThoughtSpot session cookie, so a browser signed in to ThoughtSpot can open
+// it and the file never passes through the MCP client.
+export function buildSpotter3FileDownloadUrl(
+	instanceUrl: string,
+	conversationId: string,
+	tsFileId: string,
+): string {
+	return `${instanceUrl}/conversation/v2/${encodeURIComponent(conversationId)}/download/${encodeURIComponent(tsFileId)}`;
+}
+
+// The name a Spotter 3 file was saved under, without the timestamp and random suffix
+// Spotter 3 adds to make it unique: "sales_20261205_034133_nGS5.csv" -> "sales.csv".
+// The one source of a Spotter 3 file's name, so updates and get_file agree.
+export function displayFileName(tsFileId: string): string {
+	return tsFileId.replace(/_\d{8}_\d{6}_[A-Za-z0-9_-]{4}(?=\.[^.]+$)/, "");
+}
+
+// Lower-case extension of a file name, without the dot ("" when there is none).
+export function fileExtension(fileName: string): string {
+	const dot = fileName.lastIndexOf(".");
+	return dot === -1 ? "" : fileName.slice(dot + 1).toLowerCase();
+}
+
+interface Spotter3FileItem {
+	ts_file_id?: string;
+	display_name?: string;
+	file_type?: string;
+	created_at?: string;
+	expired?: boolean;
+}
+
+/**
+ * Finds files the Analytics Agent produced in this turn that the stream has not announced.
+ * Given the ids already announced, so it can leave them out.
+ */
+export type FindUnannouncedSpotter3Files = (
+	announced: ReadonlySet<string>,
+) => Promise<Spotter3FileItem[]>;
+
+/**
+ * How long the end of a Spotter 3 stream waits for the conversation's file list. The
+ * conversation is only marked done after it, so a slow lookup must not hold that up.
+ */
+export const UNANNOUNCED_FILES_TIMEOUT_MS = 10_000;
+
+// The simplified `file` message for one Spotter 3 file.
+function spotter3FileMessage(
+	instanceUrl: string,
+	conversationId: string,
+	file: Spotter3FileItem & { ts_file_id: string },
+	isThinking: boolean,
+): Message {
+	return {
+		is_thinking: isThinking,
+		type: "file",
+		file_id: buildFileId(conversationId, file.ts_file_id),
+		file_name: displayFileName(file.ts_file_id),
+		file_type: (file.file_type || fileExtension(file.ts_file_id)).toLowerCase(),
+		file_download_url: buildSpotter3FileDownloadUrl(
+			instanceUrl,
+			conversationId,
+			file.ts_file_id,
+		),
+	};
+}
+
+// A Spotter 3 file with the file_id get_file takes and its download link added.
+function withSpotter3FileIds(
+	instanceUrl: string,
+	conversationId: string,
+	file: Spotter3FileItem & { ts_file_id: string },
+) {
+	return {
+		...file,
+		file_id: buildFileId(conversationId, file.ts_file_id),
+		file_download_url: buildSpotter3FileDownloadUrl(
+			instanceUrl,
+			conversationId,
+			file.ts_file_id,
+		),
+	};
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	return Promise.race([
+		promise,
+		new Promise<T>((_, reject) => {
+			timer = setTimeout(
+				() => reject(new Error(`Timed out after ${ms} ms`)),
+				ms,
+			);
+		}),
+	]).finally(() => clearTimeout(timer));
+}
+
 /*
  * Build the embeddable URL for an answer. The hash carries the answer's session ids, which
  * expire 8 hours after the answer is created. The `tsmcp*` query params let the Visual Embed
@@ -96,6 +251,14 @@ export const processSpotter3EventStream = async (
 	) => Promise<void>,
 	recorder?: MetricsRecorder,
 	suppressIframes = false,
+	// Announce files: `file` messages in the simplified format, a `file_id` on
+	// each file in the raw format. Off unless the caller can fetch them with
+	// get_file, so the client is not offered a file it cannot read.
+	includeFiles = false,
+	// Upstream does not always stream a `file` event for a file it produced. When files
+	// are included, this is asked once the stream ends for the turn's files the stream
+	// left out, and each is announced before the conversation is marked done.
+	findUnannouncedFiles?: FindUnannouncedSpotter3Files,
 ) => {
 	return await withSpan("process-spotter3-event-stream", async (span: Span) => {
 		// Include the operation on every stream-message metric so future streamed
@@ -105,8 +268,67 @@ export const processSpotter3EventStream = async (
 		span.setAttribute("conversation_id", conversationId);
 		let nTextMessagesParsed = 0;
 		let nAnswerMessagesParsed = 0;
+		let nFileMessagesParsed = 0;
+		let nFileMessagesRecovered = 0;
 		let nMessagesIgnored = 0;
 		let spanHasError = false;
+		// Files announced so far, by ts_file_id. Upstream can announce the same file twice.
+		const announcedFileIds = new Set<string>();
+
+		// The turn's files the stream did not announce, as messages in the stream's format.
+		// Never throws: a failed lookup only means nothing more is announced.
+		const recoverUnannouncedFiles = async (): Promise<
+			(Message | RawMessage)[]
+		> => {
+			if (!includeFiles || !findUnannouncedFiles) {
+				return [];
+			}
+			let files: Spotter3FileItem[];
+			try {
+				files = await withTimeout(
+					findUnannouncedFiles(announcedFileIds),
+					UNANNOUNCED_FILES_TIMEOUT_MS,
+				);
+			} catch (error) {
+				console.warn(
+					"Could not look up files the stream did not announce:",
+					error,
+				);
+				return [];
+			}
+			const messages: (Message | RawMessage)[] = [];
+			for (const file of files) {
+				const tsFileId = file?.ts_file_id;
+				if (!tsFileId || file.expired || announcedFileIds.has(tsFileId)) {
+					continue;
+				}
+				announcedFileIds.add(tsFileId);
+				nFileMessagesParsed++;
+				nFileMessagesRecovered++;
+				recordUpstreamStreamMessageMetric(
+					recorder,
+					upstreamOperation,
+					"file",
+					false,
+				);
+				const withId = { ...file, ts_file_id: tsFileId };
+				messages.push(
+					spotterResponseFormat === SpotterResponseFormat.RAW
+						? // The one raw event mcp-server makes up: shaped like upstream's own
+							// `file` event, and marked as recovered.
+							{
+								type: "file",
+								recovered: true,
+								metadata: { conv_id: conversationId },
+								files: [
+									withSpotter3FileIds(instanceUrl, conversationId, withId),
+								],
+							}
+						: spotter3FileMessage(instanceUrl, conversationId, withId, false),
+				);
+			}
+			return messages;
+		};
 
 		try {
 			const decoder = new TextDecoder();
@@ -161,8 +383,9 @@ export const processSpotter3EventStream = async (
 					// Loop through the items in the line and convert to messages if applicable
 					for (const item of data) {
 						// For the raw format, we don't need to perform any post-processing, so
-						// just add the messages directly. The one exception is for answer
-						// messages, where we generate the answer_id field for convenience.
+						// just add the messages directly. The exceptions are answer messages,
+						// where we generate the answer_id field for convenience, and file
+						// messages, where each file gets the file_id that get_file takes.
 						if (spotterResponseFormat === SpotterResponseFormat.RAW) {
 							recordUpstreamStreamMessageMetric(
 								recorder,
@@ -175,6 +398,27 @@ export const processSpotter3EventStream = async (
 								newMessages.push({
 									...item,
 									answer_id: buildAnswerId(conversationId, item),
+								});
+							} else if (
+								item.type === "file" &&
+								includeFiles &&
+								Array.isArray(item.files)
+							) {
+								nFileMessagesParsed++;
+								// Raw events pass through as sent, repeats included; the ids are
+								// only noted so the end of the stream does not announce them again.
+								newMessages.push({
+									...item,
+									files: item.files.map((file: Spotter3FileItem) => {
+										if (!file?.ts_file_id) {
+											return file;
+										}
+										announcedFileIds.add(file.ts_file_id);
+										return withSpotter3FileIds(instanceUrl, conversationId, {
+											...file,
+											ts_file_id: file.ts_file_id,
+										});
+									}),
 								});
 							} else {
 								nTextMessagesParsed++;
@@ -272,6 +516,36 @@ export const processSpotter3EventStream = async (
 								type: "step_notification",
 								text: item.metadata.tool_title,
 							});
+						} else if (item.type === "file" && includeFiles) {
+							const files: Spotter3FileItem[] = Array.isArray(item.files)
+								? item.files
+								: [];
+							for (const file of files) {
+								// No id, or a file this stream already announced.
+								if (
+									!file?.ts_file_id ||
+									announcedFileIds.has(file.ts_file_id)
+								) {
+									nMessagesIgnored++;
+									continue;
+								}
+								announcedFileIds.add(file.ts_file_id);
+								nFileMessagesParsed++;
+								recordUpstreamStreamMessageMetric(
+									recorder,
+									upstreamOperation,
+									"file",
+									item.metadata?.type === "thinking",
+								);
+								newMessages.push(
+									spotter3FileMessage(
+										instanceUrl,
+										conversationId,
+										{ ...file, ts_file_id: file.ts_file_id },
+										item.metadata?.type === "thinking",
+									),
+								);
+							}
 						} else if (
 							item.type === "ack" ||
 							item.type === "search_datasets" ||
@@ -312,8 +586,10 @@ export const processSpotter3EventStream = async (
 				}
 
 				// Store any new messages. If the stream is done, also mark the conversation
-				// as done and exit.
+				// as done and exit. Files the stream left out go in the same final batch,
+				// since clients stop reading once the conversation is done.
 				if (isStreamDone) {
+					newMessages.push(...(await recoverUnannouncedFiles()));
 					await appendStoredMessages(conversationId, newMessages, true);
 					break;
 				}
@@ -333,9 +609,14 @@ export const processSpotter3EventStream = async (
 
 		span.setAttributes({
 			spotter_response_format: spotterResponseFormat,
-			total_messages_parsed: nTextMessagesParsed + nAnswerMessagesParsed,
+			total_messages_parsed:
+				nTextMessagesParsed + nAnswerMessagesParsed + nFileMessagesParsed,
 			total_text_messages_parsed: nTextMessagesParsed,
 			total_answer_messages_parsed: nAnswerMessagesParsed,
+			...(includeFiles && {
+				total_file_messages_parsed: nFileMessagesParsed,
+				total_file_messages_recovered: nFileMessagesRecovered,
+			}),
 			total_messages_ignored: nMessagesIgnored,
 		});
 		if (!spanHasError) {
@@ -347,6 +628,7 @@ export const processSpotter3EventStream = async (
 	});
 };
 
+// The namespace ADK stores user-visible artifacts under.
 // Parsed JSON contents from SpotterXFunctionResponse for an NLS answer
 interface SpotterXNlsAnswerResponse {
 	title?: string;

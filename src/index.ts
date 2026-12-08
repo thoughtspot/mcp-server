@@ -8,6 +8,10 @@ import { trace } from "@opentelemetry/api";
 import { type AuthHooks, createOAuthHandler } from "@thoughtspot/mcp-auth";
 
 import { instrumentedMCPServer } from "./cloudflare-utils";
+import {
+	handleFileDownload,
+	redactFileDownloadUrl,
+} from "./file-download-route";
 import { withInstanceAllowlist } from "./instance-allowlist";
 import {
 	getStatusClass,
@@ -27,6 +31,10 @@ import {
 	withRequestMetrics,
 } from "./metrics/runtime/request-metrics";
 import { ConversationStorageServerSQLite as BaseConversationStorageServer } from "./servers/conversation-storage-server";
+import {
+	FILE_DOWNLOAD_PATH_PREFIX,
+	FileDownloadGrantStoreSQLite,
+} from "./servers/file-download-grant-store";
 import { MCPServer } from "./servers/mcp-server";
 import { UserTokenStoreSQLite } from "./servers/user-token-store-server";
 import { type Props, normalizeClientName } from "./utils";
@@ -54,6 +62,9 @@ export const ConversationStorageServerSQLite = instrumentDO(
 	BaseConversationStorageServer,
 	config,
 );
+
+// Must match the class_name in wrangler.jsonc.
+export { FileDownloadGrantStoreSQLite };
 
 const METRIC_NAME_MAP = {
 	oauth_authorize_requests_total: METRIC_NAMES.oauthAuthorizeRequestsTotal,
@@ -137,6 +148,7 @@ const hooks: AuthHooks<Props> = {
 		props.enableRawSessionUpdates = enableRawSessionUpdates;
 		const suppressIframes = url.searchParams.get("suppress-iframes") === "true";
 		props.suppressIframes = suppressIframes;
+		props.publicOrigin = url.origin;
 
 		return props;
 	},
@@ -181,6 +193,7 @@ const oauthFetchHandler = createOAuthHandler<Props>({
 			authMode: "oauth",
 			enableRawSessionUpdates,
 			suppressIframes,
+			publicOrigin: url.origin,
 		};
 	},
 	// Extra routes mounted on the default handler app (consumer-specific).
@@ -195,6 +208,15 @@ const oauthFetchHandler = createOAuthHandler<Props>({
 		app.get("/.well-known/openai-apps-challenge", (c) => {
 			return c.text(c.env.OPEN_AI_TOKEN as string);
 		});
+		// The link get_file returns with `as_file`. The grant id in the path is the
+		// credential, so this route needs no other auth. GET shows a page with a Download
+		// button; the button's POST downloads the file.
+		app.on(["GET", "POST"], `${FILE_DOWNLOAD_PATH_PREFIX}:grantId`, (c) =>
+			handleFileDownload(
+				c.req.raw,
+				c.env.FILE_DOWNLOAD_OBJECT as unknown as DurableObjectNamespace,
+			),
+		);
 	},
 });
 
@@ -207,11 +229,13 @@ const oauthHandler = {
 	): Promise<Response> {
 		const span = trace.getActiveSpan();
 		if (span) {
+			const url = new URL(request.url);
 			span.setAttributes({
 				component: "OAuthProvider",
 				request_url: request.url,
 				request_method: request.method,
 			});
+			redactFileDownloadUrl(span, url);
 		}
 		return oauthFetchHandler.fetch!(request as any, env, ctx);
 	},
