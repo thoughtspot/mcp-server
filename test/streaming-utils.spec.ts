@@ -121,15 +121,18 @@ describe("file ids", () => {
 		},
 	);
 
-	it("ignores a version that is not a revision number when parsing", () => {
-		const fileId = JSON.stringify({
-			source: "spotterx",
-			conversation_id: "session-1",
-			ts_file_id: "a.csv",
-			version: "2&category=ASSETS",
-		});
-		expect(parseFileId(fileId)).not.toHaveProperty("version");
-	});
+	it.each(["2&category=ASSETS", -1, 1.5, null])(
+		"rejects a file id whose version is not a revision number (%j)",
+		(version) => {
+			const fileId = JSON.stringify({
+				source: "spotterx",
+				conversation_id: "session-1",
+				ts_file_id: "a.csv",
+				version,
+			});
+			expect(parseFileId(fileId)).toBeUndefined();
+		},
+	);
 
 	it.each([
 		["report.csv", "csv"],

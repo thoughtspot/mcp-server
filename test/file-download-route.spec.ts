@@ -305,6 +305,9 @@ describe("handleFileDownload", () => {
 		const second = await handleFileDownload(linkRequest(grantId), namespace);
 
 		expect(second.status).toBe(410);
+		expect(second.headers.get("content-type")).toBe(
+			"text/plain; charset=utf-8",
+		);
 		expect(await second.text()).toMatch(/Call get_file again/);
 	});
 
