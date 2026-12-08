@@ -17,10 +17,7 @@ import { parseAnswerId } from "../services/answer-id-utils";
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
-import {
-	FileTooLargeError,
-	conversationFileFormat,
-} from "../services/clients/get-file/conversation-file";
+import { FileTooLargeError } from "../services/clients/get-file/conversation-file";
 import {
 	MODEL_POLL_INTERVAL_MS,
 	MODEL_POLL_ITERATIONS,
@@ -1866,11 +1863,16 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			const service = this.getThoughtSpotService(recorder, {
 				analyticalSessionId: file.conversationId,
 			});
-			if (as_file && downloadGrants && publicOrigin) {
+			if (as_file) {
+				if (!downloadGrants || !publicOrigin) {
+					return this.createErrorResponse(
+						"This server cannot make download links. The user can download the file in ThoughtSpot.",
+						"get_file: download links unavailable",
+					);
+				}
 				// Check the file can still be downloaded, so an expired or missing file
 				// gets its error now, not a link that fails when the user opens it.
 				await service.checkConversationFile(file);
-				const format = conversationFileFormat(fileType);
 				const fileName = displayFileName(file.tsFileId);
 				let grantId: string;
 				let expiresAt: number;
@@ -1886,8 +1888,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 								userId: this.sessionInfo?.userGUID ?? "",
 							},
 							file,
-							fileName,
-							mimeType: format.mimeType,
 						},
 					));
 				} catch (error) {
@@ -1914,7 +1914,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			const result = await service.getConversationFile({
 				file,
 				maxRows: max_rows,
-				asFile: as_file,
 			});
 
 			if ("columns" in result) {
@@ -1945,14 +1944,14 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 			// Some hosts drop a resource they can't show (Claude.ai does for a PDF), so
 			// say what is attached and how to get the file another way.
-			if (result.kind === "file" && !as_file) {
+			if (result.kind === "file") {
 				response.content.push({
 					type: "text",
 					text: `${fileName} is attached as ${result.mimeType}. If you cannot read it, call get_file again with \`as_file: true\` and give the user the download link.`,
 				});
 			}
 			response.content.push(
-				result.kind === "image" && !as_file
+				result.kind === "image"
 					? { type: "image", data: result.data, mimeType: result.mimeType }
 					: {
 							type: "resource",
@@ -1968,8 +1967,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			if (error instanceof FileTooLargeError) {
 				const limit = `The file is too large to return (over ${Math.round(error.maxBytes / (1024 * 1024))} MB).`;
 				// A download link streams the file with no size cap, so point there when
-				// one can be made and the caller did not already ask for it.
-				const canLink = !as_file && !!downloadGrants && !!publicOrigin;
+				// one can be made.
+				const canLink = !!downloadGrants && !!publicOrigin;
 				return this.createErrorResponse(
 					canLink
 						? `${limit} To give the user the file, call get_file again with \`as_file: true\` for a download link. Otherwise the user can download it in ThoughtSpot.`

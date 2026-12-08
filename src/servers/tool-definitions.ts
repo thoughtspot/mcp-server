@@ -269,7 +269,7 @@ export const GetFileInputSchema = z.object({
 		.boolean()
 		.optional()
 		.describe(
-			"Set when the user wants the file itself (to download or save it), not its contents. Returns a `download_link` that downloads the whole file, unchanged and of any size, when opened; give it to the user as is. The link works once and expires after 5 minutes; call this tool again for a new one. Anything that opens the link first uses it up, including a link preview in a chat or mail app, so if the user says the link has expired or was already used, get a new one. Where this server cannot make links, the file comes back unchanged as an embedded resource instead. `max_rows` is ignored. Leave this unset to read the file's contents.",
+			"Set when the user wants the file itself (to download or save it), not its contents. Returns a `download_link` for the whole file, unchanged and of any size; give it to the user as is. Opened in a browser, the link shows a Download button, and the file downloads when the user clicks it; an app that saves the file itself sends a POST to the link instead. The download works once and the link expires after 5 minutes; if the user says the link has expired or was already used, call this tool again for a new one. `max_rows` is ignored. Leave this unset to read the file's contents.",
 		),
 });
 
@@ -308,7 +308,7 @@ export const GetFileOutputSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			"With `as_file`: a link that downloads the whole file when opened, with no sign-in. It works once and expires at `download_link_expires_at`.",
+			"With `as_file`: a link to the whole file, with no sign-in. Opened in a browser it shows a Download button; a POST to it returns the file. The download works once and the link expires at `download_link_expires_at`.",
 		),
 	download_link_expires_at: z
 		.string()

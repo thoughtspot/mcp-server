@@ -26,13 +26,14 @@ const grantFor = (overrides: Record<string, unknown> = {}) => ({
 		conversationId: "conv-1",
 		tsFileId: "sales_20261205_034133_nGS5.csv",
 	},
-	fileName: "sales.csv",
-	mimeType: "text/csv",
 	...overrides,
 });
 
+const linkUrl = (grantId: string) =>
+	`https://mcp.example.com/files/download/${grantId}`;
+// The download itself: the POST the page's Download button sends.
 const linkRequest = (grantId: string) =>
-	new Request(`https://mcp.example.com/files/download/${grantId}`);
+	new Request(linkUrl(grantId), { method: "POST" });
 
 describe("file download grants", () => {
 	it("gives a grant out once", async () => {
@@ -104,7 +105,13 @@ describe("handleFileDownload", () => {
 		const { namespace } = fakeFileDownloadNamespace();
 		const { grantId } = await createFileDownloadGrant(
 			namespace,
-			grantFor({ fileName: 'q"3é.csv' }),
+			grantFor({
+				file: {
+					source: "spotter3",
+					conversationId: "conv-1",
+					tsFileId: 'q"3é_20261205_034133_nGS5.csv',
+				},
+			}),
 		);
 		const encoder = new TextEncoder();
 		let pulls = 0;
@@ -128,7 +135,7 @@ describe("handleFileDownload", () => {
 
 		expect(download).toHaveBeenCalledWith(grantFor().client, {
 			conversationId: "conv-1",
-			tsFileId: "sales_20261205_034133_nGS5.csv",
+			tsFileId: 'q"3é_20261205_034133_nGS5.csv',
 		});
 		expect(response.status).toBe(200);
 		// Only the stream's first chunk is buffered before the response is handed back.
@@ -141,22 +148,46 @@ describe("handleFileDownload", () => {
 		expect(await response.text()).toBe("region,sales\nWest,1\n");
 	});
 
-	it("does not use up the link on a HEAD request", async () => {
-		const { namespace } = fakeFileDownloadNamespace();
-		const { grantId } = await createFileDownloadGrant(namespace, grantFor());
-		const download = vi
-			.spyOn(conversationFile, "downloadSpotter3File")
-			.mockResolvedValue(new Response("a"));
+	it.each(["GET", "HEAD"])(
+		"shows a Download page on %s without using up the link",
+		async (method) => {
+			const { namespace } = fakeFileDownloadNamespace();
+			const { grantId } = await createFileDownloadGrant(namespace, grantFor());
+			const download = vi
+				.spyOn(conversationFile, "downloadSpotter3File")
+				.mockResolvedValue(new Response("a"));
 
-		const head = await handleFileDownload(
-			new Request(linkRequest(grantId), { method: "HEAD" }),
-			namespace,
+			const page = await handleFileDownload(
+				new Request(linkUrl(grantId), { method }),
+				namespace,
+			);
+			const post = await handleFileDownload(linkRequest(grantId), namespace);
+
+			expect(page.status).toBe(200);
+			expect(page.headers.get("content-type")).toBe("text/html; charset=utf-8");
+			expect(page.headers.get("cache-control")).toBe("no-store");
+			expect(page.headers.get("content-disposition")).toBeNull();
+			expect(post.status).toBe(200);
+			expect(download).toHaveBeenCalledTimes(1);
+		},
+	);
+
+	it("serves a page whose button posts back and whose script runs only by nonce", async () => {
+		const page = await handleFileDownload(
+			new Request(linkUrl("A".repeat(43))),
+			undefined,
 		);
-		const get = await handleFileDownload(linkRequest(grantId), namespace);
+		const html = await page.text();
+		const csp = page.headers.get("content-security-policy") ?? "";
+		const nonce = csp.match(/'nonce-([^']+)'/)?.[1];
 
-		expect(head.status).toBe(405);
-		expect(get.status).toBe(200);
-		expect(download).toHaveBeenCalledTimes(1);
+		expect(html).toContain('<form method="post">');
+		expect(nonce).toBeTruthy();
+		expect(html).toContain(`<script nonce="${nonce}">`);
+		expect(csp).toContain("default-src 'none'");
+		expect(csp).toContain("form-action 'self'");
+		expect(csp).toContain("frame-ancestors 'none'");
+		expect(page.headers.get("referrer-policy")).toBe("no-referrer");
 	});
 
 	it("refuses a link the second time", async () => {

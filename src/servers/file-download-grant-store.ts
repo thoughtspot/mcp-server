@@ -25,8 +25,6 @@ const GRANT_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
 export interface FileDownloadGrant {
 	client: ClientContext;
 	file: FileRef;
-	fileName: string;
-	mimeType: string;
 	expiresAt: number;
 }
 
