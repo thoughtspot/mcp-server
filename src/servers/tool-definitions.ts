@@ -337,7 +337,7 @@ const buildCreateAnalysisSessionWithAnalystInputSchema = (
 			.trim()
 			.optional()
 			.describe(
-				`The ID of a saved Analyst to run this session on. Only pass it when the user explicitly asks to use a specific Analyst; omit it to use the default Analytics Agent. The session stays on this Analyst for its whole life, so follow-up messages do not need it again; to use a different Analyst, start a new session with its \`analyst_id\`. Find Analyst IDs with \`list_analysts\` (or from the Analyst's URL in ThoughtSpot). Cannot be combined with \`data_source_id\`, because the Analyst brings its own data sources. If the ID is unknown or the user cannot access it, the tool returns an error (\`analyst_not_found\` or \`analyst_forbidden\`) instead of falling back to the default agent.${connectorNotice ? ` ${connectorNotice}` : ""}`,
+				`The ID of a saved Analyst (a UUID, not its name) to run this session on. Only pass it when the user explicitly asks to use a specific Analyst; omit it to use the default Analytics Agent. The session stays on this Analyst for its whole life, so follow-up messages do not need it again; to use a different Analyst, start a new session with its \`analyst_id\`. Find Analyst IDs with \`list_analysts\` (or from the Analyst's URL in ThoughtSpot). Cannot be combined with \`data_source_id\`, because the Analyst brings its own data sources. If the ID is unknown or the user cannot access it, the tool returns an error (\`analyst_not_found\` or \`analyst_forbidden\`) instead of falling back to the default agent.${connectorNotice ? ` ${connectorNotice}` : ""}`,
 			),
 	});
 

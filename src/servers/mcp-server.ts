@@ -72,6 +72,7 @@ import { getOrCreateLiveboardBachSession } from "./spotter-chat-utils";
 import {
 	CreateAnalysisSessionSpotter3InputSchema,
 	CreateAnalysisSessionWithAnalystInputSchema,
+	CreateAnalysisSessionWithAnalystSpotterXInputSchema,
 	CreateDashboardInputSchema,
 	CreateDashboardLegacyInputSchema,
 	CreateLiveboardSchema,
@@ -935,13 +936,17 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	) {
 		const span = trace.getSpan(context.active());
 		const { data_source_id, analyst_id } =
-			CreateAnalysisSessionWithAnalystInputSchema.parse(
+			CreateAnalysisSessionWithAnalystSpotterXInputSchema.parse(
 				request.params.arguments,
 			);
 		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
 
-		if (analyst_id) {
+		if (analyst_id !== undefined) {
 			span?.setAttribute("analyst_id", analyst_id);
+			const malformed = this.malformedAnalystIdResponse(analyst_id);
+			if (malformed) {
+				return malformed;
+			}
 			if (data_source_id) {
 				return this.analystWithDataSourceErrorResponse();
 			}
@@ -1040,12 +1045,27 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	}
 
 	/**
+	 * Reject an `analyst_id` that is not an Analyst ID (a UUID), typically a name or a blank
+	 * string, before any upstream call. Returns undefined when the ID is well formed.
+	 */
+	private malformedAnalystIdResponse(analystId: string) {
+		if (isAnalystId(analystId)) {
+			return undefined;
+		}
+		return this.createErrorResponse(
+			`analyst_not_found: "${analystId}" is not an Analyst ID. Pass the Analyst's \`id\` (a UUID), not its name; use \`list_analysts\` (if available) to find it. The session was not created.`,
+			"Create analysis session rejected: analyst_id is not a UUID",
+		);
+	}
+
+	/**
 	 * Map a conversation-create failure caused by the Analyst to a clear, coded error. Returns
 	 * undefined for anything else, which the caller rethrows. That includes 401: the tool wrapper
 	 * turns a rethrown 401 into the reauthenticate response, so it is deliberately not handled here.
 	 *
 	 * Upstream strings (agents proxy `proxy/convex/analysts.go`, convex `spots/authz.py` and
-	 * `chat_service.py`): Spotter 3 create returns 400 "Spot <id> not found" for an unknown
+	 * `chat_service.py`): SpotterX returns 404 `analyst "<id>" not found` and 403
+	 * `access to analyst "<id>" denied`. Spotter 3 create returns 400 "Spot <id> not found" for an unknown
 	 * Analyst; access denied is 403 with error_code SPOT_ACCESS_DENIED ("You do not have
 	 * permission to access this spot.", details "id: <id>"). A 403 only counts as the Analyst's
 	 * when the body names the Analyst or the spot, so an unrelated 403 (for example a gateway or
@@ -1057,9 +1077,12 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		// Spotter 3 conversation create reports an unknown spot as a 400 "Spot <id> not found".
 		// A 400 "Failed to load spot <id>" is a load failure, not a missing Analyst, so it is not
 		// mapped here.
-		// SpotterX reports an unknown Analyst as a 404.
+		// SpotterX reports an unknown Analyst as a 404 whose message is `analyst "<id>" not found`
+		// (agents proxy `mapAnalystError`), so it must name the Analyst; a route-level 404 does
+		// not and is rethrown.
+		const namesAnalyst = body.toLowerCase().includes(analystId.toLowerCase());
 		if (
-			status === 404 ||
+			(status === 404 && namesAnalyst) ||
 			(status === 400 && /spot \S+ not found/i.test(body))
 		) {
 			return this.createErrorResponse(
@@ -1069,8 +1092,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 		if (
 			status === 403 &&
-			(body.toLowerCase().includes(analystId.toLowerCase()) ||
-				/(?:^|[^a-z])(?:spot|analyst)(?:[^a-z]|$)/i.test(body))
+			(namesAnalyst || /(?:^|[^a-z])(?:spot|analyst)(?:[^a-z]|$)/i.test(body))
 		) {
 			return this.createErrorResponse(
 				`analyst_forbidden: The user does not have access to Analyst "${analystId}". Ask the Analyst's owner or a ThoughtSpot administrator to share it, or use \`list_analysts\` (if available) to find the Analysts the user can access. The session was not created.`,

@@ -2299,8 +2299,22 @@ describe("MCP Server", () => {
 			});
 
 			it.each([
-				{ status: 404, body: "analyst x not found", code: "analyst_not_found" },
-				{ status: 403, body: "denied", code: "analyst_forbidden" },
+				{
+					status: 404,
+					body: JSON.stringify({
+						code: 5,
+						message: `analyst "${ANALYST_ID}" not found`,
+					}),
+					code: "analyst_not_found",
+				},
+				{
+					status: 403,
+					body: JSON.stringify({
+						code: 7,
+						message: `access to analyst "${ANALYST_ID}" denied`,
+					}),
+					code: "analyst_forbidden",
+				},
 			])(
 				"maps a $status create failure to $code",
 				async ({ status, body, code }) => {
@@ -2316,6 +2330,42 @@ describe("MCP Server", () => {
 
 					expect(result.isError).toBe(true);
 					expect(result.content[0].text).toContain(code);
+				},
+			);
+
+			it.each([
+				{ status: 404, body: "404 page not found" },
+				{ status: 404, body: '{"message":"analyst-sessions route not found"}' },
+				{ status: 403, body: "Forbidden" },
+			])("rethrows an unrelated $status ($body)", async ({ status, body }) => {
+				await expect(
+					call(
+						{ analyst_id: ANALYST_ID },
+						{
+							...spotterX,
+							createSpotterXAnalyst: apiError(
+								status,
+								"createSpotterXAnalystSession",
+								body,
+							),
+						},
+					),
+				).rejects.toBeInstanceOf(ThoughtSpotApiError);
+			});
+
+			it.each(["Revenue Analyst", "not-a-uuid", ""])(
+				"rejects analyst_id %j as analyst_not_found without an upstream call",
+				async (analystId) => {
+					const { result, createSpotterXAnalyst, createSpotterX } = await call(
+						{ analyst_id: analystId },
+						spotterX,
+					);
+
+					expect(result.isError).toBe(true);
+					expect(result.content[0].text).toContain("analyst_not_found");
+					expect(result.content[0].text).toContain("not an Analyst ID");
+					expect(createSpotterXAnalyst).not.toHaveBeenCalled();
+					expect(createSpotterX).not.toHaveBeenCalled();
 				},
 			);
 
