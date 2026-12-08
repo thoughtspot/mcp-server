@@ -1145,8 +1145,13 @@ describe("MCP Server", () => {
 			expect(result.structuredContent).toEqual({
 				file_id: pdfId,
 				file_type: "pdf",
+				file_name: "Report_Ab12.pdf",
 			});
-			expect((result.content as any[])[1]).toEqual({
+			// A host that drops the resource still tells the model how to get the file.
+			expect((result.content as any[])[1].text).toMatch(
+				/Report_Ab12\.pdf is attached as application\/pdf.*`as_file: true`/,
+			);
+			expect((result.content as any[])[2]).toEqual({
 				type: "resource",
 				resource: {
 					uri: "thoughtspot-file:///conv-1/Report_Ab12.pdf",
@@ -1326,6 +1331,7 @@ describe("MCP Server", () => {
 			expect(result.structuredContent).toEqual({
 				file_id: csvId,
 				file_type: "csv",
+				file_name: "sales_Ab12.csv",
 			});
 			expect((result.content as any[])[1]).toEqual({
 				type: "resource",
@@ -1373,16 +1379,39 @@ describe("MCP Server", () => {
 			});
 		});
 
+		it("returns an Excel file whole as an embedded resource", async () => {
+			mockClient().downloadSpotter3File.mockResolvedValueOnce(
+				new Response("PK-xlsx"),
+			);
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result = await callTool("get_file", {
+				file_id: fileIdFor("sales_20261205_034133_nGS5.xlsx"),
+			});
+
+			expect(result.isError).toBeUndefined();
+			expect(result.structuredContent).toMatchObject({
+				file_type: "xlsx",
+				file_name: "sales.xlsx",
+			});
+			expect((result.content as any[])[2].resource).toMatchObject({
+				mimeType:
+					"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+				blob: btoa("PK-xlsx"),
+			});
+		});
+
 		it("refuses an unsupported file type without downloading it", async () => {
 			await server.init();
 			const { callTool } = connect(server);
 
 			const result = await callTool("get_file", {
-				file_id: fileIdFor("workbook.xlsx"),
+				file_id: fileIdFor("notes.docx"),
 			});
 
 			expect(result.isError).toBe(true);
-			expect((result.content as any[])[0].text).toMatch(/type "xlsx"/);
+			expect((result.content as any[])[0].text).toMatch(/type "docx"/);
 			expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
 		});
 

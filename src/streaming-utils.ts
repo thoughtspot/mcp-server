@@ -114,6 +114,13 @@ export function buildSpotter3FileDownloadUrl(
 	return `${instanceUrl}/conversation/v2/${encodeURIComponent(conversationId)}/download/${encodeURIComponent(tsFileId)}`;
 }
 
+// The name a Spotter 3 file was saved under, without the timestamp and random suffix
+// Spotter 3 adds to make it unique: "sales_20261205_034133_nGS5.csv" -> "sales.csv".
+// The one source of a Spotter 3 file's name, so updates and get_file agree.
+export function displayFileName(tsFileId: string): string {
+	return tsFileId.replace(/_\d{8}_\d{6}_[A-Za-z0-9_-]{4}(?=\.[^.]+$)/, "");
+}
+
 // Lower-case extension of a file name, without the dot ("" when there is none).
 export function fileExtension(fileName: string): string {
 	const dot = fileName.lastIndexOf(".");
@@ -153,8 +160,7 @@ function spotter3FileMessage(
 		is_thinking: isThinking,
 		type: "file",
 		file_id: buildFileId(conversationId, file.ts_file_id),
-		// Upstream escapes some names with backslashes.
-		file_name: (file.display_name || file.ts_file_id).replace(/\\/g, ""),
+		file_name: displayFileName(file.ts_file_id),
 		file_type: (file.file_type || fileExtension(file.ts_file_id)).toLowerCase(),
 		file_download_url: buildSpotter3FileDownloadUrl(
 			instanceUrl,

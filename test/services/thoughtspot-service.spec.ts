@@ -787,8 +787,9 @@ describe("thoughtspot-service", () => {
 	describe("sendSpotter3MessageStreaming files the stream did not announce", () => {
 		const encoder = new TextEncoder();
 		const file = (id: string, extra: Record<string, unknown> = {}) => ({
-			ts_file_id: id,
-			display_name: `${id}.csv`,
+			ts_file_id: `${id}_20261205_034133_nGS5.csv`,
+			// Differs from the stored name: updates name a file by its ts_file_id, as get_file does.
+			display_name: `${id} file.csv`,
 			file_type: "csv",
 			...extra,
 		});
