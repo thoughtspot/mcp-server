@@ -233,8 +233,8 @@ describe("MCP Server", () => {
 
 			const result = await listTools();
 
-			// Latest version: 13 tools (6 non-OAuth base + 4 model tools + get_data + 2 dashboard tools)
-			expect(result.tools).toHaveLength(13);
+			// Latest version: 14 tools (6 non-OAuth base + 4 model tools + get_data + 2 dashboard tools + get_file)
+			expect(result.tools).toHaveLength(14);
 			expect(result.tools?.map((t) => t.name)).toEqual([
 				"check_connectivity",
 				"search_objects",
@@ -249,6 +249,7 @@ describe("MCP Server", () => {
 				"get_data",
 				"modify_dashboard",
 				"get_dashboard_status",
+				"get_file",
 			]);
 		});
 
@@ -341,7 +342,7 @@ describe("MCP Server", () => {
 			const result = await listTools();
 
 			// No tool in this set is a datasource discovery tool, so filtering has no effect
-			expect(result.tools).toHaveLength(13);
+			expect(result.tools).toHaveLength(14);
 			expect(result.tools?.map((t) => t.name)).toEqual([
 				"check_connectivity",
 				"search_objects",
@@ -356,6 +357,7 @@ describe("MCP Server", () => {
 				"get_data",
 				"modify_dashboard",
 				"get_dashboard_status",
+				"get_file",
 			]);
 		});
 
@@ -388,8 +390,8 @@ describe("MCP Server", () => {
 				expect(tools.map((t) => t.name).indexOf("send_session_message")).toBe(
 					3,
 				);
-				// The beta version adds get_file.
-				expect(tools).toHaveLength(apiVersion === "beta" ? 14 : 13);
+				// Beta and latest both have get_file.
+				expect(tools).toHaveLength(14);
 
 				const [messageTool] = messageTools;
 				const properties = (messageTool.inputSchema as any).properties;
@@ -467,6 +469,7 @@ describe("MCP Server", () => {
 			...BASE_TOOLS,
 			"get_data",
 			...DASHBOARD_DESIGNER_TOOLS,
+			"get_file",
 		];
 		const MODEL_TOOLS = [
 			"create_model_session",
@@ -535,6 +538,7 @@ describe("MCP Server", () => {
 				...MODEL_TOOLS,
 				"get_data",
 				...DASHBOARD_DESIGNER_TOOLS,
+				"get_file",
 			]);
 		});
 
@@ -909,7 +913,7 @@ describe("MCP Server", () => {
 			return (await listTools()).tools.map((tool: any) => tool.name);
 		};
 
-		// get_file is released in the beta API version only.
+		// get_file is in the beta and latest API versions.
 		beforeEach(() => {
 			mockProps.apiVersion = "beta";
 			mockClient().downloadSpotter3File = vi.fn();
@@ -918,7 +922,12 @@ describe("MCP Server", () => {
 		// Session updates announce files only to a client that can call get_file.
 		it.each([
 			{ name: "beta version with the privilege", expected: true },
-			{ name: "latest version", apiVersion: undefined, expected: false },
+			{ name: "latest version", apiVersion: undefined, expected: true },
+			{
+				name: "an older dated version",
+				apiVersion: "2026-10-02",
+				expected: false,
+			},
 			{ name: "no data-download privilege", privileges: [], expected: false },
 			{ name: "raw session updates", raw: true, expected: true },
 		])(
@@ -995,8 +1004,14 @@ describe("MCP Server", () => {
 			expect(await toolNames()).toContain("get_file");
 		});
 
-		it("is not listed in the latest API version", async () => {
+		it("is listed in the latest API version", async () => {
 			mockProps.apiVersion = undefined;
+			await server.init();
+			expect(await toolNames()).toContain("get_file");
+		});
+
+		it("is not listed in an API version dated before it", async () => {
+			mockProps.apiVersion = "2026-10-02";
 			await server.init();
 			expect(await toolNames()).not.toContain("get_file");
 		});
@@ -1823,7 +1838,7 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				undefined,
 				true,
-				false,
+				true,
 			);
 		});
 	});
@@ -3060,7 +3075,7 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				undefined,
 				false,
-				false,
+				true,
 			);
 		});
 
@@ -3081,7 +3096,7 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				"The user is focused on North America",
 				false,
-				false,
+				true,
 			);
 		});
 
