@@ -220,6 +220,115 @@ describe("spotter-x-client", () => {
 		});
 	});
 
+	describe("createSpotterXAnalystSession", () => {
+		let client: any;
+
+		beforeEach(() => {
+			client = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				...identity,
+			}) as any;
+		});
+
+		const okResponse = (body: unknown) => ({
+			ok: true,
+			json: vi.fn().mockResolvedValue(body),
+		});
+
+		it("posts the analyst id to the analyst-sessions endpoint", async () => {
+			(fetch as any).mockResolvedValue(okResponse({ session: { id: "s-1" } }));
+
+			const result = await client.createSpotterXAnalystSession({
+				analystId: "analyst-1",
+				isSpotterChatHistoryEnabled: true,
+			});
+
+			expect(fetch).toHaveBeenCalledWith(
+				`${mockInstanceUrl}/agents/v1/sessions/analyst-sessions`,
+				{
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						Accept: "application/json",
+						"user-agent": "ThoughtSpot-ts-client",
+						Authorization: `Bearer ${mockBearerToken}`,
+						"x-request-id": expect.any(String),
+						"x-ba-request-origin": "mcp",
+					},
+					body: expect.any(String),
+				},
+			);
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(JSON.parse(init.body)).toEqual({
+				analyst_id: "analyst-1",
+				saved: true,
+			});
+			// The client's org must not add the org header
+			expect(init.headers).not.toHaveProperty("x-thoughtspot-orgs");
+			expect(result).toEqual({ conversation_id: "s-1" });
+		});
+
+		it("sends saved=false when chat history is disabled", async () => {
+			(fetch as any).mockResolvedValue(okResponse({ session: { id: "s-1" } }));
+
+			await client.createSpotterXAnalystSession({
+				analystId: "analyst-1",
+				isSpotterChatHistoryEnabled: false,
+			});
+
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(JSON.parse(init.body).saved).toBe(false);
+		});
+
+		it("falls back to a top-level id in the response", async () => {
+			(fetch as any).mockResolvedValue(okResponse({ id: "s-top" }));
+
+			const result = await client.createSpotterXAnalystSession({
+				analystId: "analyst-1",
+				isSpotterChatHistoryEnabled: false,
+			});
+
+			expect(result).toEqual({ conversation_id: "s-top" });
+		});
+
+		it("throws when the response has no session id", async () => {
+			(fetch as any).mockResolvedValue(okResponse({ session: {} }));
+
+			await expect(
+				client.createSpotterXAnalystSession({
+					analystId: "analyst-1",
+					isSpotterChatHistoryEnabled: false,
+				}),
+			).rejects.toThrow("Could not extract session id from response.");
+		});
+
+		it.each([404, 403])(
+			"throws a ThoughtSpotApiError with the status on HTTP %s",
+			async (status) => {
+				(fetch as any).mockResolvedValue({
+					ok: false,
+					status,
+					text: vi.fn().mockResolvedValue("analyst analyst-1 not found"),
+				});
+
+				const error = await client
+					.createSpotterXAnalystSession({
+						analystId: "analyst-1",
+						isSpotterChatHistoryEnabled: false,
+					})
+					.catch((e: unknown) => e);
+
+				expect(error).toBeInstanceOf(ThoughtSpotApiError);
+				expect(error).toMatchObject({
+					status,
+					message: `createSpotterXAnalystSession failed with status ${status}`,
+					body: "analyst analyst-1 not found",
+				});
+			},
+		);
+	});
+
 	describe("sendSpotterXMessageStreaming", () => {
 		let client: any;
 
