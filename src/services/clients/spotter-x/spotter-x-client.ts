@@ -37,8 +37,12 @@ export async function createSpotterXConversation(
 	const response = await fetchApi(ctx, endpoint, {
 		...spotterXRequestOptions(),
 		// Names this server as the request origin, so the warehouse queries behind the
-		// session's answers can be attributed to MCP traffic
-		headers: { "x-ba-request-origin": "mcp" },
+		// session's answers can be attributed to MCP traffic. The detail carries the
+		// downstream client's User-Agent, verbatim
+		headers: {
+			"x-ba-request-origin": "mcp",
+			...(ctx.userAgent && { "x-ba-request-origin-detail": ctx.userAgent }),
+		},
 		json: {
 			user_id: ctx.userId,
 			tenant_id: ctx.tenantId,

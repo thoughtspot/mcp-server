@@ -388,6 +388,7 @@ export abstract class BaseMCPServer extends Server {
 				tenantId: this.sessionInfo?.configInfo?.selfClusterId ?? "",
 				orgId: this.getActiveOrgId() ?? "",
 				userId: this.sessionInfo?.userGUID ?? "",
+				userAgent: this.ctx.props.userAgent,
 			}),
 			{
 				recorder,

@@ -137,6 +137,7 @@ const hooks: AuthHooks<Props> = {
 		props.enableRawSessionUpdates = enableRawSessionUpdates;
 		const suppressIframes = url.searchParams.get("suppress-iframes") === "true";
 		props.suppressIframes = suppressIframes;
+		props.userAgent = req.headers.get("user-agent") ?? undefined;
 
 		return props;
 	},
@@ -181,6 +182,7 @@ const oauthFetchHandler = createOAuthHandler<Props>({
 			authMode: "oauth",
 			enableRawSessionUpdates,
 			suppressIframes,
+			userAgent: request.headers.get("user-agent") ?? undefined,
 		};
 	},
 	// Extra routes mounted on the default handler app (consumer-specific).
