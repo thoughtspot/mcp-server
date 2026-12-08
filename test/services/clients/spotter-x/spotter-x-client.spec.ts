@@ -529,4 +529,73 @@ describe("spotter-x-client", () => {
 			);
 		});
 	});
+	describe("downloadSpotterXFile", () => {
+		const client = () =>
+			new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				...identity,
+			});
+
+		it("GETs the session's artifact in the FILES category, pinned to a version", async () => {
+			(global.fetch as any).mockResolvedValue(new Response("a,b\n"));
+
+			const response = await client().downloadSpotterXFile({
+				conversationId: "session/1",
+				filename: "q3 revenue.csv",
+				version: 2,
+			});
+
+			expect(await response.text()).toBe("a,b\n");
+			const [url, init] = (global.fetch as any).mock.calls[0];
+			expect(url).toBe(
+				`${mockInstanceUrl}/agents/v1/sessions/session%2F1/artifacts/q3%20revenue.csv?category=FILES&version=2`,
+			);
+			expect(init.method).toBe("GET");
+			expect(init.headers).not.toHaveProperty("x-thoughtspot-fuid");
+			expect(init.headers).not.toHaveProperty("x-thoughtspot-orgs");
+			expect(init.headers.Authorization).toBe(`Bearer ${mockBearerToken}`);
+		});
+
+		it("asks for the latest revision when no version is given", async () => {
+			(global.fetch as any).mockResolvedValue(new Response(""));
+
+			await client().downloadSpotterXFile({
+				conversationId: "session-1",
+				filename: "q3.csv",
+			});
+
+			expect((global.fetch as any).mock.calls[0][0]).toBe(
+				`${mockInstanceUrl}/agents/v1/sessions/session-1/artifacts/q3.csv?category=FILES`,
+			);
+		});
+
+		it("uses the raw artifact-content route when asked", async () => {
+			(global.fetch as any).mockResolvedValue(new Response(""));
+
+			await client().downloadSpotterXFile({
+				conversationId: "session-1",
+				filename: "q3.csv",
+				version: 0,
+				raw: true,
+			});
+
+			expect((global.fetch as any).mock.calls[0][0]).toBe(
+				`${mockInstanceUrl}/agents/v1/sessions/session-1/artifact-content/q3.csv?category=FILES&version=0`,
+			);
+		});
+
+		it("throws a ThoughtSpotApiError with the status on failure", async () => {
+			(global.fetch as any).mockResolvedValue(
+				new Response('{"code":5,"message":"Not Found"}', { status: 404 }),
+			);
+
+			await expect(
+				client().downloadSpotterXFile({
+					conversationId: "session-1",
+					filename: "q3.csv",
+				}),
+			).rejects.toMatchObject({ status: 404 });
+		});
+	});
 });
