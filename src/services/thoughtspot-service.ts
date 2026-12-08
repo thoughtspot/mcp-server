@@ -1202,23 +1202,43 @@ export class ThoughtSpotService {
 	}
 
 	// The one step of get_file that differs by agent backend.
+	/*
+	 * Check that a file can still be downloaded, by opening the download and
+	 * dropping the body. Throws what reading the file would (expired, forbidden,
+	 * not found).
+	 */
+	@WithSpan("check-conversation-file")
+	async checkConversationFile(file: FileRef): Promise<void> {
+		await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.downloadConversationFile,
+			async () => {
+				const response = await this.openFile(file);
+				await response.body?.cancel();
+			},
+		);
+	}
+
 	private async fetchFileBytes(
 		file: FileRef,
 		maxBytes: number,
 	): Promise<Uint8Array> {
-		if (file.source === "spotterx") {
-			const response = await this.client.downloadSpotterXFile({
-				conversationId: file.conversationId,
-				filename: file.tsFileId,
-				version: file.version,
-			});
-			return readSpotterXFileBody(response, maxBytes);
-		}
-		const response = await this.client.downloadSpotter3File({
-			conversationId: file.conversationId,
-			tsFileId: file.tsFileId,
-		});
-		return readBodyCapped(response, maxBytes);
+		const response = await this.openFile(file);
+		return file.source === "spotterx"
+			? readSpotterXFileBody(response, maxBytes)
+			: readBodyCapped(response, maxBytes);
+	}
+
+	private openFile(file: FileRef): Promise<Response> {
+		return file.source === "spotterx"
+			? this.client.downloadSpotterXFile({
+					conversationId: file.conversationId,
+					filename: file.tsFileId,
+					version: file.version,
+				})
+			: this.client.downloadSpotter3File({
+					conversationId: file.conversationId,
+					tsFileId: file.tsFileId,
+				});
 	}
 
 	/**

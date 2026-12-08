@@ -1347,13 +1347,17 @@ describe("MCP Server", () => {
 				downloads = fakeFileDownloadNamespace();
 				(server as any).ctx.env.FILE_DOWNLOAD_OBJECT = downloads.namespace;
 				mockProps.publicOrigin = origin;
+				// The file is checked before a link is made.
+				mockClient().downloadSpotter3File.mockImplementation(
+					async () => new Response("a,b\n"),
+				);
 			});
 
 			afterEach(() => {
 				mockProps.publicOrigin = undefined;
 			});
 
-			it("returns a single-use link instead of the file, without downloading it", async () => {
+			it("returns a single-use link instead of the file", async () => {
 				await server.init();
 				const { callTool } = connect(server);
 				const id = fileIdFor("total_sales_20261205_034133_M_Jr.csv");
@@ -1363,7 +1367,8 @@ describe("MCP Server", () => {
 					as_file: true,
 				});
 
-				expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
+				// Opened once to check the file, not read.
+				expect(mockClient().downloadSpotter3File).toHaveBeenCalledOnce();
 				const content = result.structuredContent as any;
 				expect(content).toMatchObject({
 					file_id: id,
@@ -1421,6 +1426,29 @@ describe("MCP Server", () => {
 					mimeType: "application/octet-stream",
 				});
 			});
+
+			it.each([
+				[400, '{"error_code":"FILE_EXPIRED"}', /has expired/],
+				[404, "File not found", /was not found/],
+			])(
+				"makes no link when the file can't be downloaded (%i)",
+				async (status, body, message) => {
+					mockClient().downloadSpotter3File.mockRejectedValueOnce(
+						new ThoughtSpotApiError(status, "downloadSpotter3File", body),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					const result = await callTool("get_file", {
+						file_id: fileIdFor("total_sales_20261205_034133_M_Jr.csv"),
+						as_file: true,
+					});
+
+					expect(result.isError).toBe(true);
+					expect((result.content as any[])[0].text).toMatch(message);
+					expect(downloads.instances.size).toBe(0);
+				},
+			);
 
 			it("says to try again when the download link can't be created", async () => {
 				(server as any).ctx.env.FILE_DOWNLOAD_OBJECT = {
@@ -1670,6 +1698,31 @@ describe("MCP Server", () => {
 
 				expect(result.isError).toBe(true);
 				expect((result.content as any[])[0].text).toMatch(message);
+			},
+		);
+
+		it.each([
+			["report_20261205_034133_nGS5.pdf", "A PDF also requires"],
+			["chart_20261205_034133_nGS5.png", "An image also requires"],
+			["data_20261205_034133_nGS5.csv", undefined],
+		])(
+			"names the visual privilege on a 403 only when it applies (%s)",
+			async (name, extra) => {
+				mockClient().downloadSpotter3File.mockRejectedValueOnce(
+					new ThoughtSpotApiError(403, "downloadSpotter3File", ""),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", { file_id: fileIdFor(name) });
+
+				const text = (result.content as any[])[0].text;
+				expect(text).toMatch(/do not have permission to download this file/);
+				if (extra) {
+					expect(text).toContain(extra);
+				} else {
+					expect(text).not.toMatch(/visuals/);
+				}
 			},
 		);
 
