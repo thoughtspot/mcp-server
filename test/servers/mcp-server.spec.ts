@@ -1253,6 +1253,7 @@ describe("MCP Server", () => {
 					conversationId: "session-1",
 					filename: "q3-revenue.csv",
 					version: 2,
+					raw: true,
 				});
 				expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
 				expect(result.structuredContent).toEqual({
@@ -1265,7 +1266,28 @@ describe("MCP Server", () => {
 				});
 			});
 
-			it("reads a file the gateway returns in a JSON envelope", async () => {
+			it("reads a JSON file from the raw route as the file itself", async () => {
+				const file = '[{"region":"East"}]';
+				knownFiles.push("rows.json");
+				mockClient().downloadSpotterXFile.mockResolvedValueOnce(
+					new Response(file, {
+						headers: { "content-type": "application/json" },
+					}),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_file", {
+					file_id: spotterXFileId("rows.json"),
+				});
+
+				expect((result.content as any[])[2].resource.blob).toBe(btoa(file));
+			});
+
+			it("reads the JSON envelope when the raw route can't stream", async () => {
+				mockClient().downloadSpotterXFile.mockRejectedValueOnce(
+					new ThoughtSpotApiError(501, "downloadSpotterXFile", ""),
+				);
 				mockClient().downloadSpotterXFile.mockResolvedValueOnce(
 					new Response(
 						JSON.stringify({
@@ -1283,9 +1305,11 @@ describe("MCP Server", () => {
 					file_id: spotterXFileId("chart.png"),
 				});
 
-				expect(mockClient().downloadSpotterXFile).toHaveBeenCalledWith(
-					expect.objectContaining({ version: undefined }),
-				);
+				expect(mockClient().downloadSpotterXFile).toHaveBeenLastCalledWith({
+					conversationId: "session-1",
+					filename: "chart.png",
+					version: undefined,
+				});
 				expect((result.content as any[])[1]).toEqual({
 					type: "image",
 					mimeType: "image/png",
@@ -1399,10 +1423,12 @@ describe("MCP Server", () => {
 						conversationId: "conv-1",
 						tsFileId: "total_sales_20261205_034133_M_Jr.csv",
 					},
-					fileName: "total_sales.csv",
-					mimeType: "text/csv",
-					envelopeMaxBytes: 10 * 1024 * 1024,
 				});
+				expect(Object.keys(grant ?? {}).sort()).toEqual([
+					"client",
+					"expiresAt",
+					"file",
+				]);
 			});
 
 			it("makes a link for any file type ThoughtSpot produced", async () => {
@@ -1415,15 +1441,9 @@ describe("MCP Server", () => {
 				});
 
 				expect(result.isError).toBeUndefined();
-				const content = result.structuredContent as any;
-				const grantId = content.download_link.split("/").pop();
-				const { takeFileDownloadGrant } = await import(
-					"../../src/servers/file-download-grant-store"
-				);
-				const grant = await takeFileDownloadGrant(downloads.namespace, grantId);
-				expect(grant).toMatchObject({
-					fileName: "model_Ab12.pkl",
-					mimeType: "application/octet-stream",
+				expect(result.structuredContent).toMatchObject({
+					file_type: "pkl",
+					file_name: "model_Ab12.pkl",
 				});
 			});
 
@@ -1491,30 +1511,8 @@ describe("MCP Server", () => {
 				expect(text).toMatch(/call get_file again with `as_file: true`/);
 			});
 
-			it("does not suggest a link when the inline fallback is too large", async () => {
+			it("refuses as_file when the server has no public origin", async () => {
 				mockProps.publicOrigin = undefined;
-				mockClient().downloadSpotter3File.mockResolvedValueOnce(
-					new Response("a,b\n", {
-						headers: { "content-length": String(11 * 1024 * 1024) },
-					}),
-				);
-				await server.init();
-				const { callTool } = connect(server);
-
-				const result = await callTool("get_file", {
-					file_id: fileIdFor("big_Ab12.csv"),
-					as_file: true,
-				});
-
-				expect(result.isError).toBe(true);
-				expect((result.content as any[])[0].text).not.toMatch(/as_file/);
-			});
-
-			it("returns the file inline when the server has no public origin", async () => {
-				mockProps.publicOrigin = undefined;
-				mockClient().downloadSpotter3File.mockResolvedValueOnce(
-					new Response("a,b\n1,2\n"),
-				);
 				await server.init();
 				const { callTool } = connect(server);
 
@@ -1523,57 +1521,11 @@ describe("MCP Server", () => {
 					as_file: true,
 				});
 
-				expect((result.content as any[])[1].type).toBe("resource");
-				expect(downloads.instances.size).toBe(0);
-			});
-		});
-
-		it("returns a CSV unchanged as an embedded resource with as_file", async () => {
-			const csv = "region,total_sales\nWest,335888644.006\n";
-			mockClient().downloadSpotter3File.mockResolvedValueOnce(
-				new Response(csv),
-			);
-			await server.init();
-			const { callTool } = connect(server);
-			const csvId = fileIdFor("sales_Ab12.csv");
-
-			const result = await callTool("get_file", {
-				file_id: csvId,
-				as_file: true,
-				max_rows: 1,
-			});
-
-			expect(result.isError).toBeUndefined();
-			expect(result.structuredContent).toEqual({
-				file_id: csvId,
-				file_type: "csv",
-				file_name: "sales_Ab12.csv",
-			});
-			expect((result.content as any[])[1]).toEqual({
-				type: "resource",
-				resource: {
-					uri: "thoughtspot-file:///conv-1/sales_Ab12.csv",
-					mimeType: "text/csv",
-					blob: btoa(csv),
-				},
-			});
-		});
-
-		it("returns an image as an embedded resource with as_file", async () => {
-			mockClient().downloadSpotter3File.mockResolvedValueOnce(
-				new Response("png-bytes"),
-			);
-			await server.init();
-			const { callTool } = connect(server);
-
-			const result = await callTool("get_file", {
-				file_id: fileIdFor("chart_Ab12.png"),
-				as_file: true,
-			});
-
-			expect((result.content as any[])[1]).toMatchObject({
-				type: "resource",
-				resource: { mimeType: "image/png", blob: btoa("png-bytes") },
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toMatch(
+					/cannot make download links/,
+				);
+				expect(mockClient().downloadSpotter3File).not.toHaveBeenCalled();
 			});
 		});
 

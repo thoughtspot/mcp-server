@@ -2,8 +2,10 @@
 // from code execution). The convex download route serves every type as
 // `application/octet-stream`, so the type comes from the file name.
 
+import type { FileRef } from "../../../streaming-utils";
 import { fetchApi } from "../../rest-utils";
 import { type ClientContext, ThoughtSpotApiError } from "../../types";
+import type { ThoughtSpotClient } from "../thoughtspot-client";
 
 export const GET_FILE_DEFAULT_MAX_ROWS = 100;
 export const GET_FILE_MAX_ROWS_LIMIT = 1000;
@@ -97,6 +99,48 @@ export async function downloadSpotter3File(
 	}
 
 	return response;
+}
+
+/*
+ * Open a conversation file's download as the user `client` runs as. A SpotterX file comes
+ * from the gateway's streaming route, or from its base64 route where the engine's storage
+ * can't stream (501). Only the base64 route's answer can be an envelope (`envelope`): the
+ * streaming route sends the file itself, even a JSON file served as application/json.
+ */
+export async function openConversationFile(
+	client: Pick<
+		ThoughtSpotClient,
+		"downloadSpotter3File" | "downloadSpotterXFile"
+	>,
+	file: FileRef,
+): Promise<{ response: Response; envelope: boolean }> {
+	if (file.source !== "spotterx") {
+		const response = await client.downloadSpotter3File({
+			conversationId: file.conversationId,
+			tsFileId: file.tsFileId,
+		});
+		return { response, envelope: false };
+	}
+	const request = {
+		conversationId: file.conversationId,
+		filename: file.tsFileId,
+		version: file.version,
+	};
+	try {
+		const response = await client.downloadSpotterXFile({
+			...request,
+			raw: true,
+		});
+		return { response, envelope: false };
+	} catch (error) {
+		if (!(error instanceof ThoughtSpotApiError && error.status === 501)) {
+			throw error;
+		}
+	}
+	return {
+		response: await client.downloadSpotterXFile(request),
+		envelope: true,
+	};
 }
 
 /*
