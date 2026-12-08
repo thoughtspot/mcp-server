@@ -1022,7 +1022,9 @@ export class ThoughtSpotService {
 		);
 
 		span?.setAttribute("results_count", result.analysts.length);
-		span?.setAttribute("total_size", result.totalSize);
+		if (result.totalSize !== undefined) {
+			span?.setAttribute("total_size", result.totalSize);
+		}
 		return result;
 	}
 

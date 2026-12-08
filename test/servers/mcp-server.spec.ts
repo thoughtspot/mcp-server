@@ -2174,6 +2174,8 @@ describe("MCP Server", () => {
 
 		it.each([
 			{ status: 400, body: '{"message":"Failed to load spot abc"}' },
+			{ status: 403, body: '{"message":"Spotter feature is not enabled"}' },
+			{ status: 403, body: "Forbidden" },
 			{ status: 500, body: "boom" },
 		])(
 			"rethrows a $status create failure that is not about the Analyst",
@@ -2192,6 +2194,44 @@ describe("MCP Server", () => {
 				).rejects.toBeInstanceOf(ThoughtSpotApiError);
 			},
 		);
+
+		it.each(["Revenue Analyst", "not-a-uuid", "", "   "])(
+			"rejects analyst_id %j as analyst_not_found without an upstream call",
+			async (analystId) => {
+				const { result, createSpotter3 } = await call({
+					analyst_id: analystId,
+				});
+
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain("analyst_not_found");
+				expect(result.content[0].text).toContain("not an Analyst ID");
+				expect(createSpotter3).not.toHaveBeenCalled();
+			},
+		);
+
+		it("accepts an upper-case UUID analyst_id", async () => {
+			const { result, createSpotter3 } = await call({
+				analyst_id: ANALYST_ID.toUpperCase(),
+			});
+
+			expect(result.isError).toBeUndefined();
+			expect(createSpotter3).toHaveBeenCalledTimes(1);
+		});
+
+		it("maps a 403 that names the Analyst by id to analyst_forbidden", async () => {
+			const { result } = await call(
+				{ analyst_id: ANALYST_ID },
+				{
+					createSpotter3: apiError(
+						403,
+						"createSpotter3Conversation",
+						`access denied for ${ANALYST_ID}`,
+					),
+				},
+			);
+
+			expect(result.content[0].text).toContain("analyst_forbidden");
+		});
 
 		it("rejects analyst_id combined with data_source_id", async () => {
 			const { result, createSpotter3 } = await call({
@@ -2292,20 +2332,77 @@ describe("MCP Server", () => {
 			]);
 		});
 
-		it("emits next_cursor for a full page even when total_size is missing", async () => {
-			await setup(
-				vi.fn().mockResolvedValue({ analysts: analysts(3), totalSize: 0 }),
-			);
-
+		const list = async (
+			response: Record<string, unknown>,
+			args: Record<string, unknown>,
+		) => {
+			const searchAnalysts = await setup(vi.fn().mockResolvedValue(response));
 			const result = (
 				await server.callListAnalysts(
-					makeRequest("list_analysts", { page_size: 3 }),
+					makeRequest("list_analysts", args),
 					NOOP_METRICS_RECORDER,
 				)
 			).structuredContent as any;
+			return { result, searchAnalysts };
+		};
+
+		it("emits next_cursor for a full page even when total_size is missing", async () => {
+			const { result } = await list(
+				{ analysts: analysts(3), totalSize: undefined },
+				{ page_size: 3 },
+			);
 
 			expect(result.analysts).toHaveLength(3);
 			expect(result.next_cursor).toBe("3");
+			expect(result).not.toHaveProperty("total_size");
+		});
+
+		it("emits no cursor when a missing total_size and a short page", async () => {
+			const { result } = await list(
+				{ analysts: analysts(2), totalSize: undefined },
+				{ page_size: 3 },
+			);
+
+			expect(result).not.toHaveProperty("next_cursor");
+		});
+
+		it("emits no cursor when a full page ends exactly at total_size", async () => {
+			const { result } = await list(
+				{ analysts: analysts(3), totalSize: 3 },
+				{ page_size: 3 },
+			);
+
+			expect(result).not.toHaveProperty("next_cursor");
+			expect(result.total_size).toBe(3);
+		});
+
+		it("emits no cursor beyond the maximum offset", async () => {
+			const { result } = await list(
+				{ analysts: analysts(3), totalSize: 50_000 },
+				{ page_size: 3, cursor: "10000" },
+			);
+
+			expect(result).not.toHaveProperty("next_cursor");
+		});
+
+		it("emits a cursor that lands exactly on the maximum offset", async () => {
+			const { result } = await list(
+				{ analysts: analysts(3), totalSize: 50_000 },
+				{ page_size: 3, cursor: "9997" },
+			);
+
+			expect(result.next_cursor).toBe("10000");
+		});
+
+		it.each(["", "   "])("treats query %j as omitted", async (query) => {
+			const { searchAnalysts } = await list(
+				{ analysts: [], totalSize: 0 },
+				{ query },
+			);
+
+			expect(searchAnalysts).toHaveBeenCalledWith(
+				expect.objectContaining({ query: undefined }),
+			);
 		});
 
 		it.each(["not-a-cursor", "-1", "1.5", "", "10001", "99999999999999999999"])(

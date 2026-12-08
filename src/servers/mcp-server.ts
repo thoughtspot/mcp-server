@@ -14,10 +14,12 @@ import {
 import type { ToolMetricApiSurface } from "../metrics/runtime/tool-metrics";
 import { WithSpan } from "../metrics/tracing/tracing-utils";
 import { parseAnswerId } from "../services/answer-id-utils";
+import { LIST_ANALYSTS_MAX_OFFSET } from "../services/clients/analysts/analysts-constants";
 import {
 	decodeAnalystsCursor,
 	encodeAnalystsCursor,
 } from "../services/clients/analysts/analysts-cursor";
+import { isAnalystId } from "../services/clients/analysts/analysts-id";
 import type { SearchAnalystsResult } from "../services/clients/analysts/analysts-types";
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
@@ -973,8 +975,30 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	}
 
 	/**
+	 * Reject an `analyst_id` that is not an Analyst ID (a UUID), typically a name or a blank
+	 * string, before any upstream call. Returns undefined when the ID is well formed.
+	 */
+	private malformedAnalystIdResponse(analystId: string) {
+		if (isAnalystId(analystId)) {
+			return undefined;
+		}
+		return this.createErrorResponse(
+			`analyst_not_found: "${analystId}" is not an Analyst ID. Pass the Analyst's \`id\` (a UUID), not its name; use \`list_analysts\` (if available) to find it. The session was not created.`,
+			"Create analysis session rejected: analyst_id is not a UUID",
+		);
+	}
+
+	/**
 	 * Map a conversation-create failure caused by the Analyst to a clear, coded error. Returns
-	 * undefined for anything else (the caller rethrows those; 401 is handled by the tool wrapper).
+	 * undefined for anything else, which the caller rethrows. That includes 401: the tool wrapper
+	 * turns a rethrown 401 into the reauthenticate response, so it is deliberately not handled here.
+	 *
+	 * Upstream strings (agents proxy `proxy/convex/analysts.go`, convex `spots/authz.py` and
+	 * `chat_service.py`): Spotter 3 create returns 400 "Spot <id> not found" for an unknown
+	 * Analyst; access denied is 403 with error_code SPOT_ACCESS_DENIED ("You do not have
+	 * permission to access this spot.", details "id: <id>"). A 403 only counts as the Analyst's
+	 * when the body names the Analyst or the spot, so an unrelated 403 (for example a gateway or
+	 * privilege failure) is rethrown rather than misreported.
 	 */
 	private analystErrorResponse(error: unknown, analystId: string) {
 		const status = this.apiErrorStatus(error);
@@ -988,7 +1012,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				"Create analysis session rejected: analyst not found",
 			);
 		}
-		if (status === 403) {
+		if (
+			status === 403 &&
+			(body.toLowerCase().includes(analystId.toLowerCase()) ||
+				/(?:^|[^a-z])(?:spot|analyst)(?:[^a-z]|$)/i.test(body))
+		) {
 			return this.createErrorResponse(
 				`analyst_forbidden: The user does not have access to Analyst "${analystId}". Ask the Analyst's owner or a ThoughtSpot administrator to share it, or use \`list_analysts\` (if available) to find the Analysts the user can access. The session was not created.`,
 				"Create analysis session rejected: analyst access denied",
@@ -1039,17 +1067,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		});
 		span?.setAttribute("analytical_session_id", response.conversation_id);
 
-		// Best-effort: remember which Analyst the session runs on, for later calls' traces. The
-		// binding itself lives in ThoughtSpot, so a storage failure must not fail the create.
-		try {
-			const storageService = await this.getStorageService();
-			await storageService.updateMetadata(response.conversation_id, {
-				analyst_id: analystId,
-			});
-		} catch (error) {
-			console.error("Error storing analyst metadata for session:", error);
-		}
-
 		return this.createStructuredContentSuccessResponse(
 			{
 				analytical_session_id: response.conversation_id,
@@ -1067,11 +1084,13 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	) {
 		const span = trace.getSpan(context.active());
 		const {
-			query,
+			query: rawQuery,
 			type,
 			page_size = LIST_ANALYSTS_DEFAULT_PAGE_SIZE,
 			cursor,
 		} = ListAnalystsInputSchema.parse(request.params.arguments ?? {});
+		// A blank query means no filter.
+		const query = rawQuery || undefined;
 
 		const offset = cursor === undefined ? 0 : decodeAnalystsCursor(cursor);
 		if (offset === undefined) {
@@ -1101,12 +1120,15 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		}
 
-		// More pages when this page was full or the reported total says so; a missing total_size
-		// alone must not end pagination early.
+		// With a reported total, more pages exist while the next offset is below it. Without one, a
+		// full page is the only signal. Never hand out a cursor the backend would reject.
 		const nextOffset = offset + result.analysts.length;
 		const hasMore =
 			result.analysts.length > 0 &&
-			(result.analysts.length === page_size || nextOffset < result.totalSize);
+			nextOffset <= LIST_ANALYSTS_MAX_OFFSET &&
+			(result.totalSize !== undefined
+				? nextOffset < result.totalSize
+				: result.analysts.length === page_size);
 		return this.createStructuredContentSuccessResponse(
 			{
 				analysts: result.analysts.map(({ id, name, description }) => ({
@@ -1115,7 +1137,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 					description,
 				})),
 				...(hasMore && { next_cursor: encodeAnalystsCursor(nextOffset) }),
-				total_size: result.totalSize,
+				...(result.totalSize !== undefined && { total_size: result.totalSize }),
 			},
 			`${result.analysts.length} analyst(s) listed`,
 		);
@@ -1157,8 +1179,12 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				};
 		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
 
-		if (analyst_id) {
+		if (analyst_id !== undefined) {
 			span?.setAttribute("analyst_id", analyst_id);
+			const malformed = this.malformedAnalystIdResponse(analyst_id);
+			if (malformed) {
+				return malformed;
+			}
 			return this.callCreateAnalystSessionSpotter3(
 				analyst_id,
 				data_source_id,

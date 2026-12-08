@@ -42,6 +42,6 @@ export async function searchAnalysts(
 	const data = (await response.json()) as RawSearchAnalystsResponse;
 	return {
 		analysts: (data.analysts ?? []).map(toAnalyst),
-		totalSize: data.total_size ?? 0,
+		totalSize: data.total_size,
 	};
 }
