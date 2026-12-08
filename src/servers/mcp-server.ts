@@ -1087,6 +1087,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				additional_context,
 				!!this.ctx.props.suppressIframes,
 				liveboardContext,
+				this.isGetFileAvailable(),
 			);
 		} catch (error) {
 			console.error("Error sending message to SpotterX conversation:", error);
@@ -1854,6 +1855,28 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				"get_file: invalid file_id",
 			);
 		}
+		// A SpotterX artifact is fetched by session id from the agents gateway, so
+		// confirm this user was shown the file rather than trust the id alone.
+		// (The Spotter 3 route checks the conversation against the caller itself.)
+		if (file.source === "spotterx") {
+			let knownFiles: string[];
+			try {
+				const storageService = await this.getStorageService();
+				knownFiles = await storageService.getFiles(file.conversationId);
+			} catch (error) {
+				console.error("Could not read the files shown to this user:", error);
+				return this.createErrorResponse(
+					"The file could not be checked just now. Call get_file again; if it keeps failing, the user can download the file in ThoughtSpot.",
+					"get_file: file record unavailable",
+				);
+			}
+			if (!knownFiles.includes(file.tsFileId)) {
+				return this.createErrorResponse(
+					"This file was not found in your analytical sessions, or it is more than 7 days old. Pass the `file_id` of a file announced to you by `get_session_updates`, or ask the Analytics Agent to produce the file again.",
+					"get_file: file not shown to this user",
+				);
+			}
+		}
 		const fileType = fileExtension(file.tsFileId);
 
 		// The user wants the file itself: hand out a link that streams it, so it never
@@ -1881,6 +1904,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 						file,
 						fileName,
 						mimeType: format.mimeType,
+						envelopeMaxBytes: format.maxBytes,
 					},
 				));
 			} catch (error) {
