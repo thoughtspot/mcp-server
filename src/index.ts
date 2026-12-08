@@ -209,8 +209,9 @@ const oauthFetchHandler = createOAuthHandler<Props>({
 			return c.text(c.env.OPEN_AI_TOKEN as string);
 		});
 		// The link get_file returns with `as_file`. The grant id in the path is the
-		// credential, so this route needs no other auth.
-		app.get(`${FILE_DOWNLOAD_PATH_PREFIX}:grantId`, (c) =>
+		// credential, so this route needs no other auth. GET shows a page with a Download
+		// button; the button's POST downloads the file.
+		app.on(["GET", "POST"], `${FILE_DOWNLOAD_PATH_PREFIX}:grantId`, (c) =>
 			handleFileDownload(
 				c.req.raw,
 				c.env.FILE_DOWNLOAD_OBJECT as unknown as DurableObjectNamespace,

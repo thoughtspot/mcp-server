@@ -36,6 +36,7 @@ import {
 	GET_FILE_DEFAULT_MAX_ROWS,
 	bytesToBase64,
 	conversationFileFormat,
+	openConversationFile,
 	readBodyCapped,
 	readSpotterXFileBody,
 } from "./clients/get-file/conversation-file";
@@ -77,7 +78,6 @@ type ThoughtSpotServiceMetricsOptions = {
 };
 
 // What get_file returns: a CSV as parsed rows, anything else as base64 content.
-// With `asFile`, every type comes back as base64 content, a CSV included.
 export type ConversationFile =
 	| ({ kind: "csv" } & GetDataViz)
 	| {
@@ -1148,19 +1148,16 @@ export class ThoughtSpotService {
 	}
 
 	/**
-	 * Fetch a file the Analytics Agent produced in a conversation. The type comes
-	 * from the file name; an unsupported one is refused before any download, which
-	 * is rate limited upstream.
+	 * Fetch a file the Analytics Agent produced in a conversation, to return in the
+	 * tool result. The type comes from the file name.
 	 */
 	@WithSpan("get-conversation-file")
 	async getConversationFile({
 		file,
 		maxRows = GET_FILE_DEFAULT_MAX_ROWS,
-		asFile = false,
 	}: {
 		file: FileRef;
 		maxRows?: number;
-		asFile?: boolean;
 	}): Promise<ConversationFile> {
 		const span = getActiveSpan();
 		const extension = fileExtension(file.tsFileId);
@@ -1168,7 +1165,6 @@ export class ThoughtSpotService {
 			conversation_id: file.conversationId,
 			file_source: file.source,
 			file_type: extension,
-			file_as_file: asFile,
 		});
 
 		const format = conversationFileFormat(extension);
@@ -1177,11 +1173,19 @@ export class ThoughtSpotService {
 		// broken stream is not counted as an upstream success.
 		const bytes = await this.observeUpstreamCall(
 			UPSTREAM_OPERATION_NAMES.downloadConversationFile,
-			() => this.fetchFileBytes(file, format.maxBytes),
+			async () => {
+				const { response, envelope } = await openConversationFile(
+					this.client,
+					file,
+				);
+				return envelope
+					? readSpotterXFileBody(response, format.maxBytes)
+					: readBodyCapped(response, format.maxBytes);
+			},
 		);
 		span?.setAttribute("file_bytes", bytes.byteLength);
 
-		if (format.kind !== "csv" || asFile) {
+		if (format.kind !== "csv") {
 			return {
 				kind: format.kind,
 				mimeType: format.mimeType,
@@ -1201,49 +1205,23 @@ export class ThoughtSpotService {
 		return { kind: "csv", ...viz };
 	}
 
-	// The one step of get_file that differs by agent backend.
 	/*
-	 * Check that a file can still be downloaded, by opening the download and
-	 * dropping the body. Throws what reading the file would (expired, forbidden,
-	 * not found).
+	 * Check that a file can still be downloaded, by opening the same download a link
+	 * would and dropping the body. Throws what reading the file would (expired,
+	 * forbidden, not found).
 	 */
 	@WithSpan("check-conversation-file")
 	async checkConversationFile(file: FileRef): Promise<void> {
 		await this.observeUpstreamCall(
 			UPSTREAM_OPERATION_NAMES.downloadConversationFile,
 			async () => {
-				const response = await this.openFile(file);
+				const { response } = await openConversationFile(this.client, file);
 				await response.body?.cancel();
 			},
 		);
 	}
 
-	private async fetchFileBytes(
-		file: FileRef,
-		maxBytes: number,
-	): Promise<Uint8Array> {
-		const response = await this.openFile(file);
-		return file.source === "spotterx"
-			? readSpotterXFileBody(response, maxBytes)
-			: readBodyCapped(response, maxBytes);
-	}
-
-	private openFile(file: FileRef): Promise<Response> {
-		return file.source === "spotterx"
-			? this.client.downloadSpotterXFile({
-					conversationId: file.conversationId,
-					filename: file.tsFileId,
-					version: file.version,
-				})
-			: this.client.downloadSpotter3File({
-					conversationId: file.conversationId,
-					tsFileId: file.tsFileId,
-				});
-	}
-
 	/**
-	 * Load an Analytics Agent answer again through its conversation, for fresh
-	 * session/generation ids once the original ones have expired. Re-runs the query.
 	 * Load an Analytics Agent answer again, for fresh session/generation ids once the
 	 * original ones have expired. Re-runs the query. Spotter 3 answers load through their
 	 * conversation message; SpotterX answers are rebuilt from their stored recipe.
