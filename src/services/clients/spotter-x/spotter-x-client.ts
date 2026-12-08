@@ -74,6 +74,9 @@ export async function createSpotterXConversation(
  * Create a SpotterX session bound to a saved Analyst. The Analyst's instructions, data sources
  * and connectors are applied server-side, and access to the Analyst is enforced here (404 when
  * unknown, 403 when not permitted).
+ *
+ * CreateAnalystSessionRequest accepts no settings_override or labels, so enable_spotql,
+ * gen_ui_summary and connector approvals rely on the server's defaults for Analyst sessions.
  */
 export async function createSpotterXAnalystSession(
 	ctx: ClientContext,
