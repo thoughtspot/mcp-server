@@ -215,8 +215,30 @@ describe("spotter-x-client", () => {
 
 			const [, init] = (fetch as any).mock.calls[0];
 			expect(init.headers["x-ba-request-origin"]).toBe("mcp");
-			// The origin detail is not this server's to send yet
+			// No downstream User-Agent known, so no origin detail
 			expect(init.headers).not.toHaveProperty("x-ba-request-origin-detail");
+		});
+
+		it("should pass the downstream User-Agent verbatim as the origin detail", async () => {
+			const userAgent = "Claude-User/1.0 (+https://claude.ai)";
+			const clientWithUserAgent = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				...identity,
+				userAgent,
+			}) as any;
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ session: { id: "session-123" } }),
+			});
+
+			await clientWithUserAgent.createSpotterXConversation({});
+
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(init.headers["x-ba-request-origin"]).toBe("mcp");
+			expect(init.headers["x-ba-request-origin-detail"]).toBe(userAgent);
+			// Our own outbound User-Agent is unchanged
+			expect(init.headers["user-agent"]).toBe("ThoughtSpot-ts-client");
 		});
 	});
 
