@@ -1738,18 +1738,24 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	}
 
 	/**
-	 * Run `fetch` with the answer's session ids. They expire after about 8 hours, so on failure
+	 * Run `runWithIds` with the answer's session ids. They expire after about 8 hours, so on failure
 	 * load the answer again through its conversation for fresh ids, unless auth was the problem.
 	 */
 	private async withAnswerReload<T>(
 		answer: ParsedAnswerId,
 		answerId: string,
 		service: ThoughtSpotService,
-		fetch: (sessionIdentifier: string, generationNumber: number) => Promise<T>,
+		runWithIds: (
+			sessionIdentifier: string,
+			generationNumber: number,
+		) => Promise<T>,
 		isFinalError: (error: unknown) => boolean = () => false,
 	): Promise<T> {
 		try {
-			return await fetch(answer.sessionIdentifier, answer.generationNumber);
+			return await runWithIds(
+				answer.sessionIdentifier,
+				answer.generationNumber,
+			);
 		} catch (error) {
 			const status = this.apiErrorStatus(error);
 			if (isFinalError(error) || status === 401 || status === 403) {
@@ -1760,7 +1766,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				throw error;
 			}
 			const fresh = await service.reloadSpotterAnswer(answer.reload);
-			return await fetch(fresh.sessionIdentifier, fresh.generationNumber);
+			return await runWithIds(fresh.sessionIdentifier, fresh.generationNumber);
 		}
 	}
 
