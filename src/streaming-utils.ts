@@ -54,7 +54,13 @@ async function closeStreamOnFatalError(
  * - `tsmcpMessageId`: Spotter 3 only, the answer's message in that conversation. SpotterX
  *   answers have none and are rebuilt from the recipe keyed by the hash's session ids
  * - `tsmcpCreatedAt`: when the answer was produced, in epoch milliseconds
+ *
+ * A SpotQL answer is loaded differently from a search answer, so its hash also says
+ * `answerKind=spotql`. It has no AC session; those two ids are left out when absent.
  */
+// The `answer_kind` the Analytics Agent gives an answer made from a SpotQL query
+const SPOTQL_ANSWER_KIND = "spotql";
+
 function buildAnswerIframeUrl(
 	instanceUrl: string,
 	shortLivedAnswerMetadata: {
@@ -62,6 +68,7 @@ function buildAnswerIframeUrl(
 		gen_no?: number;
 		transaction_id?: string;
 		generation_number?: number;
+		answer_kind?: string;
 	},
 	answerReloadMetadata: {
 		conversationId: string;
@@ -77,7 +84,12 @@ function buildAnswerIframeUrl(
 		queryParams.set("tsmcpMessageId", answerReloadMetadata.messageId);
 	}
 	queryParams.set("tsmcpCreatedAt", String(answerReloadMetadata.createdAt));
-	return `${instanceUrl}/?${queryParams}#/embed/conv-assist-answer?sessionId=${shortLivedAnswerMetadata.session_id}&genNo=${shortLivedAnswerMetadata.gen_no}&acSessionId=${shortLivedAnswerMetadata.transaction_id}&acGenNo=${shortLivedAnswerMetadata.generation_number}`;
+	const answerUrl = `${instanceUrl}/?${queryParams}#/embed/conv-assist-answer?sessionId=${shortLivedAnswerMetadata.session_id}&genNo=${shortLivedAnswerMetadata.gen_no}`;
+	const acIds = `&acSessionId=${shortLivedAnswerMetadata.transaction_id}&acGenNo=${shortLivedAnswerMetadata.generation_number}`;
+	if (shortLivedAnswerMetadata.answer_kind !== SPOTQL_ANSWER_KIND) {
+		return `${answerUrl}${acIds}`;
+	}
+	return `${answerUrl}${shortLivedAnswerMetadata.transaction_id ? acIds : ""}&answerKind=${SPOTQL_ANSWER_KIND}`;
 }
 
 /*
@@ -356,6 +368,7 @@ interface SpotterXNlsAnswerResponse {
 	generation_number?: number;
 	worksheet_id?: string;
 	sage_query?: string;
+	answer_kind?: string;
 }
 
 // A question from the ask_user_disambiguation tool. Options are usually plain strings, but
