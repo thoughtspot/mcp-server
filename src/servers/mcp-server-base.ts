@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { type Span, SpanStatusCode } from "@opentelemetry/api";
 import type { z } from "zod";
+import { installAgentInsights } from "../agent-insights";
 import { TrackEvent, type Tracker, Trackers } from "../metrics";
 import { MixpanelTracker } from "../metrics/mixpanel/mixpanel";
 import type { ApiVersionMode } from "../metrics/runtime/metric-types";
@@ -678,6 +679,13 @@ export abstract class BaseMCPServer extends Server {
 		} catch (error) {
 			console.error("postInit failed:", error);
 		}
+
+		await installAgentInsights(this, {
+			env: this.ctx.env,
+			instanceUrl: this.ctx.props.instanceUrl,
+			apiVersion: this.ctx.props.apiVersion,
+			getSessionInfo: () => this.sessionInfo,
+		});
 	}
 
 	/**
