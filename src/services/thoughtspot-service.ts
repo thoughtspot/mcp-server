@@ -1099,30 +1099,28 @@ export class ThoughtSpotService {
 		const detail = item.metadata_detail ?? {};
 		const rawColumns: any[] =
 			detail.columns ?? detail.storables?.[0]?.columns ?? [];
-		const columns = rawColumns
-			.filter((col) => col?.header?.name)
-			.slice(0, MAX_DATA_SOURCE_COLUMNS)
-			.map(
-				(col): DataSourceColumn => ({
-					name: col.header.name,
-					...(col.header.description && {
-						description: col.header.description,
-					}),
-					category: DATE_DATA_TYPES.includes(col.dataType)
-						? "date"
-						: col.type === "MEASURE"
-							? "measure"
-							: "attribute",
-					data_type: col.dataType ?? "",
+		const namedColumns = rawColumns.filter((col) => col?.header?.name);
+		const columns = namedColumns.slice(0, MAX_DATA_SOURCE_COLUMNS).map(
+			(col): DataSourceColumn => ({
+				name: col.header.name,
+				...(col.header.description && {
+					description: col.header.description,
 				}),
-			);
+				category: DATE_DATA_TYPES.includes(col.dataType)
+					? "date"
+					: col.type === "MEASURE"
+						? "measure"
+						: "attribute",
+				data_type: col.dataType ?? "",
+			}),
+		);
 
 		return {
 			data_source_id: item.metadata_id ?? dataSourceId,
 			data_source_name:
 				item.metadata_name ?? item.metadata_header?.name ?? dataSourceId,
 			columns,
-			truncated: rawColumns.length > MAX_DATA_SOURCE_COLUMNS,
+			truncated: namedColumns.length > MAX_DATA_SOURCE_COLUMNS,
 		};
 	}
 
@@ -1220,10 +1218,10 @@ export class ThoughtSpotService {
 	 * Download a file (e.g. CSV/PDF) the Analytics Agent generated in a conversation.
 	 */
 	@WithSpan("download-spotter-file")
-	async downloadSpotterFile({
-		conversationId,
-		tsFileId,
-	}: ParsedFileId): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+	async downloadSpotterFile(
+		{ conversationId, tsFileId }: ParsedFileId,
+		maxBytes?: number,
+	): Promise<{ bytes: ArrayBuffer; contentType: string }> {
 		getActiveSpan()?.setAttributes({
 			conversation_id: conversationId,
 			ts_file_id: tsFileId,
@@ -1231,7 +1229,12 @@ export class ThoughtSpotService {
 
 		return await this.observeUpstreamCall(
 			UPSTREAM_OPERATION_NAMES.downloadAgentFile,
-			() => this.client.downloadSpotter3File({ conversationId, tsFileId }),
+			() =>
+				this.client.downloadSpotter3File({
+					conversationId,
+					tsFileId,
+					maxBytes,
+				}),
 		);
 	}
 

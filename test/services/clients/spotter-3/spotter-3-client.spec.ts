@@ -1,5 +1,6 @@
 import { createBearerAuthenticationConfig } from "@thoughtspot/rest-api-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { FileTooLargeError } from "../../../../src/services/clients/spotter-3/spotter-3-client";
 import { ThoughtSpotClient } from "../../../../src/services/clients/thoughtspot-client";
 
 // Mock the ThoughtSpot REST API SDK
@@ -456,6 +457,43 @@ describe("spotter-3-client", () => {
 			});
 
 			expect(result.contentType).toBe("application/octet-stream");
+		});
+
+		it("refuses a file declared over the cap without reading it", async () => {
+			const arrayBuffer = vi.fn();
+			const cancel = vi.fn().mockResolvedValue(undefined);
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				arrayBuffer,
+				body: { cancel },
+				headers: new Headers({ "content-length": "2048" }),
+			});
+
+			await expect(
+				client.downloadSpotter3File({
+					conversationId: "c",
+					tsFileId: "f",
+					maxBytes: 1024,
+				}),
+			).rejects.toBeInstanceOf(FileTooLargeError);
+			expect(cancel).toHaveBeenCalled();
+			expect(arrayBuffer).not.toHaveBeenCalled();
+		});
+
+		it("reads a file within the cap", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				arrayBuffer: vi.fn().mockResolvedValue(new ArrayBuffer(10)),
+				headers: new Headers({ "content-length": "10" }),
+			});
+
+			const result = await client.downloadSpotter3File({
+				conversationId: "c",
+				tsFileId: "f",
+				maxBytes: 1024,
+			});
+
+			expect(result.bytes.byteLength).toBe(10);
 		});
 
 		it("throws a ThoughtSpotApiError with the status on failure", async () => {

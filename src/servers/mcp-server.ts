@@ -20,6 +20,7 @@ import {
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
+import { FileTooLargeError } from "../services/clients/spotter-3/spotter-3-client";
 import {
 	MODEL_POLL_INTERVAL_MS,
 	MODEL_POLL_ITERATIONS,
@@ -1041,7 +1042,10 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 
 	// Measures the exact text sent upstream, so additional_context counts too
 	private messageTooLongResponse(message: string, additionalContext?: string) {
-		const length = buildAgentMessage(message, additionalContext).length;
+		// Count characters (code points) as the backend does, not UTF-16 units
+		const length = Array.from(
+			buildAgentMessage(message, additionalContext),
+		).length;
 		if (length <= MAX_SESSION_MESSAGE_CHARS) {
 			return undefined;
 		}
@@ -1842,14 +1846,23 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			}
 			console.error("Error exporting answer image:", error);
 			const hint =
-				status === 403
-					? "You may not have permission to export this answer."
-					: "The answer's conversation may have expired; ask the Analytics Agent the question again and pass the new answer's `answer_id`.";
+				error instanceof SpotterXAnswerAccessDeniedError
+					? "You no longer have access to the data model behind this answer."
+					: status === 403
+						? "You may not have permission to export this answer."
+						: "The answer's conversation may have expired; ask the Analytics Agent the question again and pass the new answer's `answer_id`.";
 			return this.createErrorResponse(
 				`Failed to get the answer image. ${hint}`,
 				`get_answer_image failed (status ${status ?? "unknown"})`,
 			);
 		}
+	}
+
+	private fileTooLargeResponse() {
+		return this.createErrorResponse(
+			`The file is too large to return (over ${MAX_SESSION_FILE_BYTES / (1024 * 1024)} MB). Ask the Analytics Agent for a smaller result.`,
+			"get_session_file: file too large",
+		);
 	}
 
 	@WithSpan("call-get-session-file")
@@ -1877,13 +1890,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 
 		try {
-			const file =
-				await this.getThoughtSpotService(recorder).downloadSpotterFile(fileIds);
+			const file = await this.getThoughtSpotService(
+				recorder,
+			).downloadSpotterFile(fileIds, MAX_SESSION_FILE_BYTES);
 			if (file.bytes.byteLength > MAX_SESSION_FILE_BYTES) {
-				return this.createErrorResponse(
-					`The file is too large to return (over ${MAX_SESSION_FILE_BYTES / (1024 * 1024)} MB). Ask the Analytics Agent for a smaller result.`,
-					"get_session_file: file too large",
-				);
+				return this.fileTooLargeResponse();
 			}
 			return this.createMultiContentSuccessResponse(
 				[
@@ -1903,6 +1914,9 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			if (status === 401) {
 				throw error;
 			}
+			if (error instanceof FileTooLargeError) {
+				return this.fileTooLargeResponse();
+			}
 			console.error("Error downloading session file:", error);
 			const hint =
 				status === 403
@@ -1913,6 +1927,13 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				`get_session_file failed (status ${status ?? "unknown"})`,
 			);
 		}
+	}
+
+	private dataSourceNotFoundResponse(dataSourceId: string) {
+		return this.createErrorResponse(
+			`Data source ${dataSourceId} was not found, or you do not have access to it. You can find data sources with \`search_objects\`.`,
+			"get_data_source_columns: not found",
+		);
 	}
 
 	@WithSpan("call-get-data-source-columns")
@@ -1930,23 +1951,29 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 					data_source_id,
 				);
 			if (!result) {
-				return this.createErrorResponse(
-					`Data source ${data_source_id} was not found, or you do not have access to it. You can find data sources with \`search_objects\`.`,
-					"get_data_source_columns: not found",
-				);
+				return this.dataSourceNotFoundResponse(data_source_id);
 			}
 			return this.createStructuredContentSuccessResponse(
 				result,
 				`${result.columns.length} column(s) found`,
 			);
 		} catch (error) {
-			if (this.apiErrorStatus(error) === 401) {
+			const status = this.apiErrorStatus(error);
+			if (status === 401) {
 				throw error;
 			}
+			if (status === 400 || status === 403 || status === 404) {
+				return this.dataSourceNotFoundResponse(data_source_id);
+			}
 			console.error("Error getting data source columns:", error);
+			const { summary, statusMessage } = recordGetDataFailure(
+				error,
+				status,
+				"get_data_source_columns",
+			);
 			return this.createErrorResponse(
-				`Failed to get data source columns: ${(error as Error).message}`,
-				"get_data_source_columns failed",
+				`Failed to get data source columns: ${summary}`,
+				statusMessage,
 			);
 		}
 	}

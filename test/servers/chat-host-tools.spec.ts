@@ -1,6 +1,8 @@
 import { connect } from "mcp-testing-kit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MCPServer } from "../../src/servers/mcp-server";
+import { FileTooLargeError } from "../../src/services/clients/spotter-3/spotter-3-client";
+import { SpotterXAnswerAccessDeniedError } from "../../src/services/clients/spotter-x/spotter-x-client";
 import { buildFileId } from "../../src/services/file-id-utils";
 import { ThoughtSpotService } from "../../src/services/thoughtspot-service";
 import {
@@ -178,6 +180,27 @@ describe("chat host tools", () => {
 			expect(reload).not.toHaveBeenCalled();
 		});
 
+		it("explains lost access to a SpotterX answer's data model", async () => {
+			vi.spyOn(
+				ThoughtSpotService.prototype,
+				"getSpotterAnswerImage",
+			).mockRejectedValue(new Error("expired"));
+			vi.spyOn(
+				ThoughtSpotService.prototype,
+				"reloadSpotterAnswer",
+			).mockRejectedValue(new SpotterXAnswerAccessDeniedError(403, "denied"));
+			const { callTool } = connect(await newServer());
+
+			const result = await callTool("get_answer_image", {
+				answer_id: ANSWER_ID,
+			});
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any)[0].text).toContain(
+				"no longer have access",
+			);
+		});
+
 		it("reports a permission error without retrying on 403", async () => {
 			vi.spyOn(
 				ThoughtSpotService.prototype,
@@ -259,10 +282,23 @@ describe("chat host tools", () => {
 					},
 				},
 			]);
-			expect(download).toHaveBeenCalledWith({
-				conversationId: "conv-1",
-				tsFileId: "report.csv",
-			});
+			expect(download).toHaveBeenCalledWith(
+				{ conversationId: "conv-1", tsFileId: "report.csv" },
+				10 * 1024 * 1024,
+			);
+		});
+
+		it("refuses files declared over the size cap", async () => {
+			vi.spyOn(
+				ThoughtSpotService.prototype,
+				"downloadSpotterFile",
+			).mockRejectedValue(new FileTooLargeError(20 * 1024 * 1024));
+			const { callTool } = connect(await newServer());
+
+			const result = await callTool("get_session_file", { file_id: FILE_ID });
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any)[0].text).toContain("too large");
 		});
 
 		it("refuses files over the size cap", async () => {
@@ -389,6 +425,24 @@ describe("chat host tools", () => {
 			expect((result.content as any)[0].text).toContain("was not found");
 		});
 
+		it.each([400, 403, 404])(
+			"reports an id the lookup rejects with %s as not found",
+			async (status) => {
+				vi.spyOn(
+					ThoughtSpotService.prototype,
+					"getDataSourceColumns",
+				).mockRejectedValue(new ThoughtSpotApiError(status, "searchMetadata"));
+				const { callTool } = connect(await newServer());
+
+				const result = await callTool("get_data_source_columns", {
+					data_source_id: DATA_SOURCE_ID,
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any)[0].text).toContain("was not found");
+			},
+		);
+
 		it("reports upstream failures", async () => {
 			vi.spyOn(
 				ThoughtSpotService.prototype,
@@ -449,6 +503,23 @@ describe("chat host tools", () => {
 			expect((result.content as any)[0].text).toContain("too long");
 			expect(storage.initializeConversation).not.toHaveBeenCalled();
 			expect(send).not.toHaveBeenCalled();
+		});
+
+		it("counts characters, not UTF-16 units, toward the length limit", async () => {
+			const server = await newServer();
+			stubStorage(server);
+			const send = vi
+				.spyOn(ThoughtSpotService.prototype, "sendSpotter3MessageStreaming")
+				.mockResolvedValue(undefined);
+			const { callTool } = connect(server);
+
+			const result = await callTool("send_session_message", {
+				analytical_session_id: "conv-1",
+				message: "😀".repeat(5000),
+			});
+
+			expect(result.isError).toBeFalsy();
+			expect(send).toHaveBeenCalled();
 		});
 
 		it("counts additional_context toward the length limit", async () => {

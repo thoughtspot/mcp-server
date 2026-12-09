@@ -154,6 +154,14 @@ export async function loadSpotter3Answer(
 	return { sessionIdentifier, generationNumber };
 }
 
+/** Thrown when a file's declared size is over the caller's cap, before reading it. */
+export class FileTooLargeError extends Error {
+	constructor(readonly bytes: number) {
+		super(`File is too large (${bytes} bytes)`);
+		this.name = "FileTooLargeError";
+	}
+}
+
 /*
  * Download a file (e.g. CSV/PDF) the agent generated in a Spotter3 conversation. The backend
  * requires the data-download privilege.
@@ -163,9 +171,11 @@ export async function downloadSpotter3File(
 	{
 		conversationId,
 		tsFileId,
+		maxBytes,
 	}: {
 		conversationId: string;
 		tsFileId: string;
+		maxBytes?: number;
 	},
 ): Promise<{ bytes: ArrayBuffer; contentType: string }> {
 	const endpoint = `/conversation/v2/${encodeURIComponent(conversationId)}/download/${encodeURIComponent(tsFileId)}`;
@@ -178,6 +188,13 @@ export async function downloadSpotter3File(
 			"downloadAgentFile",
 			errorText,
 		);
+	}
+
+	// Fail before buffering a file that is declared too large
+	const declaredBytes = Number(response.headers.get("content-length"));
+	if (maxBytes !== undefined && declaredBytes > maxBytes) {
+		await response.body?.cancel();
+		throw new FileTooLargeError(declaredBytes);
 	}
 
 	return {

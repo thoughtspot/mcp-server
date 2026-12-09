@@ -80,6 +80,25 @@ describe("ThoughtSpotService (chat host tools)", () => {
 			expect(client.downloadSpotter3File).toHaveBeenCalledWith({
 				conversationId: "c1",
 				tsFileId: "f.csv",
+				maxBytes: undefined,
+			});
+		});
+
+		it("passes the size cap to the client", async () => {
+			client.downloadSpotter3File.mockResolvedValue({
+				bytes: new ArrayBuffer(1),
+				contentType: "text/csv",
+			});
+
+			await service.downloadSpotterFile(
+				{ conversationId: "c1", tsFileId: "f.csv" },
+				99,
+			);
+
+			expect(client.downloadSpotter3File).toHaveBeenCalledWith({
+				conversationId: "c1",
+				tsFileId: "f.csv",
+				maxBytes: 99,
 			});
 		});
 	});
@@ -201,6 +220,25 @@ describe("ThoughtSpotService (chat host tools)", () => {
 
 			expect(result?.columns).toHaveLength(500);
 			expect(result?.truncated).toBe(true);
+		});
+
+		it("does not flag truncation for nameless entries", async () => {
+			const columns = Array.from({ length: 500 }, (_, i) => ({
+				header: { name: `c${i}` },
+				type: "ATTRIBUTE",
+				dataType: "VARCHAR",
+			}));
+			client.searchMetadata.mockResolvedValue([
+				{
+					metadata_id: "ws-5",
+					metadata_detail: { columns: [...columns, { header: {} }] },
+				},
+			]);
+
+			const result = await service.getDataSourceColumns("ws-5");
+
+			expect(result?.columns).toHaveLength(500);
+			expect(result?.truncated).toBe(false);
 		});
 
 		it("returns undefined when the data source is not found", async () => {
