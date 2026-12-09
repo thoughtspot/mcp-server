@@ -198,8 +198,40 @@ export async function downloadSpotter3File(
 	}
 
 	return {
-		bytes: await response.arrayBuffer(),
+		bytes: await readBodyWithCap(response, maxBytes),
 		contentType:
 			response.headers.get("content-type") ?? "application/octet-stream",
 	};
+}
+
+// The declared length can be missing or wrong, so stop reading once past the cap
+async function readBodyWithCap(
+	response: Response,
+	maxBytes: number | undefined,
+): Promise<ArrayBuffer> {
+	const reader = response.body?.getReader();
+	if (maxBytes === undefined || !reader) {
+		return response.arrayBuffer();
+	}
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	while (true) {
+		const { done, value } = await reader.read();
+		if (done) {
+			break;
+		}
+		total += value.byteLength;
+		if (total > maxBytes) {
+			await reader.cancel();
+			throw new FileTooLargeError(total);
+		}
+		chunks.push(value);
+	}
+	const bytes = new Uint8Array(total);
+	let offset = 0;
+	for (const chunk of chunks) {
+		bytes.set(chunk, offset);
+		offset += chunk.byteLength;
+	}
+	return bytes.buffer;
 }

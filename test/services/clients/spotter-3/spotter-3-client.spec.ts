@@ -480,6 +480,53 @@ describe("spotter-3-client", () => {
 			expect(arrayBuffer).not.toHaveBeenCalled();
 		});
 
+		it("stops reading a stream that grows past the cap", async () => {
+			const cancel = vi.fn();
+			const body = new ReadableStream<Uint8Array>({
+				pull(controller) {
+					controller.enqueue(new Uint8Array(600));
+				},
+				cancel,
+			});
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				body,
+				headers: new Headers(),
+			});
+
+			await expect(
+				client.downloadSpotter3File({
+					conversationId: "c",
+					tsFileId: "f",
+					maxBytes: 1024,
+				}),
+			).rejects.toBeInstanceOf(FileTooLargeError);
+			expect(cancel).toHaveBeenCalled();
+		});
+
+		it("joins streamed chunks within the cap", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				body: new ReadableStream<Uint8Array>({
+					start(controller) {
+						controller.enqueue(new Uint8Array([1, 2]));
+						controller.enqueue(new Uint8Array([3]));
+						controller.close();
+					},
+				}),
+				headers: new Headers({ "content-type": "text/csv" }),
+			});
+
+			const result = await client.downloadSpotter3File({
+				conversationId: "c",
+				tsFileId: "f",
+				maxBytes: 1024,
+			});
+
+			expect([...new Uint8Array(result.bytes)]).toEqual([1, 2, 3]);
+			expect(result.contentType).toBe("text/csv");
+		});
+
 		it("reads a file within the cap", async () => {
 			(fetch as any).mockResolvedValue({
 				ok: true,
