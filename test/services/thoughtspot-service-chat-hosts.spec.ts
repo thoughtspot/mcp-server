@@ -323,6 +323,16 @@ describe("buildAgentMessage", () => {
 		expect(buildAgentMessage("q", "ctx")).toBe("q\n\nAdditional Context:\nctx");
 	});
 
+	it("strips hidden control characters but keeps line breaks and tabs", () => {
+		expect(
+			buildAgentMessage("a\u0000b\u001b\tc\nd\u007f", "x\u0007\r\ny"),
+		).toBe("ab\tc\nd\n\nAdditional Context:\nx\r\ny");
+	});
+
+	it("drops context that is only control characters", () => {
+		expect(buildAgentMessage("q", "\u0000\u0001")).toBe("q");
+	});
+
 	it("returns the message alone without context", () => {
 		expect(buildAgentMessage("q")).toBe("q");
 		expect(buildAgentMessage("q", "")).toBe("q");
