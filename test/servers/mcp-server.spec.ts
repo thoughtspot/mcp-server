@@ -95,6 +95,7 @@ describe("MCP Server", () => {
 				text: vi.fn().mockResolvedValue("The total revenue is $1,000,000"),
 			}),
 			fetchSpotter3EditedMessageIds: vi.fn().mockResolvedValue(new Set()),
+			fetchSpotterXEditedAnswers: vi.fn().mockResolvedValue(new Map()),
 			loadSpotter3Answer: vi.fn().mockResolvedValue({
 				sessionIdentifier: "session-fresh",
 				generationNumber: 5,
@@ -1266,6 +1267,63 @@ describe("MCP Server", () => {
 					session_id: "session-9",
 					gen_no: 3,
 					conversation_id: "cx-conv-1",
+				});
+
+				it("reads an answer the user edited with the ids its session has for it now", async () => {
+					mockClient().fetchSpotterXEditedAnswers.mockResolvedValueOnce(
+						new Map([
+							[
+								"answer-session-9-3",
+								{ sessionIdentifier: "session-edited", generationNumber: 4 },
+							],
+						]),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					const result = await callTool("get_data", {
+						object_id: JSON.stringify({
+							session_id: "session-9",
+							gen_no: 3,
+							conversation_id: "conv-x",
+						}),
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(result.isError).toBeUndefined();
+					expect(mockClient().fetchSpotterXEditedAnswers).toHaveBeenCalledWith({
+						conversationId: "conv-x",
+					});
+					expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
+						session_identifier: "session-edited",
+						generation_number: 4,
+						file_format: "CSV",
+					});
+					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
+				});
+
+				it("reads the answer as handed out when its session cannot be read", async () => {
+					mockClient().fetchSpotterXEditedAnswers.mockRejectedValueOnce(
+						new ThoughtSpotApiError(500, "fetchSpotterXSession"),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					const result = await callTool("get_data", {
+						object_id: JSON.stringify({
+							session_id: "session-9",
+							gen_no: 3,
+							conversation_id: "conv-x",
+						}),
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(result.isError).toBeUndefined();
+					expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
+						session_identifier: "session-9",
+						generation_number: 3,
+						file_format: "CSV",
+					});
 				});
 
 				it("remints the answer from its stored recipe and retries the export", async () => {

@@ -34,6 +34,7 @@ import {
 import {
 	createSpotterXConversation,
 	fetchSpotterXAnswerRecipe,
+	fetchSpotterXEditedAnswers,
 	remintSpotterXAnswer,
 	sendSpotterXMessageStreaming,
 } from "./spotter-x/spotter-x-client";
@@ -158,6 +159,12 @@ export class ThoughtSpotClient extends ThoughtSpotRestApi {
 
 	fetchSpotterXAnswerRecipe(params: Params<typeof fetchSpotterXAnswerRecipe>) {
 		return fetchSpotterXAnswerRecipe(this.ctx, params);
+	}
+
+	fetchSpotterXEditedAnswers(
+		params: Params<typeof fetchSpotterXEditedAnswers>,
+	) {
+		return fetchSpotterXEditedAnswers(this.ctx, params);
 	}
 
 	remintSpotterXAnswer(params: Params<typeof remintSpotterXAnswer>) {

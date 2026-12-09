@@ -34,7 +34,11 @@ import type {
 	ModelStreamSink,
 	ModelUpdate,
 } from "../services/clients/spotter-model/spotter-model-types";
-import { SpotterXAnswerAccessDeniedError } from "../services/clients/spotter-x/spotter-x-client";
+import {
+	SpotterXAnswerAccessDeniedError,
+	type SpotterXAnswerIds,
+	spotterXAnswerRefId,
+} from "../services/clients/spotter-x/spotter-x-client";
 import type {
 	DataSource,
 	ThoughtSpotService,
@@ -98,6 +102,14 @@ import {
 	resolveApiVersion,
 	resolveApiVersionMetrics,
 } from "./version-registry";
+
+/** What was edited in a conversation after its answers were handed out, read once each */
+interface EditedAnswerLookup {
+	spotter3Messages: (conversationId: string) => Promise<Set<string>>;
+	spotterXAnswers: (
+		conversationId: string,
+	) => Promise<Map<string, SpotterXAnswerIds>>;
+}
 
 export class MCPServer extends BaseMCPServer {
 	private activeOrgId: string | undefined;
@@ -1646,20 +1658,21 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	}
 
 	/**
-	 * Looks up which messages of a Spotter 3 conversation were edited, reading each
-	 * conversation once however many answers come from it. A conversation that cannot be
-	 * read counts as having no edits, so its answers are read as they were handed out.
+	 * Looks up what was edited in a conversation: the messages of a Spotter 3 one, the
+	 * answers of a SpotterX one. Each conversation is read once however many answers come
+	 * from it. A conversation that cannot be read counts as having no edits, so its answers
+	 * are read as they were handed out.
 	 */
-	private editedMessageLookup(
-		service: ThoughtSpotService,
-	): (conversationId: string) => Promise<Set<string>> {
-		const byConversation = new Map<string, Promise<Set<string>>>();
-		return (conversationId) => {
-			let edited = byConversation.get(conversationId);
-			if (!edited) {
-				edited = service
-					.getSpotter3EditedMessageIds(conversationId)
-					.catch((error) => {
+	private editedMessageLookup(service: ThoughtSpotService): EditedAnswerLookup {
+		const readOnce = <T>(
+			read: (conversationId: string) => Promise<T>,
+			none: T,
+		): ((conversationId: string) => Promise<T>) => {
+			const byConversation = new Map<string, Promise<T>>();
+			return (conversationId) => {
+				let edited = byConversation.get(conversationId);
+				if (!edited) {
+					edited = read(conversationId).catch((error) => {
 						if (this.apiErrorStatus(error) === 401) {
 							throw error;
 						}
@@ -1667,11 +1680,22 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 							"Could not read the conversation to look for edited answers:",
 							error,
 						);
-						return new Set<string>();
+						return none;
 					});
-				byConversation.set(conversationId, edited);
-			}
-			return edited;
+					byConversation.set(conversationId, edited);
+				}
+				return edited;
+			};
+		};
+		return {
+			spotter3Messages: readOnce(
+				(conversationId) => service.getSpotter3EditedMessageIds(conversationId),
+				new Set<string>(),
+			),
+			spotterXAnswers: readOnce(
+				(conversationId) => service.getSpotterXEditedAnswers(conversationId),
+				new Map<string, SpotterXAnswerIds>(),
+			),
 		};
 	}
 
@@ -1686,14 +1710,15 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	 * without in-frame editing) is read with the ids in its `answer_id`, as before.
 	 *
 	 * If the load fails for any reason but auth, fall back to the ids in the `answer_id` and
-	 * keep the load's error, in case those ids fail too. SpotterX answers, and ids without
-	 * conversation ids, come back as stored: rebuilding a SpotterX answer from its recipe
-	 * gives the original, so there is nothing newer to load.
+	 * keep the load's error, in case those ids fail too.
+	 *
+	 * An edited SpotterX answer needs no load: its session keeps the ids of the edited
+	 * answer, and they are read from there. Ids without conversation ids come back as stored.
 	 */
 	private async resolveLatestAnswer(
 		service: ThoughtSpotService,
 		answer: ParsedAnswerId,
-		editedMessages: (conversationId: string) => Promise<Set<string>>,
+		editedAnswers: EditedAnswerLookup,
 	): Promise<{
 		sessionIdentifier: string;
 		generationNumber: number;
@@ -1706,10 +1731,17 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			generationNumber: answer.generationNumber,
 		};
 		const reload = answer.reload;
+		if (reload?.kind === "spotterx") {
+			const edited = await editedAnswers.spotterXAnswers(reload.conversationId);
+			return (
+				edited.get(spotterXAnswerRefId(reload.sessionId, reload.genNo)) ??
+				stored
+			);
+		}
 		if (reload?.kind !== "spotter3") {
 			return stored;
 		}
-		const edited = await editedMessages(reload.conversationId);
+		const edited = await editedAnswers.spotter3Messages(reload.conversationId);
 		if (!edited.has(reload.messageId)) {
 			return stored;
 		}
