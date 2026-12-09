@@ -36,9 +36,10 @@ import type {
 } from "../services/clients/spotter-model/spotter-model-types";
 import { SpotterXAnswerAccessDeniedError } from "../services/clients/spotter-x/spotter-x-client";
 import { parseFileId } from "../services/file-id-utils";
-import type {
-	DataSource,
-	ThoughtSpotService,
+import {
+	type DataSource,
+	type ThoughtSpotService,
+	buildAgentMessage,
 } from "../services/thoughtspot-service";
 import {
 	type Answer,
@@ -1038,12 +1039,17 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		);
 	}
 
-	private messageTooLongResponse(message: string) {
-		if (message.length <= MAX_SESSION_MESSAGE_CHARS) {
+	// Measures the exact text sent upstream, so additional_context counts too
+	private messageTooLongResponse(message: string, additionalContext?: string) {
+		const length = buildAgentMessage(message, additionalContext).length;
+		if (length <= MAX_SESSION_MESSAGE_CHARS) {
 			return undefined;
 		}
+		const toShorten = additionalContext
+			? "the `message` and `additional_context` together"
+			: "the `message`";
 		return this.createErrorResponse(
-			`The message is too long (${message.length} characters). Shorten it to ${MAX_SESSION_MESSAGE_CHARS} characters or fewer and send it again; put background details in \`additional_context\` instead.`,
+			`The message is too long (${length} characters). Shorten ${toShorten} to ${MAX_SESSION_MESSAGE_CHARS} characters or fewer and send it again.`,
 			"send_session_message: message too long",
 		);
 	}
@@ -1064,7 +1070,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			dashboard_id: dashboard_id ?? "(none)",
 		});
 
-		const tooLong = this.messageTooLongResponse(message);
+		const tooLong = this.messageTooLongResponse(message, additional_context);
 		if (tooLong) {
 			return tooLong;
 		}
@@ -1166,7 +1172,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			has_additional_context: !!additional_context,
 		});
 
-		const tooLong = this.messageTooLongResponse(message);
+		const tooLong = this.messageTooLongResponse(message, additional_context);
 		if (tooLong) {
 			return tooLong;
 		}

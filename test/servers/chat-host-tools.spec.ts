@@ -451,6 +451,29 @@ describe("chat host tools", () => {
 			expect(send).not.toHaveBeenCalled();
 		});
 
+		it("counts additional_context toward the length limit", async () => {
+			const server = await newServer();
+			const storage = stubStorage(server);
+			const send = vi.spyOn(
+				ThoughtSpotService.prototype,
+				"sendSpotter3MessageStreaming",
+			);
+			const { callTool } = connect(server);
+
+			const result = await callTool("send_session_message", {
+				analytical_session_id: "conv-1",
+				message: "x".repeat(100),
+				additional_context: "y".repeat(5000),
+			});
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any)[0].text).toContain(
+				"`message` and `additional_context` together",
+			);
+			expect(storage.initializeConversation).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+		});
+
 		it("rejects a message over the length limit on the SpotterX path", async () => {
 			const server = await newServer();
 			(server as any).sessionInfo.configInfo.isSpotterXEnabled = true;

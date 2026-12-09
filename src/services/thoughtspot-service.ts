@@ -60,6 +60,16 @@ import type {
 const MAX_DATA_SOURCE_COLUMNS = 500;
 const DATE_DATA_TYPES = ["DATE", "DATE_TIME"];
 
+/** The text sent to the Analytics Agent: the message plus any additional context. */
+export function buildAgentMessage(
+	message: string,
+	additionalContext?: string,
+): string {
+	return additionalContext
+		? `${message}\n\nAdditional Context:\n${additionalContext}`
+		: message;
+}
+
 type ThoughtSpotServiceMetricsOptions = {
 	recorder?: MetricsRecorder;
 	metricsEnv?: MetricsEnvLike;
@@ -386,9 +396,7 @@ export class ThoughtSpotService {
 		});
 
 		try {
-			const finalMessage = additionalContext
-				? `${message}\n\nAdditional Context:\n${additionalContext}`
-				: message;
+			const finalMessage = buildAgentMessage(message, additionalContext);
 
 			// Validate the response body inside the observed call so an unusable streaming
 			// response is counted as `upstream_error` instead of a false success.
@@ -525,9 +533,7 @@ export class ThoughtSpotService {
 		});
 
 		try {
-			const finalMessage = additionalContext
-				? `${message}\n\nAdditional Context:\n${additionalContext}`
-				: message;
+			const finalMessage = buildAgentMessage(message, additionalContext);
 
 			// Validate the response body inside the observed call so an unusable streaming
 			// response is counted as `upstream_error` instead of a false success.

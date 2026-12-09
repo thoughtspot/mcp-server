@@ -1,5 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ThoughtSpotService } from "../../src/services/thoughtspot-service";
+import {
+	ThoughtSpotService,
+	buildAgentMessage,
+} from "../../src/services/thoughtspot-service";
 
 const worksheet = (id: string) => ({
 	object_id: id,
@@ -312,5 +315,16 @@ describe("ThoughtSpotService (chat host tools)", () => {
 			expect(await service.searchObjects({ query: "sales" })).toBe(envelope);
 			expect(client.searchMetadata).not.toHaveBeenCalled();
 		});
+	});
+});
+
+describe("buildAgentMessage", () => {
+	it("appends additional context when given", () => {
+		expect(buildAgentMessage("q", "ctx")).toBe("q\n\nAdditional Context:\nctx");
+	});
+
+	it("returns the message alone without context", () => {
+		expect(buildAgentMessage("q")).toBe("q");
+		expect(buildAgentMessage("q", "")).toBe("q");
 	});
 });
