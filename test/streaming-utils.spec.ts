@@ -216,6 +216,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 0,
 			total_text_messages_parsed: 0,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 1,
 		});
 	});
@@ -244,6 +245,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 0,
 			total_text_messages_parsed: 0,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 1,
 		});
 	});
@@ -293,6 +295,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 0,
 			total_text_messages_parsed: 0,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 1,
 		});
 	});
@@ -321,6 +324,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 0,
 			total_text_messages_parsed: 0,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 1,
 		});
 	});
@@ -357,6 +361,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 2,
 			total_text_messages_parsed: 2,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 2,
 		});
 	});
@@ -533,6 +538,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 0,
 			total_text_messages_parsed: 0,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 0,
 		});
 	});
@@ -909,6 +915,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 1,
 			total_text_messages_parsed: 1,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 0,
 		});
 	});
@@ -937,6 +944,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 0,
 			total_text_messages_parsed: 0,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 1,
 		});
 	});
@@ -965,6 +973,7 @@ describe("processSpotter3EventStream", () => {
 			total_messages_parsed: 0,
 			total_text_messages_parsed: 0,
 			total_answer_messages_parsed: 0,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 1,
 		});
 	});
@@ -1205,6 +1214,7 @@ describe("processSpotter3EventStream — raw format", () => {
 			total_messages_parsed: 2,
 			total_text_messages_parsed: 1,
 			total_answer_messages_parsed: 1,
+			total_file_messages_parsed: 0,
 			total_messages_ignored: 0,
 		});
 	});
@@ -1238,6 +1248,138 @@ describe("suppress-iframes", () => {
 			type: "answer",
 			answer_title: "Headcount",
 		});
+	});
+});
+
+describe("processSpotter3EventStream — files and data source names", () => {
+	beforeEach(() => {
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	async function run(items: unknown[], includeFiles: boolean) {
+		const storage = makeMockStorage();
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.SIMPLIFIED,
+			CONV_ID,
+			makeReader([`data: ${JSON.stringify(items)}\n`]),
+			storage.appendMessages,
+			undefined,
+			false,
+			includeFiles,
+		);
+		return storage.appendMessages.mock.calls.flatMap(
+			(call: any) => call[1],
+		) as any[];
+	}
+
+	const fileEvent = {
+		type: "file",
+		metadata: { conv_id: "file-conv-9" },
+		files: [
+			{ ts_file_id: "report.csv", display_name: "Report", file_type: "csv" },
+			{ ts_file_id: "old.pdf", display_name: "Old", expired: true },
+			{ display_name: "No id" },
+		],
+	};
+
+	it("emits a file message per usable file when files are included", async () => {
+		const messages = await run([fileEvent], true);
+
+		expect(messages).toEqual([
+			{
+				is_thinking: false,
+				type: "file",
+				file_id: JSON.stringify({
+					conversation_id: "file-conv-9",
+					ts_file_id: "report.csv",
+				}),
+				file_name: "Report",
+				file_type: "csv",
+			},
+		]);
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
+			expect.objectContaining({
+				total_file_messages_parsed: 1,
+				total_messages_ignored: 2,
+			}),
+		);
+	});
+
+	it("falls back to the session id and file id when the event has no conv_id or name", async () => {
+		const messages = await run(
+			[{ type: "file", files: [{ ts_file_id: "data.csv" }] }],
+			true,
+		);
+
+		expect(messages).toEqual([
+			expect.objectContaining({
+				file_id: JSON.stringify({
+					conversation_id: CONV_ID,
+					ts_file_id: "data.csv",
+				}),
+				file_name: "data.csv",
+				file_type: "",
+			}),
+		]);
+	});
+
+	it("ignores file events when files are not included", async () => {
+		const messages = await run([fileEvent], false);
+
+		expect(messages).toEqual([]);
+		expect(tracingState.span?.setAttributes).toHaveBeenCalledWith(
+			expect.objectContaining({
+				total_file_messages_parsed: 0,
+				total_messages_ignored: 1,
+			}),
+		);
+	});
+
+	it("names the data source of an answer from earlier search_datasets candidates", async () => {
+		const messages = await run(
+			[
+				{
+					type: "search_datasets",
+					metadata: {
+						data_sources: [
+							{ worksheet_id: "ws-1", worksheet_name: "Sales" },
+							{ worksheet_id: "ws-2" },
+							null,
+						],
+					},
+				},
+				{
+					id: "msg-1",
+					type: "answer",
+					metadata: { session_id: "s1", gen_no: 1, worksheet_id: "ws-1" },
+				},
+				{
+					id: "msg-2",
+					type: "answer",
+					metadata: { session_id: "s2", gen_no: 1, worksheet_id: "ws-2" },
+				},
+			],
+			false,
+		);
+
+		expect(messages).toHaveLength(2);
+		expect(messages[0]).toMatchObject({
+			answer_data_source_id: "ws-1",
+			answer_data_source_name: "Sales",
+		});
+		expect(messages[1].answer_data_source_id).toBe("ws-2");
+		expect(messages[1]).not.toHaveProperty("answer_data_source_name");
+	});
+
+	it("handles a search_datasets event with no candidates", async () => {
+		const messages = await run([{ type: "search_datasets" }], false);
+
+		expect(messages).toEqual([]);
 	});
 });
 

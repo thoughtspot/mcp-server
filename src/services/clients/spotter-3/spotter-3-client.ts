@@ -153,3 +153,36 @@ export async function loadSpotter3Answer(
 	}
 	return { sessionIdentifier, generationNumber };
 }
+
+/*
+ * Download a file (e.g. CSV/PDF) the agent generated in a Spotter3 conversation. The backend
+ * requires the data-download privilege.
+ */
+export async function downloadSpotter3File(
+	ctx: ClientContext,
+	{
+		conversationId,
+		tsFileId,
+	}: {
+		conversationId: string;
+		tsFileId: string;
+	},
+): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+	const endpoint = `/conversation/v2/${encodeURIComponent(conversationId)}/download/${encodeURIComponent(tsFileId)}`;
+	const response = await fetchApi(ctx, endpoint, { accept: "*/*" });
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		throw new ThoughtSpotApiError(
+			response.status,
+			"downloadAgentFile",
+			errorText,
+		);
+	}
+
+	return {
+		bytes: await response.arrayBuffer(),
+		contentType:
+			response.headers.get("content-type") ?? "application/octet-stream",
+	};
+}

@@ -357,9 +357,16 @@ export const GetSessionUpdatesInputSchema = z.object({
 
 export const ConversationUpdateSchema = z.object({
 	type: z
-		.enum(["text", "text_chunk", "answer", "step_notification", "question"])
+		.enum([
+			"text",
+			"text_chunk",
+			"answer",
+			"step_notification",
+			"question",
+			"file",
+		])
 		.describe(
-			"The type of update: `text` or `text_chunk` for a natural language message from the Analytics Agent, `answer` for a query result, `step_notification` to announce key progress steps which the Agent is working through, or `question` when the Agent needs input from the user before it can continue. Determines which other fields are populated.",
+			"The type of update: `text` or `text_chunk` for a natural language message from the Analytics Agent, `answer` for a query result, `step_notification` to announce key progress steps which the Agent is working through, `question` when the Agent needs input from the user before it can continue, or `file` for a file (such as a CSV or PDF) the Agent generated. Determines which other fields are populated.",
 		),
 	is_thinking: z
 		.boolean()
@@ -408,6 +415,12 @@ export const ConversationUpdateSchema = z.object({
 		.describe(
 			"The identifier of the data source which the answer is created on. Only present when `type` is `answer`. You can use this to understand which answers were created with the same data source, or to initiate future conversations using the same data source.",
 		),
+	answer_data_source_name: z
+		.string()
+		.optional()
+		.describe(
+			"The name of the data source which the answer is created on. Only present when `type` is `answer` and the Analytics Agent chose the data source itself. Tell the user which data source was used, so they can check the numbers.",
+		),
 	answer_query: z
 		.string()
 		.optional()
@@ -419,6 +432,24 @@ export const ConversationUpdateSchema = z.object({
 		.optional()
 		.describe(
 			"An embeddable URL for displaying the answer as an interactive visualization. Only present when `type` is `answer`, and only if embedded visualizations are enabled for this connection. If your environment supports iframes, you can use this URL as-is (do not modify it) to display an interactive chart or table. The URL can be stored and displayed again later: when it is rendered with the ThoughtSpot Visual Embed SDK, an answer older than its session lifetime is regenerated automatically. If your environment does not support iframes, you can share this URL unchanged with the user as a link to view the interactive visualization in a browser.",
+		),
+	file_id: z
+		.string()
+		.optional()
+		.describe(
+			"A unique identifier for the file. Only present when `type` is `file`. Pass it verbatim to `get_session_file` to download the file and share it with the user.",
+		),
+	file_name: z
+		.string()
+		.optional()
+		.describe(
+			"The display name of the file. Only present when `type` is `file`.",
+		),
+	file_type: z
+		.string()
+		.optional()
+		.describe(
+			"The kind of file, such as `csv` or `pdf`. Only present when `type` is `file`.",
 		),
 });
 
@@ -433,6 +464,57 @@ export const GetSessionUpdatesOutputSchema = z.object({
 		.describe(
 			"Whether the Analytics Agent has finished responding. If `is_done` is false, you can make another `get_session_updates` call to get the next set of updates.",
 		),
+});
+
+export const GetAnswerImageInputSchema = z.object({
+	answer_id: z
+		.string()
+		.describe(
+			"The `answer_id` of an answer returned by `get_session_updates`. Pass it verbatim.",
+		),
+});
+
+export const GetSessionFileInputSchema = z.object({
+	file_id: z
+		.string()
+		.describe(
+			"The `file_id` of a `file` update returned by `get_session_updates`. Pass it verbatim.",
+		),
+});
+
+export const GetDataSourceColumnsInputSchema = z.object({
+	data_source_id: z
+		.string()
+		.describe(
+			'The ID of the data source, for example one returned by `search_objects` (type `WORKSHEET`) or an answer\'s `answer_data_source_id`. A valid ID follows the format "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".',
+		),
+});
+
+export const GetDataSourceColumnsOutputSchema = z.object({
+	data_source_id: z.string().describe("The ID of the data source."),
+	data_source_name: z.string().describe("The name of the data source."),
+	columns: z
+		.array(
+			z.object({
+				name: z.string().describe("The column name."),
+				description: z
+					.string()
+					.optional()
+					.describe("The column description, when it has one."),
+				category: z
+					.enum(["date", "attribute", "measure"])
+					.describe(
+						"`date` for date columns, `attribute` for columns to group or filter by, `measure` for numeric columns to aggregate.",
+					),
+				data_type: z
+					.string()
+					.describe("The column data type, such as `VARCHAR` or `INT64`."),
+			}),
+		)
+		.describe("The columns of the data source."),
+	truncated: z
+		.boolean()
+		.describe("Whether the data source has more columns than were returned."),
 });
 
 export const GetSessionUpdatesRawOutputSchema = z.object({
@@ -692,6 +774,10 @@ export enum ToolName {
 	SendModelMessage = "send_model_message",
 	GetModelUpdates = "get_model_updates",
 	FinalizeModel = "finalize_model",
+	// V6 (chat hosts such as Slack and Teams)
+	GetAnswerImage = "get_answer_image",
+	GetSessionFile = "get_session_file",
+	GetDataSourceColumns = "get_data_source_columns",
 }
 
 /**
@@ -1297,6 +1383,54 @@ export const toolDefinitionsV5 = [
 	}),
 	modifyDashboardToolDefinition,
 	getDashboardStatusToolDefinition,
+];
+
+const getAnswerImageToolDefinition = {
+	name: ToolName.GetAnswerImage,
+	description:
+		"Get the chart of an Analytics Agent answer as a PNG image. Use this to show the user an answer's visualization when your environment cannot display `iframe_url`, for example in a chat app. Pass the `answer_id` from `get_session_updates` verbatim. Requires the data-download privilege.",
+	inputSchema: z.toJSONSchema(GetAnswerImageInputSchema),
+	annotations: {
+		title: "Get Answer Image",
+		readOnlyHint: true,
+		destructiveHint: false,
+		openWorldHint: false,
+	},
+};
+
+const getSessionFileToolDefinition = {
+	name: ToolName.GetSessionFile,
+	description:
+		"Download a file (such as a CSV or PDF) the Analytics Agent generated during an analytical session. Use this when `get_session_updates` returns an update with `type` `file`, then share the file with the user. Pass the `file_id` verbatim. Requires the data-download privilege.",
+	inputSchema: z.toJSONSchema(GetSessionFileInputSchema),
+	annotations: {
+		title: "Get Session File",
+		readOnlyHint: true,
+		destructiveHint: false,
+		openWorldHint: false,
+	},
+};
+
+const getDataSourceColumnsToolDefinition = {
+	name: ToolName.GetDataSourceColumns,
+	description:
+		"List the columns of a data source, grouped as dates, attributes and measures. Use this when the user asks what data a data source contains or what questions they can ask of it, or to help them phrase a question before sending it to the Analytics Agent.",
+	inputSchema: z.toJSONSchema(GetDataSourceColumnsInputSchema),
+	outputSchema: z.toJSONSchema(GetDataSourceColumnsOutputSchema),
+	annotations: {
+		title: "Get Data Source Columns",
+		readOnlyHint: true,
+		destructiveHint: false,
+		openWorldHint: false,
+	},
+};
+
+// V6 — answer images, agent files and data source columns, for chat hosts like Slack and Teams
+export const toolDefinitionsV6 = [
+	...toolDefinitionsV5,
+	getAnswerImageToolDefinition,
+	getSessionFileToolDefinition,
+	getDataSourceColumnsToolDefinition,
 ];
 
 // SendSessionMessage has a slightly different contract for SpotterX

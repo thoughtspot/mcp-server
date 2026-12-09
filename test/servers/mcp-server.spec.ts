@@ -451,7 +451,8 @@ describe("MCP Server", () => {
 				expect(tools.map((t) => t.name).indexOf("send_session_message")).toBe(
 					3,
 				);
-				expect(tools).toHaveLength(13);
+				// Beta adds get_answer_image, get_session_file and get_data_source_columns
+				expect(tools).toHaveLength(apiVersion === "beta" ? 16 : 13);
 
 				const [messageTool] = messageTools;
 				const properties = (messageTool.inputSchema as any).properties;
@@ -1321,6 +1322,7 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				undefined,
 				true,
+				false,
 			);
 		});
 	});
@@ -2557,6 +2559,7 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				undefined,
 				false,
+				false,
 			);
 		});
 
@@ -2576,6 +2579,7 @@ describe("MCP Server", () => {
 				SpotterResponseFormat.SIMPLIFIED,
 				expect.any(Function),
 				"The user is focused on North America",
+				false,
 				false,
 			);
 		});

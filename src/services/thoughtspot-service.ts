@@ -42,9 +42,12 @@ import type {
 	SearchObjectsResponse,
 	ThoughtSpotClient,
 } from "./clients/thoughtspot-client";
+import type { ParsedFileId } from "./file-id-utils";
 import type {
 	Answer,
 	DataSource,
+	DataSourceColumn,
+	DataSourceColumns,
 	DataSourceSuggestion,
 	LiveboardContext,
 	Message,
@@ -52,6 +55,10 @@ import type {
 	SessionInfo,
 	SpotterResponseFormat,
 } from "./types";
+
+// Keeps the tool result a manageable size for the host model
+const MAX_DATA_SOURCE_COLUMNS = 500;
+const DATE_DATA_TYPES = ["DATE", "DATE_TIME"];
 
 type ThoughtSpotServiceMetricsOptions = {
 	recorder?: MetricsRecorder;
@@ -370,6 +377,7 @@ export class ThoughtSpotService {
 		) => Promise<void>,
 		additionalContext?: string | undefined,
 		suppressIframes = false,
+		includeFiles = false,
 	): Promise<void> {
 		const span = trace.getSpan(context.active());
 		span?.setAttributes({
@@ -414,6 +422,7 @@ export class ThoughtSpotService {
 				appendStoredMessages,
 				streamRecorder,
 				suppressIframes,
+				includeFiles,
 			).finally(() => {
 				this.scheduleBackgroundMetricsFlush(streamRecorder);
 			});
@@ -988,13 +997,122 @@ export class ThoughtSpotService {
 		);
 		span?.setAttribute("limit", params.limit ?? 10);
 
-		const result = await this.observeUpstreamCall(
-			UPSTREAM_OPERATION_NAMES.searchObjects,
-			() => this.client.searchObjects(params),
+		const result = await this.dropSpotterDisabledDataSources(
+			await this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.searchObjects,
+				() => this.client.searchObjects(params),
+			),
 		);
 
 		span?.setAttribute("results_count", result.results.length);
 		return result;
+	}
+
+	/**
+	 * Drop data sources with AI answers turned off: the Analytics Agent can't query them.
+	 * Fails open, since the lookup is only a refinement.
+	 */
+	private async dropSpotterDisabledDataSources(
+		result: SearchObjectsResponse,
+	): Promise<SearchObjectsResponse> {
+		if ("status" in result) {
+			return result;
+		}
+		const ids = result.results
+			.filter((r) => r.type === "WORKSHEET")
+			.map((r) => r.object_id);
+		if (ids.length === 0) {
+			return result;
+		}
+
+		let disabled: Set<string>;
+		try {
+			const resp = await this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.searchMetadata,
+				() =>
+					this.client.searchMetadata({
+						metadata: ids.map((id) => ({
+							identifier: id,
+							type: "LOGICAL_TABLE",
+						})),
+						record_size: ids.length,
+					}),
+			);
+			disabled = new Set(
+				resp
+					.filter((d) => d.metadata_header?.aiAnswerGenerationDisabled === true)
+					.map((d) => d.metadata_id ?? d.metadata_header?.id),
+			);
+		} catch (error) {
+			console.error("Failed to check AI answer status of data sources:", error);
+			return result;
+		}
+		if (disabled.size === 0) {
+			return result;
+		}
+
+		getActiveSpan()?.setAttribute("spotter_disabled_dropped", disabled.size);
+		const results = result.results.filter(
+			(r) => !(r.type === "WORKSHEET" && disabled.has(r.object_id)),
+		);
+		if (results.length === 0 && result.next_cursor === null) {
+			return { status: "no_results", results: [], next_cursor: null };
+		}
+		return { ...result, results };
+	}
+
+	/**
+	 * List a data source's columns, grouped as date / attribute / measure.
+	 * Undefined when the data source is not found.
+	 */
+	@WithSpan("get-data-source-columns")
+	async getDataSourceColumns(
+		dataSourceId: string,
+	): Promise<DataSourceColumns | undefined> {
+		getActiveSpan()?.setAttribute("data_source_id", dataSourceId);
+
+		const resp = await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.searchMetadata,
+			() =>
+				this.client.searchMetadata({
+					metadata: [{ identifier: dataSourceId, type: "LOGICAL_TABLE" }],
+					include_details: true,
+					record_size: 1,
+				}),
+		);
+		const item = resp[0];
+		if (!item) {
+			return undefined;
+		}
+
+		const detail = item.metadata_detail ?? {};
+		const rawColumns: any[] =
+			detail.columns ?? detail.storables?.[0]?.columns ?? [];
+		const columns = rawColumns
+			.filter((col) => col?.header?.name)
+			.slice(0, MAX_DATA_SOURCE_COLUMNS)
+			.map(
+				(col): DataSourceColumn => ({
+					name: col.header.name,
+					...(col.header.description && {
+						description: col.header.description,
+					}),
+					category: DATE_DATA_TYPES.includes(col.dataType)
+						? "date"
+						: col.type === "MEASURE"
+							? "measure"
+							: "attribute",
+					data_type: col.dataType ?? "",
+				}),
+			);
+
+		return {
+			data_source_id: item.metadata_id ?? dataSourceId,
+			data_source_name:
+				item.metadata_name ?? item.metadata_header?.name ?? dataSourceId,
+			columns,
+			truncated: rawColumns.length > MAX_DATA_SOURCE_COLUMNS,
+		};
 	}
 
 	/**
@@ -1057,6 +1175,53 @@ export class ThoughtSpotService {
 		}
 		span?.setAttribute("total_row_count", viz.total_row_count ?? 0);
 		return { data: [viz] };
+	}
+
+	/**
+	 * Export an Analytics Agent answer's chart as a PNG. Runs as the calling user.
+	 */
+	@WithSpan("get-spotter-answer-image")
+	async getSpotterAnswerImage({
+		sessionIdentifier,
+		generationNumber,
+	}: {
+		sessionIdentifier: string;
+		generationNumber: number;
+	}): Promise<ArrayBuffer> {
+		getActiveSpan()?.setAttributes({
+			session_identifier: sessionIdentifier,
+			generation_number: generationNumber,
+		});
+
+		const file = await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.exportAnswerReport,
+			() =>
+				this.client.exportAnswerReport({
+					session_identifier: sessionIdentifier,
+					generation_number: generationNumber,
+					file_format: "PNG",
+				}),
+		);
+		return await file.arrayBuffer();
+	}
+
+	/**
+	 * Download a file (e.g. CSV/PDF) the Analytics Agent generated in a conversation.
+	 */
+	@WithSpan("download-spotter-file")
+	async downloadSpotterFile({
+		conversationId,
+		tsFileId,
+	}: ParsedFileId): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+		getActiveSpan()?.setAttributes({
+			conversation_id: conversationId,
+			ts_file_id: tsFileId,
+		});
+
+		return await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.downloadAgentFile,
+			() => this.client.downloadSpotter3File({ conversationId, tsFileId }),
+		);
 	}
 
 	/**

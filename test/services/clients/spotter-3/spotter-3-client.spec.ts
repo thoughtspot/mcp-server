@@ -406,4 +406,68 @@ describe("spotter-3-client", () => {
 			).rejects.toThrow(/no answer session/);
 		});
 	});
+
+	describe("downloadSpotter3File", () => {
+		let client: any;
+
+		beforeEach(() => {
+			client = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				tenantId: "",
+				orgId: "",
+				userId: "",
+			}) as any;
+		});
+
+		it("downloads the file bytes and content type", async () => {
+			const bytes = new TextEncoder().encode("a,b\n1,2").buffer;
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				arrayBuffer: vi.fn().mockResolvedValue(bytes),
+				headers: new Headers({ "content-type": "text/csv" }),
+			});
+
+			const result = await client.downloadSpotter3File({
+				conversationId: "conv/1",
+				tsFileId: "report 1.csv",
+			});
+
+			expect(result).toEqual({ bytes, contentType: "text/csv" });
+			const [url, init] = (fetch as any).mock.calls[0];
+			expect(url).toBe(
+				`${mockInstanceUrl}/conversation/v2/conv%2F1/download/report%201.csv`,
+			);
+			expect(init.method).toBe("GET");
+			expect(init.headers.Accept).toBe("*/*");
+			expect(init.headers.Authorization).toBe(`Bearer ${mockBearerToken}`);
+		});
+
+		it("defaults the content type when the response has none", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				arrayBuffer: vi.fn().mockResolvedValue(new ArrayBuffer(0)),
+				headers: new Headers(),
+			});
+
+			const result = await client.downloadSpotter3File({
+				conversationId: "c",
+				tsFileId: "f",
+			});
+
+			expect(result.contentType).toBe("application/octet-stream");
+		});
+
+		it("throws a ThoughtSpotApiError with the status on failure", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: false,
+				status: 403,
+				text: vi.fn().mockResolvedValue("forbidden"),
+			});
+
+			await expect(
+				client.downloadSpotter3File({ conversationId: "c", tsFileId: "f" }),
+			).rejects.toMatchObject({ status: 403 });
+		});
+	});
 });

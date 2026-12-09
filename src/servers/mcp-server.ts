@@ -13,7 +13,10 @@ import {
 } from "../metrics/runtime/metrics-recorder";
 import type { ToolMetricApiSurface } from "../metrics/runtime/tool-metrics";
 import { WithSpan } from "../metrics/tracing/tracing-utils";
-import { parseAnswerId } from "../services/answer-id-utils";
+import {
+	type ParsedAnswerId,
+	parseAnswerId,
+} from "../services/answer-id-utils";
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
@@ -32,6 +35,7 @@ import type {
 	ModelUpdate,
 } from "../services/clients/spotter-model/spotter-model-types";
 import { SpotterXAnswerAccessDeniedError } from "../services/clients/spotter-x/spotter-x-client";
+import { parseFileId } from "../services/file-id-utils";
 import type {
 	DataSource,
 	ThoughtSpotService,
@@ -71,12 +75,15 @@ import {
 	FinalizeModelInputSchema,
 	GET_DATA_ANALYTICS_AGENT_ANSWER_DESCRIPTION,
 	GET_DATA_ANALYTICS_AGENT_ANSWER_SUPPRESSED_IFRAMES_DESCRIPTION,
+	GetAnswerImageInputSchema,
 	GetAnswerSchema,
 	GetDashboardStatusInputSchema,
 	GetDataInputSchema,
+	GetDataSourceColumnsInputSchema,
 	GetDataSourceSuggestionsSchema,
 	GetModelUpdatesInputSchema,
 	GetRelevantQuestionsSchema,
+	GetSessionFileInputSchema,
 	GetSessionUpdatesInputSchema,
 	MODEL_TOOL_NAMES,
 	ModifyDashboardInputSchema,
@@ -94,6 +101,17 @@ import {
 	resolveApiVersion,
 	resolveApiVersionMetrics,
 } from "./version-registry";
+
+// Tools that export or download data, hidden without the data-download privilege
+const DATA_DOWNLOAD_TOOL_NAMES: string[] = [
+	ToolName.GetData,
+	ToolName.GetAnswerImage,
+	ToolName.GetSessionFile,
+];
+// Base64 adds a third, and hosts cap tool result sizes
+const MAX_SESSION_FILE_BYTES = 10 * 1024 * 1024;
+// Longer questions are rejected by the Analytics Agent
+const MAX_SESSION_MESSAGE_CHARS = 5000;
 
 export class MCPServer extends BaseMCPServer {
 	private activeOrgId: string | undefined;
@@ -510,9 +528,11 @@ export class MCPServer extends BaseMCPServer {
 			);
 		}
 
-		// Hide get_data if the user lacks the data-download privilege.
+		// Hide the data export tools if the user lacks the data-download privilege.
 		if (!this.canDownloadData()) {
-			tools = tools.filter((tool) => tool.name !== ToolName.GetData);
+			tools = tools.filter(
+				(tool) => !DATA_DOWNLOAD_TOOL_NAMES.includes(tool.name),
+			);
 		}
 
 		// Filter out orgs tools if feature is disabled
@@ -684,6 +704,18 @@ export class MCPServer extends BaseMCPServer {
 
 			case ToolName.GetData: {
 				return this.callGetData(request, recorder);
+			}
+
+			case ToolName.GetAnswerImage: {
+				return this.callGetAnswerImage(request, recorder);
+			}
+
+			case ToolName.GetSessionFile: {
+				return this.callGetSessionFile(request, recorder);
+			}
+
+			case ToolName.GetDataSourceColumns: {
+				return this.callGetDataSourceColumns(request, recorder);
 			}
 
 			case ToolName.CheckConnectivity: {
@@ -1119,6 +1151,13 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			has_additional_context: !!additional_context,
 		});
 
+		if (message.length > MAX_SESSION_MESSAGE_CHARS) {
+			return this.createErrorResponse(
+				`The message is too long (${message.length} characters). Shorten it to ${MAX_SESSION_MESSAGE_CHARS} characters or fewer and send it again; put background details in \`additional_context\` instead.`,
+				"send_session_message: message too long",
+			);
+		}
+
 		const storageService = await this.getStorageService();
 		try {
 			await storageService.initializeConversation(analytical_session_id);
@@ -1145,6 +1184,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				storageService.appendMessages.bind(storageService),
 				additional_context,
 				!!this.ctx.props.suppressIframes,
+				// Only surface files the client can download
+				this.versionHasTool(ToolName.GetSessionFile) && this.canDownloadData(),
 			);
 		} catch (error) {
 			console.error("Error sending message to Spotter 3 conversation:", error);
@@ -1245,9 +1286,14 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	 * keep the original `create_dashboard` contract.
 	 */
 	private hasDashboardDesigner(): boolean {
+		return this.versionHasTool(ToolName.ModifyDashboard);
+	}
+
+	/** Whether this request's API version offers the given tool. */
+	private versionHasTool(toolName: string): boolean {
 		try {
 			return resolveApiVersion(this.ctx.props.apiVersion).tools.some(
-				(tool) => tool?.name === ToolName.ModifyDashboard,
+				(tool) => tool?.name === toolName,
 			);
 		} catch {
 			return false;
@@ -1644,42 +1690,20 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 
 		const service = this.getThoughtSpotService(recorder);
-		const fetchRows = (sessionIdentifier: string, generationNumber: number) =>
-			service.getSpotterAnswerData({
-				sessionIdentifier,
-				generationNumber,
-				maxRows,
-			});
-
 		try {
-			let result: GetDataResult;
-			try {
-				result = await fetchRows(
-					answer.sessionIdentifier,
-					answer.generationNumber,
-				);
-			} catch (error) {
-				// The answer's session ids expire after about 8 hours. Load it again
-				// through its conversation for fresh ids, unless auth was the problem.
-				// A CSV that won't parse is not an expiry, so don't re-run the query for it.
-				const status = this.apiErrorStatus(error);
-				if (
-					error instanceof SpotterAnswerCsvError ||
-					status === 401 ||
-					status === 403
-				) {
-					throw error;
-				}
-				if (!answer.reload) {
-					console.error("No answer reload ids in answer_id:", answerId);
-					throw error;
-				}
-				const fresh = await service.reloadSpotterAnswer(answer.reload);
-				result = await fetchRows(
-					fresh.sessionIdentifier,
-					fresh.generationNumber,
-				);
-			}
+			// A CSV that won't parse is not an expiry, so don't re-run the query for it
+			const result: GetDataResult = await this.withAnswerReload(
+				answer,
+				answerId,
+				service,
+				(sessionIdentifier, generationNumber) =>
+					service.getSpotterAnswerData({
+						sessionIdentifier,
+						generationNumber,
+						maxRows,
+					}),
+				(error) => error instanceof SpotterAnswerCsvError,
+			);
 			return this.createStructuredContentSuccessResponse(
 				result,
 				`Fetched data for Spotter answer ${answerId}`,
@@ -1709,6 +1733,195 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			return this.createErrorResponse(
 				`Failed to fetch answer data: ${summary}. ${hint}`,
 				statusMessage,
+			);
+		}
+	}
+
+	/**
+	 * Run `fetch` with the answer's session ids. They expire after about 8 hours, so on failure
+	 * load the answer again through its conversation for fresh ids, unless auth was the problem.
+	 */
+	private async withAnswerReload<T>(
+		answer: ParsedAnswerId,
+		answerId: string,
+		service: ThoughtSpotService,
+		fetch: (sessionIdentifier: string, generationNumber: number) => Promise<T>,
+		isFinalError: (error: unknown) => boolean = () => false,
+	): Promise<T> {
+		try {
+			return await fetch(answer.sessionIdentifier, answer.generationNumber);
+		} catch (error) {
+			const status = this.apiErrorStatus(error);
+			if (isFinalError(error) || status === 401 || status === 403) {
+				throw error;
+			}
+			if (!answer.reload) {
+				console.error("No answer reload ids in answer_id:", answerId);
+				throw error;
+			}
+			const fresh = await service.reloadSpotterAnswer(answer.reload);
+			return await fetch(fresh.sessionIdentifier, fresh.generationNumber);
+		}
+	}
+
+	@WithSpan("call-get-answer-image")
+	async callGetAnswerImage(
+		request: z.infer<typeof CallToolRequestSchema>,
+		recorder: MetricsRecorder,
+	) {
+		await this.ensureSessionInfo();
+		if (!this.canDownloadData()) {
+			return this.createErrorResponse(
+				"You do not have permission to export answers (requires the data-download privilege).",
+				"get_answer_image forbidden",
+			);
+		}
+
+		const { answer_id } = GetAnswerImageInputSchema.parse(
+			request.params.arguments,
+		);
+		const answer = parseAnswerId(answer_id);
+		if (!answer) {
+			return this.createErrorResponse(
+				'Invalid answer_id. Pass the `answer_id` returned from the "get_session_updates" tool verbatim.',
+				`get_answer_image: invalid answer_id ${answer_id}`,
+			);
+		}
+
+		const service = this.getThoughtSpotService(recorder);
+		try {
+			const png = await this.withAnswerReload(
+				answer,
+				answer_id,
+				service,
+				(sessionIdentifier, generationNumber) =>
+					service.getSpotterAnswerImage({
+						sessionIdentifier,
+						generationNumber,
+					}),
+			);
+			return this.createMultiContentSuccessResponse(
+				[
+					{
+						type: "image",
+						data: Buffer.from(png).toString("base64"),
+						mimeType: "image/png",
+					},
+				],
+				"Exported Spotter answer image",
+			);
+		} catch (error) {
+			const status = this.apiErrorStatus(error);
+			if (status === 401) {
+				throw error;
+			}
+			console.error("Error exporting answer image:", error);
+			const hint =
+				status === 403
+					? "You may not have permission to export this answer."
+					: "The answer's conversation may have expired; ask the Analytics Agent the question again and pass the new answer's `answer_id`.";
+			return this.createErrorResponse(
+				`Failed to get the answer image. ${hint}`,
+				`get_answer_image failed (status ${status ?? "unknown"})`,
+			);
+		}
+	}
+
+	@WithSpan("call-get-session-file")
+	async callGetSessionFile(
+		request: z.infer<typeof CallToolRequestSchema>,
+		recorder: MetricsRecorder,
+	) {
+		await this.ensureSessionInfo();
+		if (!this.canDownloadData()) {
+			return this.createErrorResponse(
+				"You do not have permission to download files (requires the data-download privilege).",
+				"get_session_file forbidden",
+			);
+		}
+
+		const { file_id } = GetSessionFileInputSchema.parse(
+			request.params.arguments,
+		);
+		const fileIds = parseFileId(file_id);
+		if (!fileIds) {
+			return this.createErrorResponse(
+				'Invalid file_id. Pass the `file_id` returned from the "get_session_updates" tool verbatim.',
+				`get_session_file: invalid file_id ${file_id}`,
+			);
+		}
+
+		try {
+			const file =
+				await this.getThoughtSpotService(recorder).downloadSpotterFile(fileIds);
+			if (file.bytes.byteLength > MAX_SESSION_FILE_BYTES) {
+				return this.createErrorResponse(
+					`The file is too large to return (over ${MAX_SESSION_FILE_BYTES / (1024 * 1024)} MB). Ask the Analytics Agent for a smaller result.`,
+					"get_session_file: file too large",
+				);
+			}
+			return this.createMultiContentSuccessResponse(
+				[
+					{
+						type: "resource",
+						resource: {
+							uri: `thoughtspot-file:///${encodeURIComponent(fileIds.tsFileId)}`,
+							mimeType: file.contentType,
+							blob: Buffer.from(file.bytes).toString("base64"),
+						},
+					},
+				],
+				`Downloaded session file (${file.bytes.byteLength} bytes)`,
+			);
+		} catch (error) {
+			const status = this.apiErrorStatus(error);
+			if (status === 401) {
+				throw error;
+			}
+			console.error("Error downloading session file:", error);
+			const hint =
+				status === 403
+					? "You may not have permission to download this file."
+					: "The file may have expired; ask the Analytics Agent to generate it again.";
+			return this.createErrorResponse(
+				`Failed to download the file. ${hint}`,
+				`get_session_file failed (status ${status ?? "unknown"})`,
+			);
+		}
+	}
+
+	@WithSpan("call-get-data-source-columns")
+	async callGetDataSourceColumns(
+		request: z.infer<typeof CallToolRequestSchema>,
+		recorder: MetricsRecorder,
+	) {
+		const { data_source_id } = GetDataSourceColumnsInputSchema.parse(
+			request.params.arguments,
+		);
+
+		try {
+			const result =
+				await this.getThoughtSpotService(recorder).getDataSourceColumns(
+					data_source_id,
+				);
+			if (!result) {
+				return this.createErrorResponse(
+					`Data source ${data_source_id} was not found, or you do not have access to it. You can find data sources with \`search_objects\`.`,
+					"get_data_source_columns: not found",
+				);
+			}
+			return this.createStructuredContentSuccessResponse(
+				result,
+				`${result.columns.length} column(s) found`,
+			);
+		} catch (error) {
+			if (this.apiErrorStatus(error) === 401) {
+				throw error;
+			}
+			console.error("Error getting data source columns:", error);
+			return this.createErrorResponse(
+				`Failed to get data source columns: ${(error as Error).message}`,
+				"get_data_source_columns failed",
 			);
 		}
 	}
