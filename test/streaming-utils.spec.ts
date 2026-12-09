@@ -361,6 +361,30 @@ describe("processSpotter3EventStream", () => {
 		});
 	});
 
+	it("marks a SpotQL answer's iframe URL with its answer kind and leaves out the AC ids it lacks", async () => {
+		const storage = makeMockStorage();
+		const metadata = {
+			session_id: "sess-q",
+			gen_no: 1,
+			answer_kind: "spotql",
+			title: "SpotQL Answer",
+		};
+		const line = `data: ${JSON.stringify([{ id: "msg-q", type: "answer", metadata }])}\n`;
+
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.SIMPLIFIED,
+			CONV_ID,
+			makeReader([line]),
+			storage.appendMessages,
+		);
+
+		const [, messages] = storage.appendMessagesAndRestartTtl.mock.calls[0];
+		expect(messages[0].iframe_url).toBe(
+			`${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpMessageId=msg-q&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?sessionId=sess-q&genNo=1&answerKind=spotql`,
+		);
+	});
+
 	it("parses an answer event and constructs the correct iframe URL", async () => {
 		const storage = makeMockStorage();
 		const metadata = {
