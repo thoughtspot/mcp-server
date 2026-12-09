@@ -484,7 +484,10 @@ export const GetSessionFileInputSchema = z.object({
 
 export const GetDataSourceColumnsInputSchema = z.object({
 	data_source_id: z
-		.string()
+		.guid({
+			error:
+				"The `data_source_id` must be a data source GUID, not a name. Find data sources with `search_objects`.",
+		})
 		.describe(
 			'The ID of the data source, for example one returned by `search_objects` (type `WORKSHEET`) or an answer\'s `answer_data_source_id`. A valid ID follows the format "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".',
 		),

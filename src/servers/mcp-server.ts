@@ -1038,6 +1038,16 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		);
 	}
 
+	private messageTooLongResponse(message: string) {
+		if (message.length <= MAX_SESSION_MESSAGE_CHARS) {
+			return undefined;
+		}
+		return this.createErrorResponse(
+			`The message is too long (${message.length} characters). Shorten it to ${MAX_SESSION_MESSAGE_CHARS} characters or fewer and send it again; put background details in \`additional_context\` instead.`,
+			"send_session_message: message too long",
+		);
+	}
+
 	async callSendSessionMessageSpotterX(
 		request: z.infer<typeof CallToolRequestSchema>,
 		recorder: MetricsRecorder = NOOP_METRICS_RECORDER,
@@ -1053,6 +1063,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			has_additional_context: !!additional_context,
 			dashboard_id: dashboard_id ?? "(none)",
 		});
+
+		const tooLong = this.messageTooLongResponse(message);
+		if (tooLong) {
+			return tooLong;
+		}
 
 		const storageService = await this.getStorageService();
 		try {
@@ -1151,11 +1166,9 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			has_additional_context: !!additional_context,
 		});
 
-		if (message.length > MAX_SESSION_MESSAGE_CHARS) {
-			return this.createErrorResponse(
-				`The message is too long (${message.length} characters). Shorten it to ${MAX_SESSION_MESSAGE_CHARS} characters or fewer and send it again; put background details in \`additional_context\` instead.`,
-				"send_session_message: message too long",
-			);
+		const tooLong = this.messageTooLongResponse(message);
+		if (tooLong) {
+			return tooLong;
 		}
 
 		const storageService = await this.getStorageService();

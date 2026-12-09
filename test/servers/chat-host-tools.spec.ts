@@ -7,6 +7,7 @@ import {
 	SpotterResponseFormat,
 	ThoughtSpotApiError,
 } from "../../src/services/types";
+import { makeRequest } from "./helpers";
 
 vi.mock("../../src/metrics/mixpanel/mixpanel", () => ({
 	MixpanelTracker: class {
@@ -63,6 +64,7 @@ const ANSWER_ID = JSON.stringify({
 	conversation_id: "conv-1",
 	message_id: "msg-1",
 });
+const DATA_SOURCE_ID = "de1b3cfd-1725-400a-b6c7-0cd0f2b70bf1";
 const NEW_TOOLS = [
 	"get_answer_image",
 	"get_session_file",
@@ -333,7 +335,7 @@ describe("chat host tools", () => {
 	describe("get_data_source_columns", () => {
 		it("returns the columns as structured content", async () => {
 			const columns = {
-				data_source_id: "ws-1",
+				data_source_id: DATA_SOURCE_ID,
 				data_source_name: "Sales",
 				columns: [
 					{ name: "Revenue", category: "measure", data_type: "DOUBLE" },
@@ -347,11 +349,29 @@ describe("chat host tools", () => {
 			const { callTool } = connect(await newServer());
 
 			const result = await callTool("get_data_source_columns", {
-				data_source_id: "ws-1",
+				data_source_id: DATA_SOURCE_ID,
 			});
 
 			expect(result.isError).toBeFalsy();
 			expect(result.structuredContent).toEqual(columns);
+		});
+
+		it("rejects a data source name instead of an id", async () => {
+			const lookup = vi.spyOn(
+				ThoughtSpotService.prototype,
+				"getDataSourceColumns",
+			);
+			const server = await newServer();
+
+			await expect(
+				server.callGetDataSourceColumns(
+					makeRequest("get_data_source_columns", {
+						data_source_id: "Sales",
+					}) as any,
+					undefined as any,
+				),
+			).rejects.toThrow(/must be a data source GUID/);
+			expect(lookup).not.toHaveBeenCalled();
 		});
 
 		it("reports a missing data source", async () => {
@@ -362,7 +382,7 @@ describe("chat host tools", () => {
 			const { callTool } = connect(await newServer());
 
 			const result = await callTool("get_data_source_columns", {
-				data_source_id: "nope",
+				data_source_id: DATA_SOURCE_ID,
 			});
 
 			expect(result.isError).toBe(true);
@@ -377,7 +397,7 @@ describe("chat host tools", () => {
 			const { callTool } = connect(await newServer());
 
 			const result = await callTool("get_data_source_columns", {
-				data_source_id: "ws-1",
+				data_source_id: DATA_SOURCE_ID,
 			});
 
 			expect(result.isError).toBe(true);
@@ -394,7 +414,7 @@ describe("chat host tools", () => {
 			const { callTool } = connect(await newServer());
 
 			const result = await callTool("get_data_source_columns", {
-				data_source_id: "ws-1",
+				data_source_id: DATA_SOURCE_ID,
 			});
 
 			expect((result.content as any)[0].text).toContain("reauthenticate");
@@ -417,6 +437,27 @@ describe("chat host tools", () => {
 			const send = vi.spyOn(
 				ThoughtSpotService.prototype,
 				"sendSpotter3MessageStreaming",
+			);
+			const { callTool } = connect(server);
+
+			const result = await callTool("send_session_message", {
+				analytical_session_id: "conv-1",
+				message: "x".repeat(5001),
+			});
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any)[0].text).toContain("too long");
+			expect(storage.initializeConversation).not.toHaveBeenCalled();
+			expect(send).not.toHaveBeenCalled();
+		});
+
+		it("rejects a message over the length limit on the SpotterX path", async () => {
+			const server = await newServer();
+			(server as any).sessionInfo.configInfo.isSpotterXEnabled = true;
+			const storage = stubStorage(server);
+			const send = vi.spyOn(
+				ThoughtSpotService.prototype,
+				"sendSpotterXMessageStreaming",
 			);
 			const { callTool } = connect(server);
 
