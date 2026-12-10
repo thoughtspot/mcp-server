@@ -74,10 +74,18 @@ export const SearchObjectsInputSchema = z.object({
 			"The search term to find objects for, matched against object names or descriptions.",
 		),
 	types: z
-		.array(z.enum(["LIVEBOARD", "LIVEBOARD_VIZ", "ANSWER", "WORKSHEET"]))
+		.array(
+			z.enum([
+				"LIVEBOARD",
+				"LIVEBOARD_VIZ",
+				"ANSWER",
+				"DATA_MODEL",
+				"WORKSHEET",
+			]),
+		)
 		.optional()
 		.describe(
-			"Restrict results to these object types. Allowed values: 'LIVEBOARD', 'LIVEBOARD_VIZ' (a viz pinned on a Liveboard), 'ANSWER', 'WORKSHEET'. Omit to search all types.",
+			"Restrict results to these object types. Allowed values: 'LIVEBOARD', 'LIVEBOARD_VIZ' (a viz pinned on a Liveboard), 'ANSWER', 'DATA_MODEL'. 'WORKSHEET' is an older name for 'DATA_MODEL' and is still accepted. Omit to search all types.",
 		),
 	author_name: z
 		.string()
@@ -132,7 +140,7 @@ const SearchObjectResultSchema = z.object({
 	type: z
 		.string()
 		.describe(
-			"UPPER-case object type: 'LIVEBOARD', 'ANSWER', 'LIVEBOARD_VIZ' (a viz pinned on a Liveboard, i.e. a 'Liveboard viz'; `object_id` is the parent Liveboard and `visualization_id` the viz) or 'WORKSHEET'. Any of these can be passed straight back as a `types` filter.",
+			"UPPER-case object type: 'LIVEBOARD', 'ANSWER', 'LIVEBOARD_VIZ' (a viz pinned on a Liveboard, i.e. a 'Liveboard viz'; `object_id` is the parent Liveboard and `visualization_id` the viz) or 'DATA_MODEL' (a data source to ask questions of; render it as 'data model'). Any of these can be passed straight back as a `types` filter.",
 		),
 	author_name: z
 		.string()
@@ -302,7 +310,7 @@ export const CreateAnalysisSessionSpotter3InputSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			'The ID of the data source to query. Omit it by default: the Analytics Agent automatically selects the most relevant source based on the question. Set it only when the user has specified or confirmed a data source, or after this tool returns an error saying a data source is required. If the user names a data source but you do not have its ID, look it up with `search_objects` with `types: ["WORKSHEET"]`; if that finds no match, pass the name in the `additional_context` field of `send_session_message` instead. Do not call `search_objects` up front just to find a data source. A valid ID follows the following format: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" (for example, "de1b3cfd-1725-400a-b6c7-0cd0f2b70bf1").',
+			'The ID of the data source to query. Omit it by default: the Analytics Agent automatically selects the most relevant source based on the question. Set it only when the user has specified or confirmed a data source, or after this tool returns an error saying a data source is required. If the user names a data source but you do not have its ID, look it up with `search_objects` with `types: ["DATA_MODEL"]`; if that finds no match, pass the name in the `additional_context` field of `send_session_message` instead. Do not call `search_objects` up front just to find a data source. A valid ID follows the following format: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" (for example, "de1b3cfd-1725-400a-b6c7-0cd0f2b70bf1").',
 		),
 });
 
@@ -357,16 +365,9 @@ export const GetSessionUpdatesInputSchema = z.object({
 
 export const ConversationUpdateSchema = z.object({
 	type: z
-		.enum([
-			"text",
-			"text_chunk",
-			"answer",
-			"step_notification",
-			"question",
-			"file",
-		])
+		.enum(["text", "text_chunk", "answer", "step_notification", "question"])
 		.describe(
-			"The type of update: `text` or `text_chunk` for a natural language message from the Analytics Agent, `answer` for a query result, `step_notification` to announce key progress steps which the Agent is working through, `question` when the Agent needs input from the user before it can continue, or `file` for a file (such as a CSV or PDF) the Agent generated. Determines which other fields are populated.",
+			"The type of update: `text` or `text_chunk` for a natural language message from the Analytics Agent, `answer` for a query result, `step_notification` to announce key progress steps which the Agent is working through, or `question` when the Agent needs input from the user before it can continue. Determines which other fields are populated.",
 		),
 	is_thinking: z
 		.boolean()
@@ -433,24 +434,6 @@ export const ConversationUpdateSchema = z.object({
 		.describe(
 			"An embeddable URL for displaying the answer as an interactive visualization. Only present when `type` is `answer`, and only if embedded visualizations are enabled for this connection. If your environment supports iframes, you can use this URL as-is (do not modify it) to display an interactive chart or table. The URL can be stored and displayed again later: when it is rendered with the ThoughtSpot Visual Embed SDK, an answer older than its session lifetime is regenerated automatically. If your environment does not support iframes, you can share this URL unchanged with the user as a link to view the interactive visualization in a browser.",
 		),
-	file_id: z
-		.string()
-		.optional()
-		.describe(
-			"A unique identifier for the file. Only present when `type` is `file`. Pass it verbatim to `get_session_file` to download the file and share it with the user.",
-		),
-	file_name: z
-		.string()
-		.optional()
-		.describe(
-			"The display name of the file. Only present when `type` is `file`.",
-		),
-	file_type: z
-		.string()
-		.optional()
-		.describe(
-			"The kind of file, such as `csv` or `pdf`. Only present when `type` is `file`.",
-		),
 });
 
 export const GetSessionUpdatesOutputSchema = z.object({
@@ -464,60 +447,6 @@ export const GetSessionUpdatesOutputSchema = z.object({
 		.describe(
 			"Whether the Analytics Agent has finished responding. If `is_done` is false, you can make another `get_session_updates` call to get the next set of updates.",
 		),
-});
-
-export const GetAnswerImageInputSchema = z.object({
-	answer_id: z
-		.string()
-		.describe(
-			"The `answer_id` of an answer returned by `get_session_updates`. Pass it verbatim.",
-		),
-});
-
-export const GetSessionFileInputSchema = z.object({
-	file_id: z
-		.string()
-		.describe(
-			"The `file_id` of a `file` update returned by `get_session_updates`. Pass it verbatim.",
-		),
-});
-
-export const GetDataSourceColumnsInputSchema = z.object({
-	data_source_id: z
-		.guid({
-			error:
-				"The `data_source_id` must be a data source GUID, not a name. Find data sources with `search_objects`.",
-		})
-		.describe(
-			'The ID of the data source, for example one returned by `search_objects` (type `WORKSHEET`) or an answer\'s `answer_data_source_id`. A valid ID follows the format "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".',
-		),
-});
-
-export const GetDataSourceColumnsOutputSchema = z.object({
-	data_source_id: z.string().describe("The ID of the data source."),
-	data_source_name: z.string().describe("The name of the data source."),
-	columns: z
-		.array(
-			z.object({
-				name: z.string().describe("The column name."),
-				description: z
-					.string()
-					.optional()
-					.describe("The column description, when it has one."),
-				category: z
-					.enum(["date", "attribute", "measure"])
-					.describe(
-						"`date` for date columns, `attribute` for columns to group or filter by, `measure` for numeric columns to aggregate.",
-					),
-				data_type: z
-					.string()
-					.describe("The column data type, such as `VARCHAR` or `INT64`."),
-			}),
-		)
-		.describe("The columns of the data source."),
-	truncated: z
-		.boolean()
-		.describe("Whether the data source has more columns than were returned."),
 });
 
 export const GetSessionUpdatesRawOutputSchema = z.object({
@@ -777,10 +706,6 @@ export enum ToolName {
 	SendModelMessage = "send_model_message",
 	GetModelUpdates = "get_model_updates",
 	FinalizeModel = "finalize_model",
-	// V6 (chat hosts such as Slack and Teams)
-	GetAnswerImage = "get_answer_image",
-	GetSessionFile = "get_session_file",
-	GetDataSourceColumns = "get_data_source_columns",
 }
 
 /**
@@ -1071,9 +996,9 @@ export const toolDefinitionsV2 = [
 	{
 		name: ToolName.SearchObjects,
 		description: [
-			"Search for objects (Answers, Liveboards, Worksheets) matching a given search term. Supports optional filters (types, owner, tag, modified_since, verified_only) and pagination (limit, cursor). Returns `results` (ranked), plus `next_cursor`. Each result carries: object_id, title, type (LIVEBOARD | ANSWER | LIVEBOARD_VIZ | WORKSHEET; LIVEBOARD_VIZ is a viz pinned on a Liveboard — render it as 'Liveboard viz'), author_name, description, tags, last_modified (ISO-8601), verified, external_link, query (the saved question text for Answers/vizzes; null for Liveboards) and confidence. Returns identifiers and metadata only — never the object's data or contents, and it does not run queries.",
+			"Search for objects (Answers, Liveboards, data models) matching a given search term. Supports optional filters (types, owner, tag, modified_since, verified_only) and pagination (limit, cursor). Returns `results` (ranked), plus `next_cursor`. Each result carries: object_id, title, type (LIVEBOARD | ANSWER | LIVEBOARD_VIZ | DATA_MODEL; LIVEBOARD_VIZ is a viz pinned on a Liveboard — render it as 'Liveboard viz', and DATA_MODEL as 'data model'), author_name, description, tags, last_modified (ISO-8601), verified, external_link, query (the saved question text for Answers/vizzes; null for Liveboards) and confidence. Returns identifiers and metadata only — never the object's data or contents, and it does not run queries.",
 			"",
-			"Do not call this to pick a data source before asking an analytical question, and do not split the question into smaller search terms to find a dataset: `create_analysis_session` selects one automatically. Search for a Worksheet only when the user names one (to get its ID for `data_source_id`), asks to find one, or after `create_analysis_session` returns an error saying a data source is required.",
+			"Do not call this to pick a data source before asking an analytical question, and do not split the question into smaller search terms to find a dataset: `create_analysis_session` selects one automatically. Search for a data model only when the user names one (to get its ID for `data_source_id`), asks to find one, or after `create_analysis_session` returns an error saying a data source is required.",
 			"",
 			"Explaining an object is best grounded in its actual DATA, not this metadata: the fields here (title, description, `query` text, tags) describe an object, not its contents. `description` and `query` text are authoring metadata — they can be stale and are often copied verbatim across sibling vizzes, so two objects can share a byte-identical description while their data differs, which makes them unreliable for telling objects apart or explaining them.",
 			"",
@@ -1287,7 +1212,7 @@ const getDataToolDefinition = {
 	description: [
 		"Fetch the full data (columns and rows) of a saved Answer or Liveboard, identified by its GUID — typically an object found via `search_objects`. Use this to explain, describe, summarize, analyze, or interpret what a ThoughtSpot object, Liveboard, Answer, or visualization actually shows.",
 		"When the user wants to explain, describe, summarize, analyze, or interpret what a specific object contains or shows, an accurate answer comes from this tool's data, so you should fetch it first with the object's `id` and answer from the returned rows.",
-		"Use this only for an object the user refers to or one returned by a prior tool call. Do not use it, or `search_objects`, to answer a new analytical question: send that to the Analytics Agent via `create_analysis_session`. Worksheets are not supported.",
+		"Use this only for an object the user refers to or one returned by a prior tool call. Do not use it, or `search_objects`, to answer a new analytical question: send that to the Analytics Agent via `create_analysis_session`. Data models are not supported.",
 		"Runs the object's saved question (its existing filters and columns, unchanged) against the current data and returns the result, so the rows reflect the latest data and may differ from when the object was first saved. The result is shaped to the object's type: an Answer returns a single tabular result, a Liveboard returns one tabular result per visualization (each with its visualization id and name). To pull a single visualization pinned on a Liveboard, pass the Liveboard GUID as `object_id` and the visualization GUID in `visualization_ids`. Each result includes the column names and data rows. Use the optional `max_rows` to bound the rows returned per visualization (defaults to 25).",
 		"Liveboard fetches are time-bound: they return as many visualizations as can be fetched within the time limit, so not every requested visualization is guaranteed to come back, even when `visualization_ids` is given. A typical call handles about 25 visualizations. If a visualization you need is missing from the result, request it by GUID in a follow-up call. If `visualization_ids` is omitted, the call returns as many of the Liveboard's visualizations as fit within the time limit.",
 		GET_DATA_ANALYTICS_AGENT_ANSWER_DESCRIPTION,
@@ -1386,54 +1311,6 @@ export const toolDefinitionsV5 = [
 	}),
 	modifyDashboardToolDefinition,
 	getDashboardStatusToolDefinition,
-];
-
-const getAnswerImageToolDefinition = {
-	name: ToolName.GetAnswerImage,
-	description:
-		"Get the chart of an Analytics Agent answer as a PNG image. Use this to show the user an answer's visualization when your environment cannot display `iframe_url`, for example in a chat app. Pass the `answer_id` from `get_session_updates` verbatim. Requires the data-download privilege.",
-	inputSchema: z.toJSONSchema(GetAnswerImageInputSchema),
-	annotations: {
-		title: "Get Answer Image",
-		readOnlyHint: true,
-		destructiveHint: false,
-		openWorldHint: false,
-	},
-};
-
-const getSessionFileToolDefinition = {
-	name: ToolName.GetSessionFile,
-	description:
-		"Download a file (such as a CSV or PDF) the Analytics Agent generated during an analytical session. Use this when `get_session_updates` returns an update with `type` `file`, then share the file with the user. Pass the `file_id` verbatim. Requires the data-download privilege.",
-	inputSchema: z.toJSONSchema(GetSessionFileInputSchema),
-	annotations: {
-		title: "Get Session File",
-		readOnlyHint: true,
-		destructiveHint: false,
-		openWorldHint: false,
-	},
-};
-
-const getDataSourceColumnsToolDefinition = {
-	name: ToolName.GetDataSourceColumns,
-	description:
-		"List the columns of a data source, grouped as dates, attributes and measures. Use this when the user asks what data a data source contains or what questions they can ask of it, or to help them phrase a question before sending it to the Analytics Agent.",
-	inputSchema: z.toJSONSchema(GetDataSourceColumnsInputSchema),
-	outputSchema: z.toJSONSchema(GetDataSourceColumnsOutputSchema),
-	annotations: {
-		title: "Get Data Source Columns",
-		readOnlyHint: true,
-		destructiveHint: false,
-		openWorldHint: false,
-	},
-};
-
-// V6 — answer images, agent files and data source columns, for chat hosts like Slack and Teams
-export const toolDefinitionsV6 = [
-	...toolDefinitionsV5,
-	getAnswerImageToolDefinition,
-	getSessionFileToolDefinition,
-	getDataSourceColumnsToolDefinition,
 ];
 
 // SendSessionMessage has a slightly different contract for SpotterX

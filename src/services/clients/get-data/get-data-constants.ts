@@ -3,7 +3,7 @@
 export const ANALYTICS_AGENT_ANSWER_TYPE = "ANALYTICS_AGENT_ANSWER";
 
 // Object types get_data accepts as input — mirrors search_objects `type` (minus
-// WORKSHEET, which has no saved data), plus ANALYTICS_AGENT_ANSWER. LIVEBOARD_VIZ
+// DATA_MODEL, which has no saved data), plus ANALYTICS_AGENT_ANSWER. LIVEBOARD_VIZ
 // resolves to the Liveboard endpoint. Single source for the Zod schema and the
 // endpoint switch; keep the order, the REST client destructures it.
 export const GET_DATA_SUPPORTED_TYPES = [

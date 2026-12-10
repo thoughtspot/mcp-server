@@ -4,7 +4,6 @@ import {
 	toolDefinitionsV3,
 	toolDefinitionsV4,
 	toolDefinitionsV5,
-	toolDefinitionsV6,
 } from "./tool-definitions";
 
 export const YYYY_MM_DD_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
@@ -63,9 +62,8 @@ export function getReleaseDateIdentifier(
 export const VERSION_REGISTRY: VersionConfig[] = [
 	{
 		version: ["beta"],
-		tools: [...toolDefinitionsV6],
-		description:
-			"Beta version: get_answer_image, get_session_file and get_data_source_columns added",
+		tools: [...toolDefinitionsV5],
+		description: "Beta version",
 	},
 	{
 		// Dashboard designer tools. Release date is a placeholder until the release is scheduled.

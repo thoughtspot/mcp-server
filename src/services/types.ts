@@ -114,33 +114,7 @@ export interface AnswerMessage extends BaseMessage {
 	answer_data_source_name?: string;
 }
 
-export interface DataSourceColumn {
-	name: string;
-	description?: string;
-	category: "date" | "attribute" | "measure";
-	data_type: string;
-}
-
-export interface DataSourceColumns {
-	data_source_id: string;
-	data_source_name: string;
-	columns: DataSourceColumn[];
-	truncated: boolean;
-}
-
-// A file (e.g. CSV/PDF) the agent generated; fetched with get_session_file
-export interface FileMessage extends BaseMessage {
-	type: "file";
-	file_id: string;
-	file_name: string;
-	file_type: string;
-}
-
-export type Message =
-	| TextMessage
-	| QuestionMessage
-	| AnswerMessage
-	| FileMessage;
+export type Message = TextMessage | QuestionMessage | AnswerMessage;
 
 // In raw mode, upstream events are passed through unmodified instead of being reshaped into a
 // `Message`, so their shape is not guaranteed to match `Message` at all.

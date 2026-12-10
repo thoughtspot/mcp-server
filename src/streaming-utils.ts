@@ -6,7 +6,6 @@ import {
 } from "./metrics/runtime/tool-metrics";
 import { withSpan } from "./metrics/tracing/tracing-utils";
 import { buildAnswerId } from "./services/answer-id-utils";
-import { buildFileId } from "./services/file-id-utils";
 import {
 	type Message,
 	type QuestionMessage,
@@ -97,7 +96,6 @@ export const processSpotter3EventStream = async (
 	) => Promise<void>,
 	recorder?: MetricsRecorder,
 	suppressIframes = false,
-	includeFiles = false,
 ) => {
 	return await withSpan("process-spotter3-event-stream", async (span: Span) => {
 		// Include the operation on every stream-message metric so future streamed
@@ -107,11 +105,10 @@ export const processSpotter3EventStream = async (
 		span.setAttribute("conversation_id", conversationId);
 		let nTextMessagesParsed = 0;
 		let nAnswerMessagesParsed = 0;
-		let nFileMessagesParsed = 0;
-		let nMessagesIgnored = 0;
-		let spanHasError = false;
 		// Auto mode: data source id -> name, from search_datasets candidates
 		const dataSourceNames = new Map<string, string>();
+		let nMessagesIgnored = 0;
+		let spanHasError = false;
 
 		try {
 			const decoder = new TextDecoder();
@@ -289,30 +286,6 @@ export const processSpotter3EventStream = async (
 								}
 							}
 							nMessagesIgnored++;
-						} else if (item.type === "file" && includeFiles) {
-							// The download needs the file event's conversation, if it carries one
-							const fileConversationId =
-								item.metadata?.conv_id || conversationId;
-							for (const file of item.files ?? []) {
-								if (!file?.ts_file_id || file.expired) {
-									nMessagesIgnored++;
-									continue;
-								}
-								nFileMessagesParsed++;
-								recordUpstreamStreamMessageMetric(
-									recorder,
-									upstreamOperation,
-									"file",
-									false,
-								);
-								newMessages.push({
-									is_thinking: false,
-									type: "file",
-									file_id: buildFileId(fileConversationId, file.ts_file_id),
-									file_name: file.display_name || file.ts_file_id,
-									file_type: file.file_type ?? "",
-								});
-							}
 						} else if (
 							item.type === "ack" ||
 							item.type === "file" ||
@@ -373,11 +346,9 @@ export const processSpotter3EventStream = async (
 
 		span.setAttributes({
 			spotter_response_format: spotterResponseFormat,
-			total_messages_parsed:
-				nTextMessagesParsed + nAnswerMessagesParsed + nFileMessagesParsed,
+			total_messages_parsed: nTextMessagesParsed + nAnswerMessagesParsed,
 			total_text_messages_parsed: nTextMessagesParsed,
 			total_answer_messages_parsed: nAnswerMessagesParsed,
-			total_file_messages_parsed: nFileMessagesParsed,
 			total_messages_ignored: nMessagesIgnored,
 		});
 		if (!spanHasError) {

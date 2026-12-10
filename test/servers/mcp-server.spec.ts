@@ -341,13 +341,13 @@ describe("MCP Server", () => {
 				.description;
 			expect(dataSource).toMatch(/Omit it by default/);
 			expect(dataSource).toMatch(/look it up with `search_objects`/);
-			expect(dataSource).toContain('types: ["WORKSHEET"]');
+			expect(dataSource).toContain('types: ["DATA_MODEL"]');
 
 			const getData = byName("get_data");
 			expect(getData?.description).toMatch(
 				/Do not use it, or `search_objects`, to answer a new analytical question/,
 			);
-			expect(getData?.description).toMatch(/Worksheets are not supported/);
+			expect(getData?.description).toMatch(/Data models are not supported/);
 		});
 
 		it("keeps dashboard tool descriptions free of imperatives and stale tool names", async () => {
@@ -451,8 +451,7 @@ describe("MCP Server", () => {
 				expect(tools.map((t) => t.name).indexOf("send_session_message")).toBe(
 					3,
 				);
-				// Beta adds get_answer_image, get_session_file and get_data_source_columns
-				expect(tools).toHaveLength(apiVersion === "beta" ? 16 : 13);
+				expect(tools).toHaveLength(13);
 
 				const [messageTool] = messageTools;
 				const properties = (messageTool.inputSchema as any).properties;
@@ -1322,7 +1321,6 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				undefined,
 				true,
-				false,
 			);
 		});
 	});
@@ -2559,7 +2557,6 @@ describe("MCP Server", () => {
 				expect.any(Function),
 				undefined,
 				false,
-				false,
 			);
 		});
 
@@ -2579,7 +2576,6 @@ describe("MCP Server", () => {
 				SpotterResponseFormat.SIMPLIFIED,
 				expect.any(Function),
 				"The user is focused on North America",
-				false,
 				false,
 			);
 		});
