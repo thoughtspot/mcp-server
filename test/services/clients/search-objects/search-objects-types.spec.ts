@@ -17,6 +17,9 @@ describe("search-objects-types", () => {
 				"question_answer_book",
 			]);
 			expect(resolveObjectTypeFacets(["WORKSHEET"])).toEqual(["logical_table"]);
+			expect(resolveObjectTypeFacets(["DATA_MODEL"])).toEqual([
+				"logical_table",
+			]);
 		});
 
 		it("is case- and whitespace-insensitive", () => {
@@ -47,11 +50,11 @@ describe("search-objects-types", () => {
 				"Liveboard viz",
 			);
 			expect(resolveResultTypeToCanonical("WORKSHEET_RESULT")).toBe(
-				"Worksheet",
+				"Data model",
 			);
-			// A logical table surfaces as a Worksheet too.
+			// A logical table surfaces as a data model too.
 			expect(resolveResultTypeToCanonical("LOGICAL_TABLE_RESULT")).toBe(
-				"Worksheet",
+				"Data model",
 			);
 		});
 

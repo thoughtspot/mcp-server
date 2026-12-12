@@ -74,10 +74,18 @@ export const SearchObjectsInputSchema = z.object({
 			"The search term to find objects for, matched against object names or descriptions.",
 		),
 	types: z
-		.array(z.enum(["LIVEBOARD", "LIVEBOARD_VIZ", "ANSWER", "WORKSHEET"]))
+		.array(
+			z.enum([
+				"LIVEBOARD",
+				"LIVEBOARD_VIZ",
+				"ANSWER",
+				"DATA_MODEL",
+				"WORKSHEET",
+			]),
+		)
 		.optional()
 		.describe(
-			"Restrict results to these object types. Allowed values: 'LIVEBOARD', 'LIVEBOARD_VIZ' (a viz pinned on a Liveboard), 'ANSWER', 'WORKSHEET'. Omit to search all types.",
+			"Restrict results to these object types. Allowed values: 'LIVEBOARD', 'LIVEBOARD_VIZ' (a viz pinned on a Liveboard), 'ANSWER', 'DATA_MODEL'. 'WORKSHEET' is an older name for 'DATA_MODEL' and is still accepted. Omit to search all types.",
 		),
 	author_name: z
 		.string()
@@ -132,7 +140,7 @@ const SearchObjectResultSchema = z.object({
 	type: z
 		.string()
 		.describe(
-			"UPPER-case object type: 'LIVEBOARD', 'ANSWER', 'LIVEBOARD_VIZ' (a viz pinned on a Liveboard, i.e. a 'Liveboard viz'; `object_id` is the parent Liveboard and `visualization_id` the viz) or 'WORKSHEET'. Any of these can be passed straight back as a `types` filter.",
+			"UPPER-case object type: 'LIVEBOARD', 'ANSWER', 'LIVEBOARD_VIZ' (a viz pinned on a Liveboard, i.e. a 'Liveboard viz'; `object_id` is the parent Liveboard and `visualization_id` the viz) or 'DATA_MODEL' (a data source to ask questions of; render it as 'data model'). Any of these can be passed straight back as a `types` filter.",
 		),
 	author_name: z
 		.string()
@@ -302,7 +310,7 @@ export const CreateAnalysisSessionSpotter3InputSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			'The ID of the data source to query. Omit it by default: the Analytics Agent automatically selects the most relevant source based on the question. Set it only when the user has specified or confirmed a data source, or after this tool returns an error saying a data source is required. If the user names a data source but you do not have its ID, look it up with `search_objects` with `types: ["WORKSHEET"]`; if that finds no match, pass the name in the `additional_context` field of `send_session_message` instead. Do not call `search_objects` up front just to find a data source. A valid ID follows the following format: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" (for example, "de1b3cfd-1725-400a-b6c7-0cd0f2b70bf1").',
+			'The ID of the data source to query. Omit it by default: the Analytics Agent automatically selects the most relevant source based on the question. Set it only when the user has specified or confirmed a data source, or after this tool returns an error saying a data source is required. If the user names a data source but you do not have its ID, look it up with `search_objects` with `types: ["DATA_MODEL"]`; if that finds no match, pass the name in the `additional_context` field of `send_session_message` instead. Do not call `search_objects` up front just to find a data source. A valid ID follows the following format: "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" (for example, "de1b3cfd-1725-400a-b6c7-0cd0f2b70bf1").',
 		),
 });
 
@@ -407,6 +415,12 @@ export const ConversationUpdateSchema = z.object({
 		.optional()
 		.describe(
 			"The identifier of the data source which the answer is created on. Only present when `type` is `answer`. You can use this to understand which answers were created with the same data source, or to initiate future conversations using the same data source.",
+		),
+	answer_data_source_name: z
+		.string()
+		.optional()
+		.describe(
+			"The name of the data source which the answer is created on. Only present when `type` is `answer` and the Analytics Agent chose the data source itself. Tell the user which data source was used, so they can check the numbers.",
 		),
 	answer_query: z
 		.string()
@@ -982,9 +996,9 @@ export const toolDefinitionsV2 = [
 	{
 		name: ToolName.SearchObjects,
 		description: [
-			"Search for objects (Answers, Liveboards, Worksheets) matching a given search term. Supports optional filters (types, owner, tag, modified_since, verified_only) and pagination (limit, cursor). Returns `results` (ranked), plus `next_cursor`. Each result carries: object_id, title, type (LIVEBOARD | ANSWER | LIVEBOARD_VIZ | WORKSHEET; LIVEBOARD_VIZ is a viz pinned on a Liveboard — render it as 'Liveboard viz'), author_name, description, tags, last_modified (ISO-8601), verified, external_link, query (the saved question text for Answers/vizzes; null for Liveboards) and confidence. Returns identifiers and metadata only — never the object's data or contents, and it does not run queries.",
+			"Search for objects (Answers, Liveboards, data models) matching a given search term. Supports optional filters (types, owner, tag, modified_since, verified_only) and pagination (limit, cursor). Returns `results` (ranked), plus `next_cursor`. Each result carries: object_id, title, type (LIVEBOARD | ANSWER | LIVEBOARD_VIZ | DATA_MODEL; LIVEBOARD_VIZ is a viz pinned on a Liveboard — render it as 'Liveboard viz', and DATA_MODEL as 'data model'), author_name, description, tags, last_modified (ISO-8601), verified, external_link, query (the saved question text for Answers/vizzes; null for Liveboards) and confidence. Returns identifiers and metadata only — never the object's data or contents, and it does not run queries.",
 			"",
-			"Do not call this to pick a data source before asking an analytical question, and do not split the question into smaller search terms to find a dataset: `create_analysis_session` selects one automatically. Search for a Worksheet only when the user names one (to get its ID for `data_source_id`), asks to find one, or after `create_analysis_session` returns an error saying a data source is required.",
+			"Do not call this to pick a data source before asking an analytical question, and do not split the question into smaller search terms to find a dataset: `create_analysis_session` selects one automatically. Search for a data model only when the user names one (to get its ID for `data_source_id`), asks to find one, or after `create_analysis_session` returns an error saying a data source is required.",
 			"",
 			"Explaining an object is best grounded in its actual DATA, not this metadata: the fields here (title, description, `query` text, tags) describe an object, not its contents. `description` and `query` text are authoring metadata — they can be stale and are often copied verbatim across sibling vizzes, so two objects can share a byte-identical description while their data differs, which makes them unreliable for telling objects apart or explaining them.",
 			"",
@@ -1198,7 +1212,7 @@ const getDataToolDefinition = {
 	description: [
 		"Fetch the full data (columns and rows) of a saved Answer or Liveboard, identified by its GUID — typically an object found via `search_objects`. Use this to explain, describe, summarize, analyze, or interpret what a ThoughtSpot object, Liveboard, Answer, or visualization actually shows.",
 		"When the user wants to explain, describe, summarize, analyze, or interpret what a specific object contains or shows, an accurate answer comes from this tool's data, so you should fetch it first with the object's `id` and answer from the returned rows.",
-		"Use this only for an object the user refers to or one returned by a prior tool call. Do not use it, or `search_objects`, to answer a new analytical question: send that to the Analytics Agent via `create_analysis_session`. Worksheets are not supported.",
+		"Use this only for an object the user refers to or one returned by a prior tool call. Do not use it, or `search_objects`, to answer a new analytical question: send that to the Analytics Agent via `create_analysis_session`. Data models are not supported.",
 		"Runs the object's saved question (its existing filters and columns, unchanged) against the current data and returns the result, so the rows reflect the latest data and may differ from when the object was first saved. The result is shaped to the object's type: an Answer returns a single tabular result, a Liveboard returns one tabular result per visualization (each with its visualization id and name). To pull a single visualization pinned on a Liveboard, pass the Liveboard GUID as `object_id` and the visualization GUID in `visualization_ids`. Each result includes the column names and data rows. Use the optional `max_rows` to bound the rows returned per visualization (defaults to 25).",
 		"Liveboard fetches are time-bound: they return as many visualizations as can be fetched within the time limit, so not every requested visualization is guaranteed to come back, even when `visualization_ids` is given. A typical call handles about 25 visualizations. If a visualization you need is missing from the result, request it by GUID in a follow-up call. If `visualization_ids` is omitted, the call returns as many of the Liveboard's visualizations as fit within the time limit.",
 		GET_DATA_ANALYTICS_AGENT_ANSWER_DESCRIPTION,

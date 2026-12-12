@@ -53,6 +53,21 @@ import type {
 	SpotterResponseFormat,
 } from "./types";
 
+// Control characters other than line breaks and tabs, which can hide text from the user
+const HIDDEN_CONTROL_CHARS = /[^\P{Cc}\n\r\t]/gu;
+
+/** The text sent to the Analytics Agent: the message plus any additional context. */
+export function buildAgentMessage(
+	message: string,
+	additionalContext?: string,
+): string {
+	const safeMessage = message.replace(HIDDEN_CONTROL_CHARS, "");
+	const safeContext = additionalContext?.replace(HIDDEN_CONTROL_CHARS, "");
+	return safeContext
+		? `${safeMessage}\n\nAdditional Context:\n${safeContext}`
+		: safeMessage;
+}
+
 type ThoughtSpotServiceMetricsOptions = {
 	recorder?: MetricsRecorder;
 	metricsEnv?: MetricsEnvLike;
@@ -378,9 +393,7 @@ export class ThoughtSpotService {
 		});
 
 		try {
-			const finalMessage = additionalContext
-				? `${message}\n\nAdditional Context:\n${additionalContext}`
-				: message;
+			const finalMessage = buildAgentMessage(message, additionalContext);
 
 			// Validate the response body inside the observed call so an unusable streaming
 			// response is counted as `upstream_error` instead of a false success.
@@ -516,9 +529,7 @@ export class ThoughtSpotService {
 		});
 
 		try {
-			const finalMessage = additionalContext
-				? `${message}\n\nAdditional Context:\n${additionalContext}`
-				: message;
+			const finalMessage = buildAgentMessage(message, additionalContext);
 
 			// Validate the response body inside the observed call so an unusable streaming
 			// response is counted as `upstream_error` instead of a false success.
@@ -988,13 +999,68 @@ export class ThoughtSpotService {
 		);
 		span?.setAttribute("limit", params.limit ?? 10);
 
-		const result = await this.observeUpstreamCall(
-			UPSTREAM_OPERATION_NAMES.searchObjects,
-			() => this.client.searchObjects(params),
+		const result = await this.dropSpotterDisabledDataSources(
+			await this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.searchObjects,
+				() => this.client.searchObjects(params),
+			),
 		);
 
 		span?.setAttribute("results_count", result.results.length);
 		return result;
+	}
+
+	/**
+	 * Drop data sources with AI answers turned off: the Analytics Agent can't query them.
+	 * Fails open, since the lookup is only a refinement.
+	 */
+	private async dropSpotterDisabledDataSources(
+		result: SearchObjectsResponse,
+	): Promise<SearchObjectsResponse> {
+		if ("status" in result) {
+			return result;
+		}
+		const ids = result.results
+			.filter((r) => r.type === "DATA_MODEL")
+			.map((r) => r.object_id);
+		if (ids.length === 0) {
+			return result;
+		}
+
+		let disabled: Set<string>;
+		try {
+			const resp = await this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.searchMetadata,
+				() =>
+					this.client.searchMetadata({
+						metadata: ids.map((id) => ({
+							identifier: id,
+							type: "LOGICAL_TABLE",
+						})),
+						record_size: ids.length,
+					}),
+			);
+			disabled = new Set(
+				resp
+					.filter((d) => d.metadata_header?.aiAnswerGenerationDisabled === true)
+					.map((d) => d.metadata_id ?? d.metadata_header?.id),
+			);
+		} catch (error) {
+			console.error("Failed to check AI answer status of data sources:", error);
+			return result;
+		}
+		if (disabled.size === 0) {
+			return result;
+		}
+
+		getActiveSpan()?.setAttribute("spotter_disabled_dropped", disabled.size);
+		const results = result.results.filter(
+			(r) => !(r.type === "DATA_MODEL" && disabled.has(r.object_id)),
+		);
+		if (results.length === 0 && result.next_cursor === null) {
+			return { status: "no_results", results: [], next_cursor: null };
+		}
+		return { ...result, results };
 	}
 
 	/**

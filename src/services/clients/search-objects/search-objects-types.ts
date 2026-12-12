@@ -27,7 +27,7 @@ export interface SearchObjectResult {
 	object_id: string;
 	visualization_id?: string;
 	title: string;
-	// UPPER-case enum: LIVEBOARD | ANSWER | WORKSHEET (viz collapses to LIVEBOARD).
+	// UPPER-case enum: LIVEBOARD | ANSWER | DATA_MODEL (viz collapses to LIVEBOARD).
 	type: string;
 	author_name: string;
 	// Omitted when the object has no description.
@@ -98,7 +98,7 @@ export type SearchObjectsResponse =
 	| SearchObjectsError;
 
 // Object-type mappings for the search: between the strict `types` filter enum
-// (LIVEBOARD | LIVEBOARD_VIZ | ANSWER | WORKSHEET) the agent supplies and the
+// (LIVEBOARD | LIVEBOARD_VIZ | ANSWER | DATA_MODEL) the agent supplies and the
 // two backend vocabularies — the Eureka OBJECT_TYPE facet, and the resultType
 // strings the backend returns which we surface as `type`.
 
@@ -108,6 +108,8 @@ const OBJECT_TYPE_FACET_VALUE: Record<string, string> = {
 	LIVEBOARD: "pinboard_answer_book",
 	LIVEBOARD_VIZ: "visualization",
 	ANSWER: "question_answer_book",
+	DATA_MODEL: "logical_table",
+	// Older name for DATA_MODEL, still accepted
 	WORKSHEET: "logical_table",
 };
 
@@ -131,8 +133,8 @@ const RESULT_TYPE_TO_CANONICAL: Record<string, string> = {
 	ANSWER_RESULT: "Answer",
 	PINBOARD_RESULT: "Liveboard",
 	PINBOARD_VIZ_RESULT: "Liveboard viz",
-	WORKSHEET_RESULT: "Worksheet",
-	LOGICAL_TABLE_RESULT: "Worksheet",
+	WORKSHEET_RESULT: "Data model",
+	LOGICAL_TABLE_RESULT: "Data model",
 };
 
 // Map an Eureka resultType to its canonical concept, or undefined if unknown.
