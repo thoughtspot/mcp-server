@@ -13,7 +13,10 @@ import {
 } from "../metrics/runtime/metrics-recorder";
 import type { ToolMetricApiSurface } from "../metrics/runtime/tool-metrics";
 import { WithSpan } from "../metrics/tracing/tracing-utils";
-import { parseAnswerId } from "../services/answer-id-utils";
+import {
+	type ParsedAnswerId,
+	parseAnswerId,
+} from "../services/answer-id-utils";
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
@@ -54,6 +57,7 @@ import {
 	findTaskDashboardMismatch,
 	invalidAnswerIdResult,
 	parseAnswerIds,
+	resolveDashboardAnswers,
 	resolveTaskDashboard,
 	runDashboardWork,
 } from "../spotterviz/dashboard-tools";
@@ -1280,14 +1284,22 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			CreateDashboardLegacyInputSchema.parse(request.params.arguments);
 		span?.setAttribute("total_answers", answers.length);
 
-		const transformedAnswers = parseAnswerIds(answers);
-		if (!transformedAnswers) {
+		const parsedAnswers = parseAnswerIds(answers);
+		if (!parsedAnswers) {
 			return this.toolResponse(invalidAnswerIdResult(answers));
 		}
 
-		const liveboard = await this.getThoughtSpotService(
-			recorder,
-		).fetchTMLAndCreateLiveboard(title, transformedAnswers, note_tile);
+		const service = this.getThoughtSpotService(recorder);
+		const editedMessages = this.editedMessageLookup(service);
+		const transformedAnswers = await resolveDashboardAnswers(
+			parsedAnswers,
+			(answerId) => this.resolveLatestAnswer(service, answerId, editedMessages),
+		);
+		const liveboard = await service.fetchTMLAndCreateLiveboard(
+			title,
+			transformedAnswers,
+			note_tile,
+		);
 
 		if (liveboard.error) {
 			return this.createErrorResponse(
@@ -1356,8 +1368,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		}
 
-		const transformedAnswers = parseAnswerIds(answers ?? []);
-		if (!transformedAnswers) {
+		const parsedAnswers = parseAnswerIds(answers ?? []);
+		if (!parsedAnswers) {
 			return this.toolResponse(invalidAnswerIdResult(answers ?? []));
 		}
 
@@ -1367,10 +1379,13 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				storage: await this.getStorageService(),
 				resolveLiveboard: hasAnswers
 					? async () => {
+							const service = this.getThoughtSpotService(recorder);
+							const editedMessages = this.editedMessageLookup(service);
 							const liveboard = await withTimeout(
-								this.getThoughtSpotService(recorder).fetchTMLAndCreateLiveboard(
-									title,
-									transformedAnswers,
+								resolveDashboardAnswers(parsedAnswers, (answerId) =>
+									this.resolveLatestAnswer(service, answerId, editedMessages),
+								).then((transformedAnswers) =>
+									service.fetchTMLAndCreateLiveboard(title, transformedAnswers),
 								),
 								UPSTREAM_CALL_TIMEOUT_MS * 2,
 								"Building the dashboard from the answers",
@@ -1630,6 +1645,91 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		);
 	}
 
+	/**
+	 * Looks up which messages of a Spotter 3 conversation were edited, reading each
+	 * conversation once however many answers come from it. A conversation that cannot be
+	 * read counts as having no edits, so its answers are read as they were handed out.
+	 */
+	private editedMessageLookup(
+		service: ThoughtSpotService,
+	): (conversationId: string) => Promise<Set<string>> {
+		const byConversation = new Map<string, Promise<Set<string>>>();
+		return (conversationId) => {
+			let edited = byConversation.get(conversationId);
+			if (!edited) {
+				edited = service
+					.getSpotter3EditedMessageIds(conversationId)
+					.catch((error) => {
+						if (this.apiErrorStatus(error) === 401) {
+							throw error;
+						}
+						console.error(
+							"Could not read the conversation to look for edited answers:",
+							error,
+						);
+						return new Set<string>();
+					});
+				byConversation.set(conversationId, edited);
+			}
+			return edited;
+		};
+	}
+
+	/**
+	 * The ids to read an Analytics Agent answer with, for its latest version.
+	 *
+	 * A Spotter 3 answer can be edited after it was handed out: the user edits the chart in
+	 * the answer frame and the edit is saved as a new version of its conversation message.
+	 * The ids in the `answer_id` still name the original. So when the message has more than
+	 * one version, load it for the ids of the latest one. That re-runs the query, so it is
+	 * done only for edited answers; every other answer (all of them on a ThoughtSpot release
+	 * without in-frame editing) is read with the ids in its `answer_id`, as before.
+	 *
+	 * If the load fails for any reason but auth, fall back to the ids in the `answer_id` and
+	 * keep the load's error, in case those ids fail too. SpotterX answers, and ids without
+	 * conversation ids, come back as stored: rebuilding a SpotterX answer from its recipe
+	 * gives the original, so there is nothing newer to load.
+	 */
+	private async resolveLatestAnswer(
+		service: ThoughtSpotService,
+		answer: ParsedAnswerId,
+		editedMessages: (conversationId: string) => Promise<Set<string>>,
+	): Promise<{
+		sessionIdentifier: string;
+		generationNumber: number;
+		// Whether the ids came from loading the answer's conversation message
+		loaded?: boolean;
+		loadError?: unknown;
+	}> {
+		const stored = {
+			sessionIdentifier: answer.sessionIdentifier,
+			generationNumber: answer.generationNumber,
+		};
+		const reload = answer.reload;
+		if (reload?.kind !== "spotter3") {
+			return stored;
+		}
+		const edited = await editedMessages(reload.conversationId);
+		if (!edited.has(reload.messageId)) {
+			return stored;
+		}
+		try {
+			return {
+				...(await service.reloadSpotterAnswer(reload)),
+				loaded: true,
+			};
+		} catch (error) {
+			if (this.apiErrorStatus(error) === 401) {
+				throw error;
+			}
+			console.error(
+				"Could not load the latest version of an edited answer, using the ids in answer_id:",
+				error,
+			);
+			return { ...stored, loadError: error };
+		}
+	}
+
 	private async callGetSpotterAnswerData(
 		answerId: string,
 		maxRows: number | undefined,
@@ -1644,40 +1744,51 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 
 		const service = this.getThoughtSpotService(recorder);
-		const fetchRows = (sessionIdentifier: string, generationNumber: number) =>
+		const fetchRows = (ids: {
+			sessionIdentifier: string;
+			generationNumber: number;
+		}) =>
 			service.getSpotterAnswerData({
-				sessionIdentifier,
-				generationNumber,
+				sessionIdentifier: ids.sessionIdentifier,
+				generationNumber: ids.generationNumber,
 				maxRows,
 			});
 
 		try {
 			let result: GetDataResult;
+			// An edited Spotter 3 answer is read from its latest version
+			const latest = await this.resolveLatestAnswer(
+				service,
+				answer,
+				this.editedMessageLookup(service),
+			);
 			try {
-				result = await fetchRows(
-					answer.sessionIdentifier,
-					answer.generationNumber,
-				);
+				result = await fetchRows(latest);
 			} catch (error) {
-				// The answer's session ids expire after about 8 hours. Load it again
-				// through its conversation for fresh ids, unless auth was the problem.
-				// A CSV that won't parse is not an expiry, so don't re-run the query for it.
+				// The ids in the answer_id expire after about 8 hours. Load the answer again
+				// through its conversation for fresh ids, unless auth was the problem or it
+				// was just loaded. A CSV that won't parse is not an expiry, so don't re-run
+				// the query for it.
 				const status = this.apiErrorStatus(error);
 				if (
 					error instanceof SpotterAnswerCsvError ||
 					status === 401 ||
-					status === 403
+					status === 403 ||
+					latest.loaded
 				) {
 					throw error;
+				}
+				// The edited answer's load failed already; its error says more than the
+				// export's about why.
+				if (latest.loadError) {
+					throw latest.loadError;
 				}
 				if (!answer.reload) {
 					console.error("No answer reload ids in answer_id:", answerId);
 					throw error;
 				}
-				const fresh = await service.reloadSpotterAnswer(answer.reload);
 				result = await fetchRows(
-					fresh.sessionIdentifier,
-					fresh.generationNumber,
+					await service.reloadSpotterAnswer(answer.reload),
 				);
 			}
 			return this.createStructuredContentSuccessResponse(

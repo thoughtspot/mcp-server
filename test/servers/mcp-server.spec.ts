@@ -94,6 +94,7 @@ describe("MCP Server", () => {
 			exportAnswerReport: vi.fn().mockResolvedValue({
 				text: vi.fn().mockResolvedValue("The total revenue is $1,000,000"),
 			}),
+			fetchSpotter3EditedMessageIds: vi.fn().mockResolvedValue(new Set()),
 			loadSpotter3Answer: vi.fn().mockResolvedValue({
 				sessionIdentifier: "session-fresh",
 				generationNumber: 5,
@@ -1069,7 +1070,35 @@ describe("MCP Server", () => {
 				message_id: "msg-1",
 			});
 
-			it("loads the answer again through its conversation and retries the export", async () => {
+			const markEdited = (...messageIds: string[]) =>
+				mockClient().fetchSpotter3EditedMessageIds.mockResolvedValueOnce(
+					new Set(messageIds),
+				);
+
+			it("reads an unedited answer with the ids in answer_id, without loading it", async () => {
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_data", {
+					object_id: reloadableAnswerId,
+					object_type: "ANALYTICS_AGENT_ANSWER",
+				});
+
+				expect(result.isError).toBeUndefined();
+				expect(mockClient().fetchSpotter3EditedMessageIds).toHaveBeenCalledWith(
+					{
+						conversationId: "conv-1",
+					},
+				);
+				expect(mockClient().loadSpotter3Answer).not.toHaveBeenCalled();
+				expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
+					session_identifier: "session-9",
+					generation_number: 3,
+					file_format: "CSV",
+				});
+			});
+
+			it("loads an expired answer again through its conversation and retries the export", async () => {
 				mockClient()
 					.exportAnswerReport.mockRejectedValueOnce(
 						new ThoughtSpotApiError(400, "exportAnswerReport"),
@@ -1100,6 +1129,116 @@ describe("MCP Server", () => {
 						{ columns: ["Region", "Revenue"], data_rows: [["East", "100"]] },
 					],
 				});
+			});
+
+			it("reads an edited answer from its latest version", async () => {
+				markEdited("msg-1");
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_data", {
+					object_id: reloadableAnswerId,
+					object_type: "ANALYTICS_AGENT_ANSWER",
+				});
+
+				expect(result.isError).toBeUndefined();
+				expect(mockClient().loadSpotter3Answer).toHaveBeenCalledWith({
+					conversationId: "conv-1",
+					messageId: "msg-1",
+				});
+				expect(mockClient().exportAnswerReport).toHaveBeenCalledTimes(1);
+				expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
+					session_identifier: "session-fresh",
+					generation_number: 5,
+					file_format: "CSV",
+				});
+			});
+
+			it("does not load an answer when another message was edited", async () => {
+				markEdited("msg-other");
+				await server.init();
+				const { callTool } = connect(server);
+
+				await callTool("get_data", {
+					object_id: reloadableAnswerId,
+					object_type: "ANALYTICS_AGENT_ANSWER",
+				});
+
+				expect(mockClient().loadSpotter3Answer).not.toHaveBeenCalled();
+			});
+
+			it("reads with the ids in answer_id when the conversation cannot be read", async () => {
+				mockClient().fetchSpotter3EditedMessageIds.mockRejectedValueOnce(
+					new ThoughtSpotApiError(500, "getAgentConversation"),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_data", {
+					object_id: reloadableAnswerId,
+					object_type: "ANALYTICS_AGENT_ANSWER",
+				});
+
+				expect(result.isError).toBeUndefined();
+				expect(mockClient().loadSpotter3Answer).not.toHaveBeenCalled();
+				expect(mockClient().exportAnswerReport).toHaveBeenCalledWith(
+					expect.objectContaining({ session_identifier: "session-9" }),
+				);
+			});
+
+			it("falls back to the ids in answer_id when loading an edited answer fails", async () => {
+				markEdited("msg-1");
+				mockClient().loadSpotter3Answer.mockRejectedValueOnce(
+					new ThoughtSpotApiError(500, "loadAgentConversationAnswer"),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_data", {
+					object_id: reloadableAnswerId,
+					object_type: "ANALYTICS_AGENT_ANSWER",
+				});
+
+				expect(result.isError).toBeUndefined();
+				expect(mockClient().loadSpotter3Answer).toHaveBeenCalledTimes(1);
+				expect(mockClient().exportAnswerReport).toHaveBeenCalledWith(
+					expect.objectContaining({ session_identifier: "session-9" }),
+				);
+			});
+
+			it("passes an auth failure from the load through", async () => {
+				markEdited("msg-1");
+				mockClient().loadSpotter3Answer.mockRejectedValueOnce(
+					new ThoughtSpotApiError(401, "loadAgentConversationAnswer"),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_data", {
+					object_id: reloadableAnswerId,
+					object_type: "ANALYTICS_AGENT_ANSWER",
+				});
+
+				expect(result.isError).toBe(true);
+				expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
+			});
+
+			it("does not load again when the export of a just-loaded answer fails", async () => {
+				markEdited("msg-1");
+				mockClient().exportAnswerReport.mockRejectedValueOnce(
+					new ThoughtSpotApiError(400, "exportAnswerReport"),
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result = await callTool("get_data", {
+					object_id: reloadableAnswerId,
+					object_type: "ANALYTICS_AGENT_ANSWER",
+				});
+
+				expect(result.isError).toBe(true);
+				expect(mockClient().loadSpotter3Answer).toHaveBeenCalledTimes(1);
+				expect(mockClient().exportAnswerReport).toHaveBeenCalledTimes(1);
 			});
 
 			it("does not reload when the export's CSV cannot be parsed", async () => {
@@ -3442,6 +3581,15 @@ describe("MCP Server", () => {
 	});
 
 	describe("Create Dashboard Tool", () => {
+		const mockClient = () =>
+			new thoughtspotClient.ThoughtSpotClient({
+				instanceUrl: "https://test.thoughtspot.cloud",
+				token: "test-access-token",
+				tenantId: "",
+				orgId: "",
+				userId: "",
+			}) as any;
+
 		const ANSWERS = [
 			{
 				answer_id: JSON.stringify({ session_id: "sess-123", gen_no: 1 }),
@@ -3501,6 +3649,99 @@ describe("MCP Server", () => {
 			expect(prompt).toMatch(/arranging the answers in groups/i);
 			expect(prompt).toMatch(/create tabs if necessary/i);
 			expect(prompt).toMatch(/coherent/i);
+		});
+
+		it("builds from the latest version of each Spotter 3 answer", async () => {
+			const fetchTML = vi
+				.spyOn(ThoughtSpotService.prototype, "fetchTMLAndCreateLiveboard")
+				.mockResolvedValue({
+					url: "https://test.thoughtspot.cloud/#/insights/pinboard/lb-9",
+					liveboardId: "lb-9",
+					error: null,
+				});
+			stubDashboardWork();
+			mockClient().fetchSpotter3EditedMessageIds.mockResolvedValueOnce(
+				new Set(["msg-edited", "msg-gone"]),
+			);
+			// The answers load in order: msg-edited, then msg-gone
+			mockClient()
+				.loadSpotter3Answer.mockResolvedValueOnce({
+					sessionIdentifier: "sess-edited",
+					generationNumber: 4,
+				})
+				.mockRejectedValueOnce(
+					new ThoughtSpotApiError(404, "loadAgentConversationAnswer"),
+				);
+
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result: any = await callTool("create_dashboard", {
+				title: "Revenue Dashboard",
+				answers: [
+					{
+						answer_id: JSON.stringify({
+							session_id: "sess-123",
+							gen_no: 1,
+							conversation_id: "conv-1",
+							message_id: "msg-edited",
+						}),
+						title: "Total Revenue",
+					},
+					{
+						answer_id: JSON.stringify({
+							session_id: "sess-456",
+							gen_no: 2,
+							conversation_id: "conv-1",
+							message_id: "msg-gone",
+						}),
+						title: "Revenue by Region",
+					},
+					{
+						answer_id: JSON.stringify({
+							session_id: "sess-789",
+							gen_no: 3,
+							conversation_id: "cx-conv-1",
+						}),
+						title: "SpotterX answer",
+					},
+				],
+			});
+
+			expect(result.isError).toBeUndefined();
+			expect(fetchTML).toHaveBeenCalledWith("Revenue Dashboard", [
+				// Loaded through its message: the edited version
+				{
+					title: "Total Revenue",
+					session_identifier: "sess-edited",
+					generation_number: 4,
+				},
+				// The load failed, so the ids in answer_id
+				{
+					title: "Revenue by Region",
+					session_identifier: "sess-456",
+					generation_number: 2,
+				},
+				// SpotterX: no load
+				{
+					title: "SpotterX answer",
+					session_identifier: "sess-789",
+					generation_number: 3,
+				},
+			]);
+			expect(mockClient().loadSpotter3Answer).toHaveBeenCalledWith({
+				conversationId: "conv-1",
+				messageId: "msg-edited",
+			});
+			expect(mockClient().loadSpotter3Answer).toHaveBeenCalledWith({
+				conversationId: "conv-1",
+				messageId: "msg-gone",
+			});
+			expect(mockClient().fetchSpotterXAnswerRecipe).not.toHaveBeenCalled();
+			// Both Spotter 3 answers share a conversation, which is read once
+			expect(mockClient().fetchSpotter3EditedMessageIds).toHaveBeenCalledTimes(
+				1,
+			);
 		});
 
 		it("does not steer send_session_message to Spotter for dashboard requests", async () => {

@@ -1060,9 +1060,25 @@ export class ThoughtSpotService {
 	}
 
 	/**
-	 * Load an Analytics Agent answer again, for fresh session/generation ids once the
-	 * original ones have expired. Re-runs the query. Spotter 3 answers load through their
-	 * conversation message; SpotterX answers are rebuilt from their stored recipe.
+	 * The ids of the messages in a Spotter 3 conversation that were edited after they were
+	 * answered (they have more than one version). Reads the conversation; runs no query.
+	 */
+	@WithSpan("get-spotter3-edited-messages")
+	async getSpotter3EditedMessageIds(
+		conversationId: string,
+	): Promise<Set<string>> {
+		getActiveSpan()?.setAttribute("conversation_id", conversationId);
+		return this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.getAgentConversation,
+			() => this.client.fetchSpotter3EditedMessageIds({ conversationId }),
+		);
+	}
+
+	/**
+	 * Load an Analytics Agent answer again, for fresh session/generation ids: the latest
+	 * version of the answer, or a working copy once the original ids have expired. Re-runs the
+	 * query. Spotter 3 answers load through their conversation message; SpotterX answers are
+	 * rebuilt from their stored recipe.
 	 */
 	@WithSpan("reload-spotter-answer")
 	async reloadSpotterAnswer(
