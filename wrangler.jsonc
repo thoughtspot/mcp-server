@@ -9,7 +9,8 @@
 	"main": "src/index.ts",
 	"compatibility_date": "2025-04-17",
 	"compatibility_flags": [
-		"nodejs_compat"
+		"nodejs_compat",
+		"global_fetch_strictly_public"
 	],
 	"durable_objects": {
 		"bindings": [

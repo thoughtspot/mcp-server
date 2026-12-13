@@ -132,7 +132,7 @@ describe("Path aliases", () => {
 
 	it("ignores unrelated routes", async () => {
 		expect(await forwardedEndpoint("/sse")).toBe("/sse");
-		expect(await forwardedEndpoint("/authorize")).toBe("/authorize");
+		expect(await forwardedEndpoint("/callback")).toBe("/callback");
 	});
 
 	it("overwrites any api-version already present in the query", async () => {
