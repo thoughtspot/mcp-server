@@ -248,6 +248,57 @@ describe("withOAuthClientGuard", () => {
 		expect(html).not.toContain("<b>Claude</b>");
 	});
 
+	it("sends a nonce CSP and frame protection on the consent page", async () => {
+		const next = okHandler(
+			new Response(
+				`<html><body><div class="approval-subtitle">x</div><button class="button-cancel" onclick="window.history.back()">Cancel</button><script>run()</script></body></html>`,
+				{ headers: { "Content-Type": "text/html; charset=utf-8" } },
+			),
+		);
+		const response = await withOAuthClientGuard(next)(
+			new Request(
+				`${HOST}/authorize?client_id=c1&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb`,
+			),
+			envWithClient({ redirectUris: ["https://claude.ai/cb"] }),
+			ctx,
+		);
+		const csp = response.headers.get("Content-Security-Policy") ?? "";
+		const nonce = csp.match(/script-src 'nonce-([0-9a-f]+)'/)?.[1];
+		const html = await response.text();
+		expect(nonce).toBeTruthy();
+		expect(csp).toContain("frame-ancestors 'none'");
+		expect(csp).not.toContain("unsafe-inline' 'nonce");
+		expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
+		expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+		expect(html).not.toContain("onclick");
+		expect(html.match(/<script nonce="([0-9a-f]+)">/g)).toHaveLength(2);
+		expect(html).toContain(`<script nonce="${nonce}">run()</script>`);
+	});
+
+	it("sends a nonce CSP on the callback page and a new nonce per response", async () => {
+		const page = () =>
+			new Response(
+				`<html><body><script type="application/json" id="oauth-flow">{}</script><script>go()</script></body></html>`,
+				{ headers: { "Content-Type": "text/html" } },
+			);
+		const next = vi.fn(async () => page());
+		const guard = withOAuthClientGuard(next);
+		const first = await guard(new Request(`${HOST}/callback?state=s`), {}, ctx);
+		const second = await guard(
+			new Request(`${HOST}/callback?state=s`),
+			{},
+			ctx,
+		);
+		const csp = first.headers.get("Content-Security-Policy") ?? "";
+		const nonce = csp.match(/'nonce-([0-9a-f]+)'/)?.[1];
+		expect(csp).toContain("connect-src 'self' https:");
+		expect(csp).toContain("frame-ancestors 'none'");
+		const html = await first.text();
+		expect(html).toContain(`<script nonce="${nonce}">go()</script>`);
+		expect(html).not.toContain("button-cancel");
+		expect(second.headers.get("Content-Security-Policy")).not.toBe(csp);
+	});
+
 	it("blocks a store-token response that redirects to javascript:", async () => {
 		const next = okHandler(
 			new Response(JSON.stringify({ redirectTo: "javascript:alert(1)" }), {

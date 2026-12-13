@@ -3,7 +3,8 @@ import { PUBLIC_ROUTES } from "./routes";
 // Stops two defects of @thoughtspot/mcp-auth 3.0.0 at this server's boundary:
 // the consent page writes client_uri into an HTML attribute unescaped, and the
 // callback page navigates to redirectTo without checking its scheme. It also
-// names the client and its redirect target on the consent page.
+// names the client and its redirect target on the consent page, and sends a
+// nonce-based CSP with frame-ancestors 'none' on the consent and callback pages.
 
 type FetchHandler = (
 	request: Request,
@@ -27,6 +28,12 @@ const BLOCKED_REDIRECT_SCHEMES = new Set([
 const HTML_SPECIAL_CHARS = /["'<>`]/;
 const REDIRECT_URIS_UPDATE_PATH = /^\/register\/[^/]+\/redirect-uris$/;
 const CONSENT_SUBTITLE_SELECTOR = ".approval-subtitle";
+const CSP_BASE =
+	"default-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' https: data:; base-uri 'none'; frame-ancestors 'none'";
+// The consent form posts to /authorize, which redirects to the user's instance.
+const CONSENT_CSP = "form-action 'self' https:";
+// The callback page fetches the session token from the user's instance.
+const CALLBACK_CSP = "connect-src 'self' https:; form-action 'none'";
 
 export function isSafeRedirectUri(uri: unknown): boolean {
 	if (typeof uri !== "string") {
@@ -217,6 +224,54 @@ function showClientOnConsentPage(
 		.transform(response);
 }
 
+function isHtml(response: Response): boolean {
+	return Boolean(response.headers.get("Content-Type")?.includes("text/html"));
+}
+
+// Both pages carry inline scripts, so allow them by a per-response nonce. The
+// consent page's inline onclick cannot carry a nonce: bind it from a script.
+function withPageSecurity(response: Response, directives: string): Response {
+	const nonce = crypto.randomUUID().replaceAll("-", "");
+	let removedOnclick = false;
+	const rewritten = new HTMLRewriter()
+		.on("script", {
+			element(element) {
+				element.setAttribute("nonce", nonce);
+			},
+		})
+		.on("[onclick]", {
+			element(element) {
+				element.removeAttribute("onclick");
+				removedOnclick = true;
+			},
+		})
+		.on("body", {
+			element(element) {
+				// Newer mcp-auth binds Cancel itself; bind it only if we removed the handler.
+				element.onEndTag((end) => {
+					if (removedOnclick) {
+						end.before(
+							`<script nonce="${nonce}">document.querySelector(".button-cancel")?.addEventListener("click",function(){history.back()});</script>`,
+							{ html: true },
+						);
+					}
+				});
+			},
+		})
+		.transform(response);
+	const headers = new Headers(rewritten.headers);
+	headers.set(
+		"Content-Security-Policy",
+		`${CSP_BASE}; script-src 'nonce-${nonce}'; ${directives}`,
+	);
+	headers.set("X-Frame-Options", "DENY");
+	return new Response(rewritten.body, {
+		status: rewritten.status,
+		statusText: rewritten.statusText,
+		headers,
+	});
+}
+
 async function guardAuthorizePage(
 	request: Request,
 	env: any,
@@ -240,9 +295,11 @@ async function guardAuthorizePage(
 		return rejectAuthorize();
 	}
 	const response = await next(request, env, ctx);
-	const isHtml = response.headers.get("Content-Type")?.includes("text/html");
-	if (response.ok && isHtml) {
-		return showClientOnConsentPage(response, client, redirectUri);
+	if (response.ok && isHtml(response)) {
+		return withPageSecurity(
+			showClientOnConsentPage(response, client, redirectUri),
+			CONSENT_CSP,
+		);
 	}
 	return response;
 }
@@ -294,6 +351,12 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 		}
 		if (method === "GET" && pathname === PUBLIC_ROUTES.authorize) {
 			return guardAuthorizePage(request, env, ctx, next);
+		}
+		if (method === "GET" && pathname === PUBLIC_ROUTES.callback) {
+			const response = await next(request, env, ctx);
+			return isHtml(response)
+				? withPageSecurity(response, CALLBACK_CSP)
+				: response;
 		}
 		if (method === "POST" && pathname === PUBLIC_ROUTES.storeToken) {
 			return guardStoreToken(await next(request, env, ctx));
