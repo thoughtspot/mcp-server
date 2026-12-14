@@ -316,7 +316,10 @@ describe("withOAuthClientGuard", () => {
 			{},
 			ctx,
 		);
-		expect(response.headers.get("Content-Security-Policy")).toBe(policy);
+		expect(response.headers.get("Content-Security-Policy")).toBe(
+			`${policy}, frame-ancestors 'none'`,
+		);
+		expect(response.headers.get("X-Frame-Options")).toBe("DENY");
 		expect(await response.text()).toContain("<script>evil()</script>");
 	});
 
