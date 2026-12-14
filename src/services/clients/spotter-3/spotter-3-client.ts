@@ -173,6 +173,9 @@ export async function fetchSpotter3EditedMessageIds(
 	const endpoint = `/conversation/v2/${encodeURIComponent(conversationId)}`;
 	const response = await fetchApi(ctx, endpoint, {
 		headers: { "x-requested-by": "ThoughtSpot" },
+		// This read sits in front of every get_data on a Spotter 3 answer; a hung one
+		// must not hold it up. The caller falls back to the ids it already has.
+		signal: AbortSignal.timeout(10_000),
 	});
 
 	if (!response.ok) {
