@@ -32,10 +32,9 @@ import type {
 	ModelUpdate,
 } from "../services/clients/spotter-model/spotter-model-types";
 import { SpotterXAnswerAccessDeniedError } from "../services/clients/spotter-x/spotter-x-client";
-import {
-	type DataSource,
-	type ThoughtSpotService,
-	buildAgentMessage,
+import type {
+	DataSource,
+	ThoughtSpotService,
 } from "../services/thoughtspot-service";
 import {
 	type Answer,
@@ -95,9 +94,6 @@ import {
 	resolveApiVersion,
 	resolveApiVersionMetrics,
 } from "./version-registry";
-
-// Longer questions are rejected by the Analytics Agent
-const MAX_SESSION_MESSAGE_CHARS = 5000;
 
 export class MCPServer extends BaseMCPServer {
 	private activeOrgId: string | undefined;
@@ -1010,24 +1006,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		);
 	}
 
-	// Measures the exact text sent upstream, so additional_context counts too
-	private messageTooLongResponse(message: string, additionalContext?: string) {
-		// Count characters (code points) as the backend does, not UTF-16 units
-		const length = Array.from(
-			buildAgentMessage(message, additionalContext),
-		).length;
-		if (length <= MAX_SESSION_MESSAGE_CHARS) {
-			return undefined;
-		}
-		const toShorten = additionalContext
-			? "the `message` and `additional_context` together"
-			: "the `message`";
-		return this.createErrorResponse(
-			`The message is too long (${length} characters). Shorten ${toShorten} to ${MAX_SESSION_MESSAGE_CHARS} characters or fewer and send it again.`,
-			"send_session_message: message too long",
-		);
-	}
-
 	async callSendSessionMessageSpotterX(
 		request: z.infer<typeof CallToolRequestSchema>,
 		recorder: MetricsRecorder = NOOP_METRICS_RECORDER,
@@ -1043,11 +1021,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			has_additional_context: !!additional_context,
 			dashboard_id: dashboard_id ?? "(none)",
 		});
-
-		const tooLong = this.messageTooLongResponse(message, additional_context);
-		if (tooLong) {
-			return tooLong;
-		}
 
 		const storageService = await this.getStorageService();
 		try {
@@ -1145,11 +1118,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			analytical_session_id,
 			has_additional_context: !!additional_context,
 		});
-
-		const tooLong = this.messageTooLongResponse(message, additional_context);
-		if (tooLong) {
-			return tooLong;
-		}
 
 		const storageService = await this.getStorageService();
 		try {

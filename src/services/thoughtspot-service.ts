@@ -53,21 +53,6 @@ import type {
 	SpotterResponseFormat,
 } from "./types";
 
-// Control characters other than line breaks and tabs, which can hide text from the user
-const HIDDEN_CONTROL_CHARS = /[^\P{Cc}\n\r\t]/gu;
-
-/** The text sent to the Analytics Agent: the message plus any additional context. */
-export function buildAgentMessage(
-	message: string,
-	additionalContext?: string,
-): string {
-	const safeMessage = message.replace(HIDDEN_CONTROL_CHARS, "");
-	const safeContext = additionalContext?.replace(HIDDEN_CONTROL_CHARS, "");
-	return safeContext
-		? `${safeMessage}\n\nAdditional Context:\n${safeContext}`
-		: safeMessage;
-}
-
 type ThoughtSpotServiceMetricsOptions = {
 	recorder?: MetricsRecorder;
 	metricsEnv?: MetricsEnvLike;
@@ -393,7 +378,9 @@ export class ThoughtSpotService {
 		});
 
 		try {
-			const finalMessage = buildAgentMessage(message, additionalContext);
+			const finalMessage = additionalContext
+				? `${message}\n\nAdditional Context:\n${additionalContext}`
+				: message;
 
 			// Validate the response body inside the observed call so an unusable streaming
 			// response is counted as `upstream_error` instead of a false success.
@@ -529,7 +516,9 @@ export class ThoughtSpotService {
 		});
 
 		try {
-			const finalMessage = buildAgentMessage(message, additionalContext);
+			const finalMessage = additionalContext
+				? `${message}\n\nAdditional Context:\n${additionalContext}`
+				: message;
 
 			// Validate the response body inside the observed call so an unusable streaming
 			// response is counted as `upstream_error` instead of a false success.

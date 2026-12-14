@@ -1,8 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import {
-	ThoughtSpotService,
-	buildAgentMessage,
-} from "../../src/services/thoughtspot-service";
+import { ThoughtSpotService } from "../../src/services/thoughtspot-service";
 
 const worksheet = (id: string) => ({
 	object_id: id,
@@ -137,26 +134,5 @@ describe("ThoughtSpotService.searchObjects AI-disabled filter", () => {
 			expect(await service.searchObjects({ query: "sales" })).toBe(envelope);
 			expect(client.searchMetadata).not.toHaveBeenCalled();
 		});
-	});
-});
-
-describe("buildAgentMessage", () => {
-	it("appends additional context when given", () => {
-		expect(buildAgentMessage("q", "ctx")).toBe("q\n\nAdditional Context:\nctx");
-	});
-
-	it("strips hidden control characters but keeps line breaks and tabs", () => {
-		expect(
-			buildAgentMessage("a\u0000b\u001b\tc\nd\u007f", "x\u0007\r\ny"),
-		).toBe("ab\tc\nd\n\nAdditional Context:\nx\r\ny");
-	});
-
-	it("drops context that is only control characters", () => {
-		expect(buildAgentMessage("q", "\u0000\u0001")).toBe("q");
-	});
-
-	it("returns the message alone without context", () => {
-		expect(buildAgentMessage("q")).toBe("q");
-		expect(buildAgentMessage("q", "")).toBe("q");
 	});
 });
