@@ -26,8 +26,11 @@ const HEAD_SELECTOR = "head";
 const BODY_SELECTOR = "body";
 
 // Keeps the dropdown's tooltip on the selected URL so a value truncated by the
-// box width can still be read in full on hover.
-const INSTANCE_SELECT_TOOLTIP_SCRIPT = `<script>
+// box width can still be read in full on hover. Carries the page's CSP nonce
+// when it has one, or the page's script-src policy blocks it.
+const instanceSelectTooltipScript = (
+	nonce: string | null,
+) => `<script${nonce ? ` nonce="${escapeHtml(nonce)}"` : ""}>
 (function () {
   var select = document.getElementById("${INSTANCE_URL_FIELD}");
   if (!select) return;
@@ -244,7 +247,13 @@ function rewriteApprovalDialog(
 	if (!response.ok || !contentType.includes("text/html")) {
 		return response;
 	}
+	let nonce: string | null = null;
 	return new HTMLRewriter()
+		.on("script[nonce]", {
+			element(element) {
+				nonce ??= element.getAttribute("nonce");
+			},
+		})
 		.on(INSTANCE_URL_INPUT_SELECTOR, {
 			element(element) {
 				element.replace(renderInstanceSelect(allowed), { html: true });
@@ -257,7 +266,10 @@ function rewriteApprovalDialog(
 		})
 		.on(BODY_SELECTOR, {
 			element(element) {
-				element.append(INSTANCE_SELECT_TOOLTIP_SCRIPT, { html: true });
+				// At </body> the page's own scripts, and so its nonce, have been seen.
+				element.onEndTag((end) => {
+					end.before(instanceSelectTooltipScript(nonce), { html: true });
+				});
 			},
 		})
 		.on(FREE_TRIAL_FOOTER_SELECTOR, {
