@@ -26,6 +26,7 @@ import {
 	resolveRequestedApiVersionMode,
 	withRequestMetrics,
 } from "./metrics/runtime/request-metrics";
+import { withOAuthClientGuard } from "./oauth-client-guard";
 import { ConversationStorageServerSQLite as BaseConversationStorageServer } from "./servers/conversation-storage-server";
 import { MCPServer } from "./servers/mcp-server";
 import { UserTokenStoreSQLite } from "./servers/user-token-store-server";
@@ -222,8 +223,10 @@ const oauthHandler = {
 const instrumentedOAuthHandler = instrument(oauthHandler, config);
 
 // Restricts the authorize page to the per-host instance allowlist (if any).
-const allowlistedOAuthFetch = withInstanceAllowlist(async (request, env, ctx) =>
-	instrumentedOAuthHandler.fetch!(request as any, env, ctx),
+const allowlistedOAuthFetch = withOAuthClientGuard(
+	withInstanceAllowlist(async (request, env, ctx) =>
+		instrumentedOAuthHandler.fetch!(request as any, env, ctx),
+	),
 );
 
 // OTEL instrumentation automatically uses or passing along some headers from upstream calls, so we

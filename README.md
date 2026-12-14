@@ -9,7 +9,7 @@
 
 ThoughtSpot Spotter MCP Server provides a set of tools for querying and retrieving relevant data from your ThoughtSpot instance. Spotter connects to your ThoughtSpot instance, handles authentication securely, and returns live answers from your own data.
 
-* [ThoughtSpot Spotter MCP Server documentation](https://developer-docs-git-mcp-server-updates-thoughtspot-site.vercel.app/docs/mcp-integration)
+* [ThoughtSpot Spotter MCP Server documentation](https://developers.thoughtspot.com/docs/mcp-integration)
 * [Create a free ThoughtSpot account](https://www.thoughtspot.com/trial?utm_source=mcp&utm_medium=consent&tsref=MCP)
 * [What is ThoughtSpot?](https://thoughtspot.com/)
 * [Get support on Discord](https://developers.thoughtspot.com/join-discord)

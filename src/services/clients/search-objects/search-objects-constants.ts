@@ -3,6 +3,9 @@
 // Default page size when the caller omits `limit`.
 export const DEFAULT_SEARCH_LIMIT = 10;
 
+// Largest `limit` a caller may ask for; it is sent upstream as the page size.
+export const MAX_SEARCH_LIMIT = 100;
+
 // Eureka request param: cap on pinboard vizzes expanded per result.
 export const MAX_PINBOARD_VIZ_COUNT = 5;
 

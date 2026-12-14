@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { type Span, SpanStatusCode } from "@opentelemetry/api";
 import type { z } from "zod";
+import { installAgentInsights } from "../agent-insights";
 import { TrackEvent, type Tracker, Trackers } from "../metrics";
 import { MixpanelTracker } from "../metrics/mixpanel/mixpanel";
 import type { ApiVersionMode } from "../metrics/runtime/metric-types";
@@ -40,6 +41,11 @@ import {
 import { OrgStorageServiceClient } from "../storage-service/org-storage-service";
 import { StorageServiceClient } from "../storage-service/storage-service";
 import type { Props } from "../utils";
+import { ToolName } from "./tool-definitions";
+
+// Client-chosen names stay out of metric labels to keep their cardinality bounded.
+const KNOWN_TOOL_NAMES: ReadonlySet<string> = new Set(Object.values(ToolName));
+const UNKNOWN_TOOL_LABEL = "unknown";
 
 // Response utility types
 export type ContentItem = {
@@ -539,7 +545,9 @@ export abstract class BaseMCPServer extends Server {
 			if (outcome) {
 				this.recordToolMetricsSafe(
 					recorder,
-					request.params.name,
+					KNOWN_TOOL_NAMES.has(request.params.name)
+						? request.params.name
+						: UNKNOWN_TOOL_LABEL,
 					outcome,
 					Date.now() - startedAt,
 				);
@@ -678,6 +686,13 @@ export abstract class BaseMCPServer extends Server {
 		} catch (error) {
 			console.error("postInit failed:", error);
 		}
+
+		await installAgentInsights(this, {
+			env: this.ctx.env,
+			instanceUrl: this.ctx.props.instanceUrl,
+			apiVersion: this.ctx.props.apiVersion,
+			getSessionInfo: () => this.sessionInfo,
+		});
 	}
 
 	/**
