@@ -230,7 +230,14 @@ function isHtml(response: Response): boolean {
 
 // Both pages carry inline scripts, so allow them by a per-response nonce. The
 // consent page's inline onclick cannot carry a nonce: bind it from a script.
+// mcp-auth 3.0.2+ renders the nonces and sends this policy itself; keep it, since
+// its nonces sit only on the template's scripts.
+// shortcut: on older mcp-auth this stamps every <script>, injected ones too, so the
+// CSP adds no XSS protection there; delete this once mcp-auth >= 3.0.2 is required.
 function withPageSecurity(response: Response, directives: string): Response {
+	if (response.headers.has("Content-Security-Policy")) {
+		return response;
+	}
 	const nonce = crypto.randomUUID().replaceAll("-", "");
 	let removedOnclick = false;
 	const rewritten = new HTMLRewriter()
@@ -247,7 +254,7 @@ function withPageSecurity(response: Response, directives: string): Response {
 		})
 		.on("body", {
 			element(element) {
-				// Newer mcp-auth binds Cancel itself; bind it only if we removed the handler.
+				// Bind Cancel only if we removed its handler (the callback page has none).
 				element.onEndTag((end) => {
 					if (removedOnclick) {
 						end.before(

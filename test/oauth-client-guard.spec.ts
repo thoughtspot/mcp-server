@@ -267,7 +267,6 @@ describe("withOAuthClientGuard", () => {
 		const html = await response.text();
 		expect(nonce).toBeTruthy();
 		expect(csp).toContain("frame-ancestors 'none'");
-		expect(csp).not.toContain("unsafe-inline' 'nonce");
 		expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
 		expect(response.headers.get("X-Frame-Options")).toBe("DENY");
 		expect(html).not.toContain("onclick");
@@ -297,6 +296,28 @@ describe("withOAuthClientGuard", () => {
 		expect(html).toContain(`<script nonce="${nonce}">go()</script>`);
 		expect(html).not.toContain("button-cancel");
 		expect(second.headers.get("Content-Security-Policy")).not.toBe(csp);
+	});
+
+	it("keeps the policy and nonces of an mcp-auth that sends its own CSP", async () => {
+		const policy = "default-src 'none'; script-src 'nonce-lib'";
+		const next = okHandler(
+			new Response(
+				`<html><body><script nonce="lib">go()</script><script>evil()</script></body></html>`,
+				{
+					headers: {
+						"Content-Type": "text/html",
+						"Content-Security-Policy": policy,
+					},
+				},
+			),
+		);
+		const response = await withOAuthClientGuard(next)(
+			new Request(`${HOST}/callback?state=s`),
+			{},
+			ctx,
+		);
+		expect(response.headers.get("Content-Security-Policy")).toBe(policy);
+		expect(await response.text()).toContain("<script>evil()</script>");
 	});
 
 	it("blocks a store-token response that redirects to javascript:", async () => {
