@@ -6,6 +6,12 @@ import { ANALYTICS_ENGINE_SCHEMA_VERSION } from "../../src/metrics/runtime/analy
 import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
 import { NOOP_METRICS_RECORDER } from "../../src/metrics/runtime/metrics-recorder";
 import { MCPServer } from "../../src/servers/mcp-server";
+import { VERSION_REGISTRY } from "../../src/servers/version-registry";
+import { InvalidAnalystsCursorError } from "../../src/services/clients/analysts/analysts-client";
+import {
+	AnalystAccessDeniedError,
+	AnalystNotFoundError,
+} from "../../src/services/clients/spotter-3/spotter-3-client";
 import { SpotterXAnswerAccessDeniedError } from "../../src/services/clients/spotter-x/spotter-x-client";
 import * as thoughtspotClient from "../../src/services/clients/thoughtspot-client";
 import { ThoughtSpotService } from "../../src/services/thoughtspot-service";
@@ -486,6 +492,24 @@ describe("MCP Server", () => {
 				expect("analyst_id" in sessionProperties).toBe(!expectSpotterX);
 			},
 		);
+
+		it("leaves an older API version's tool list unchanged, with no Analyst tools", async () => {
+			const testServer = new MCPServer({
+				props: { ...mockProps, apiVersion: "2026-10-02" },
+				env: {} as any,
+			});
+			await testServer.init();
+			const { listTools } = connect(testServer);
+
+			const tools = (await listTools()).tools ?? [];
+			expect(tools.some((t) => t.name === "list_analysts")).toBe(false);
+			const sessionTool = tools.find(
+				(t) => t.name === "create_analysis_session",
+			);
+			expect(sessionTool?.inputSchema.properties).not.toHaveProperty(
+				"analyst_id",
+			);
+		});
 
 		it("hides get_data when the user lacks the data-download privilege", async () => {
 			await server.init();
@@ -2297,6 +2321,7 @@ describe("MCP Server", () => {
 			{
 				apiVersion = "latest",
 				isSpotterXEnabled = false,
+				discovery = true,
 				createSpotter3 = vi
 					.fn()
 					.mockResolvedValue({ conversation_id: "conv-analyst-1" }),
@@ -2316,6 +2341,9 @@ describe("MCP Server", () => {
 			await testServer.init();
 			(testServer as any).sessionInfo.configInfo.isSpotterXEnabled =
 				isSpotterXEnabled;
+			(
+				testServer as any
+			).sessionInfo.configInfo.enableSpotterDataSourceDiscovery = discovery;
 			const result = (await testServer.callCreateAnalysisSession(
 				{
 					method: "tools/call",
@@ -2337,9 +2365,6 @@ describe("MCP Server", () => {
 				expect(result.structuredContent).toEqual({
 					analytical_session_id: "conv-analyst-1",
 					analyst: { id: ANALYST_ID },
-					connector_notice: expect.stringContaining(
-						"not supported over the MCP server",
-					),
 				});
 				expect(createSpotter3).toHaveBeenCalledTimes(1);
 				expect(createSpotter3).toHaveBeenCalledWith({
@@ -2351,19 +2376,19 @@ describe("MCP Server", () => {
 			},
 		);
 
-		const notFound = '{"message":"Spot abc not found"}';
-		const denied = '{"detail":{"error_code":"SPOT_ACCESS_DENIED"}}';
 		it.each([
-			{ status: 400, body: notFound, code: "analyst_not_found" },
-			{ status: 403, body: denied, code: "analyst_forbidden" },
+			{
+				error: new AnalystNotFoundError(400, "Spot abc not found"),
+				code: "analyst_not_found",
+			},
+			{
+				error: new AnalystAccessDeniedError(403, "{}"),
+				code: "analyst_forbidden",
+			},
 		])(
-			"maps a $status create failure to $code without falling back",
-			async ({ status, body, code }) => {
-				const createSpotter3 = apiError(
-					status,
-					"createSpotter3Conversation",
-					body,
-				);
+			"maps $code from the typed client error without falling back",
+			async ({ error, code }) => {
+				const createSpotter3 = vi.fn().mockRejectedValue(error);
 				const { result } = await call(
 					{ analyst_id: ANALYST_ID },
 					{ createSpotter3 },
@@ -2375,14 +2400,9 @@ describe("MCP Server", () => {
 			},
 		);
 
-		it.each([
-			{ status: 400, body: '{"message":"Failed to load spot abc"}' },
-			{ status: 403, body: '{"message":"Spotter feature is not enabled"}' },
-			{ status: 403, body: "Forbidden" },
-			{ status: 500, body: "boom" },
-		])(
-			"rethrows a $status create failure that is not about the Analyst",
-			async ({ status, body }) => {
+		it.each([400, 401, 403, 500])(
+			"rethrows an untyped %s create failure",
+			async (status) => {
 				await expect(
 					call(
 						{ analyst_id: ANALYST_ID },
@@ -2390,7 +2410,7 @@ describe("MCP Server", () => {
 							createSpotter3: apiError(
 								status,
 								"createSpotter3Conversation",
-								body,
+								"Spot abc not found",
 							),
 						},
 					),
@@ -2421,19 +2441,27 @@ describe("MCP Server", () => {
 			expect(createSpotter3).toHaveBeenCalledTimes(1);
 		});
 
-		it("maps a 403 that names the Analyst by id to analyst_forbidden", async () => {
-			const { result } = await call(
+		it("creates an Analyst session when data source discovery is disabled", async () => {
+			const { result, createSpotter3 } = await call(
 				{ analyst_id: ANALYST_ID },
-				{
-					createSpotter3: apiError(
-						403,
-						"createSpotter3Conversation",
-						`access denied for ${ANALYST_ID}`,
-					),
-				},
+				{ discovery: false },
 			);
 
-			expect(result.content[0].text).toContain("analyst_forbidden");
+			expect(result.isError).toBeUndefined();
+			expect(createSpotter3).toHaveBeenCalledWith(
+				expect.objectContaining({
+					isSpotterDataSourceDiscoveryEnabled: false,
+					analystId: ANALYST_ID,
+				}),
+			);
+		});
+
+		it("still requires a data source without an Analyst when discovery is disabled", async () => {
+			const { result, createSpotter3 } = await call({}, { discovery: false });
+
+			expect(result.isError).toBe(true);
+			expect(result.content[0].text).toContain("data_source_id");
+			expect(createSpotter3).not.toHaveBeenCalled();
 		});
 
 		it("rejects analyst_id combined with data_source_id", async () => {
@@ -2450,22 +2478,44 @@ describe("MCP Server", () => {
 			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
 			{ apiVersion: "beta", isSpotterXEnabled: true },
 		])(
-			"ignores analyst_id where it is not offered (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
+			"rejects analyst_id where Analysts are unavailable (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
 			async (options) => {
 				const { result, createSpotter3, createSpotterX } = await call(
 					{ analyst_id: ANALYST_ID },
 					options,
 				);
 
-				expect(result.isError).toBeUndefined();
-				const created = options.isSpotterXEnabled
-					? createSpotterX
-					: createSpotter3;
-				expect(created).toHaveBeenCalledWith(
-					expect.not.objectContaining({ analystId: ANALYST_ID }),
-				);
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain("analysts_not_supported");
+				expect(result.content[0].text).toContain("session was not created");
+				expect(result.content[0].text).not.toMatch(/spotter|thoughtspot/i);
+				expect(createSpotter3).not.toHaveBeenCalled();
+				expect(createSpotterX).not.toHaveBeenCalled();
 			},
 		);
+
+		it("still creates a SpotterX session without analyst_id", async () => {
+			const { result, createSpotterX } = await call(
+				{},
+				{ apiVersion: "beta", isSpotterXEnabled: true },
+			);
+
+			expect(result.isError).toBeUndefined();
+			expect(createSpotterX).toHaveBeenCalledTimes(1);
+		});
+
+		// list_analysts and the analyst_id create schema must ship together: areAnalystsAvailable()
+		// checks only for list_analysts.
+		it("ships list_analysts and analyst_id together in every API version", () => {
+			for (const version of VERSION_REGISTRY) {
+				const tools = version.tools;
+				const create = tools.find((t) => t.name === "create_analysis_session");
+				expect(
+					tools.some((t) => t.name === "list_analysts"),
+					`version ${version.version}`,
+				).toBe("analyst_id" in (create?.inputSchema?.properties ?? {}));
+			}
+		});
 	});
 
 	describe("list_analysts", () => {
@@ -2488,11 +2538,15 @@ describe("MCP Server", () => {
 			return searchAnalysts;
 		}
 
-		it("pages with a cursor that round-trips into the next request", async () => {
+		it("passes the parsed arguments through and returns the client's cursor", async () => {
 			const searchAnalysts = await setup(
 				vi
 					.fn()
-					.mockResolvedValueOnce({ analysts: analysts(20), totalSize: 25 })
+					.mockResolvedValueOnce({
+						analysts: analysts(20),
+						nextCursor: "20",
+						totalSize: 25,
+					})
 					.mockResolvedValueOnce({ analysts: analysts(5, 20), totalSize: 25 }),
 			);
 
@@ -2510,7 +2564,6 @@ describe("MCP Server", () => {
 				description: "Desc 0",
 			});
 			expect(first.total_size).toBe(25);
-
 			expect(first.next_cursor).toBe("20");
 
 			const second = (
@@ -2523,11 +2576,11 @@ describe("MCP Server", () => {
 			expect(second.analysts).toHaveLength(5);
 			expect(second).not.toHaveProperty("next_cursor");
 			expect(searchAnalysts.mock.calls).toEqual([
-				[{ recordSize: 50, recordOffset: 0, query: "rev", type: undefined }],
+				[{ pageSize: 50, cursor: undefined, query: "rev", type: undefined }],
 				[
 					{
-						recordSize: 10,
-						recordOffset: 20,
+						pageSize: 10,
+						cursor: "20",
 						query: undefined,
 						type: "SHARED_TO_ME",
 					},
@@ -2535,90 +2588,57 @@ describe("MCP Server", () => {
 			]);
 		});
 
-		const list = async (
-			response: Record<string, unknown>,
-			args: Record<string, unknown>,
-		) => {
-			const searchAnalysts = await setup(vi.fn().mockResolvedValue(response));
+		it("omits total_size when the client reports none", async () => {
+			await setup(vi.fn().mockResolvedValue({ analysts: analysts(2) }));
 			const result = (
 				await server.callListAnalysts(
-					makeRequest("list_analysts", args),
+					makeRequest("list_analysts", {}),
 					NOOP_METRICS_RECORDER,
 				)
 			).structuredContent as any;
-			return { result, searchAnalysts };
-		};
 
-		it("emits next_cursor for a full page even when total_size is missing", async () => {
-			const { result } = await list(
-				{ analysts: analysts(3), totalSize: undefined },
-				{ page_size: 3 },
-			);
-
-			expect(result.analysts).toHaveLength(3);
-			expect(result.next_cursor).toBe("3");
 			expect(result).not.toHaveProperty("total_size");
-		});
-
-		it("emits no cursor when a missing total_size and a short page", async () => {
-			const { result } = await list(
-				{ analysts: analysts(2), totalSize: undefined },
-				{ page_size: 3 },
-			);
-
 			expect(result).not.toHaveProperty("next_cursor");
 		});
 
-		it("emits no cursor when a full page ends exactly at total_size", async () => {
-			const { result } = await list(
-				{ analysts: analysts(3), totalSize: 3 },
-				{ page_size: 3 },
+		it("maps an invalid cursor from the client to the invalid-cursor error", async () => {
+			await setup(
+				vi.fn().mockRejectedValue(new InvalidAnalystsCursorError("nope")),
 			);
 
-			expect(result).not.toHaveProperty("next_cursor");
-			expect(result.total_size).toBe(3);
+			const result = await connect(server).callTool("list_analysts", {
+				cursor: "nope",
+			});
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any)[0].text).toContain("Invalid `cursor`");
 		});
 
-		it("emits no cursor beyond the maximum offset", async () => {
-			const { result } = await list(
-				{ analysts: analysts(3), totalSize: 50_000 },
-				{ page_size: 3, cursor: "10000" },
-			);
-
-			expect(result).not.toHaveProperty("next_cursor");
-		});
-
-		it("emits a cursor that lands exactly on the maximum offset", async () => {
-			const { result } = await list(
-				{ analysts: analysts(3), totalSize: 50_000 },
-				{ page_size: 3, cursor: "9997" },
-			);
-
-			expect(result.next_cursor).toBe("10000");
-		});
-
-		it.each(["", "   "])("treats query %j as omitted", async (query) => {
-			const { searchAnalysts } = await list(
-				{ analysts: [], totalSize: 0 },
-				{ query },
-			);
-
-			expect(searchAnalysts).toHaveBeenCalledWith(
-				expect.objectContaining({ query: undefined }),
-			);
-		});
-
-		it.each(["not-a-cursor", "-1", "1.5", "", "10001", "99999999999999999999"])(
-			"rejects an invalid cursor %s",
-			async (cursor) => {
-				const searchAnalysts = await setup();
-
-				const result = await connect(server).callTool("list_analysts", {
-					cursor,
+		it.each([
+			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
+			{ apiVersion: "beta", isSpotterXEnabled: true },
+		])(
+			"rejects list_analysts where Analysts are unavailable (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
+			async ({ apiVersion, isSpotterXEnabled }) => {
+				const searchAnalysts = vi.fn();
+				Object.assign(new (thoughtspotClient.ThoughtSpotClient as any)(), {
+					searchAnalysts,
 				});
+				const testServer = new MCPServer({
+					props: { ...mockProps, apiVersion },
+					env: {} as any,
+				});
+				await testServer.init();
+				(testServer as any).sessionInfo.configInfo.isSpotterXEnabled =
+					isSpotterXEnabled;
+
+				const result = await connect(testServer).callTool("list_analysts", {});
 
 				expect(result.isError).toBe(true);
-				expect((result.content as any)[0].text).toContain("Invalid `cursor`");
+				const text = (result.content as any)[0].text;
+				expect(text).toContain("analysts_not_supported");
+				expect(text).toContain("Do not retry; continue without an Analyst.");
+				expect(text).not.toMatch(/spotter|thoughtspot/i);
 				expect(searchAnalysts).not.toHaveBeenCalled();
 			},
 		);
@@ -3034,10 +3054,11 @@ describe("MCP Server", () => {
 
 			await server.init();
 
-			const result = await server.callCreateAnalysisSession({
-				method: "tools/call",
-				params: { name: "create_analysis_session", arguments: {} },
-			});
+			// Through the callTool wrapper, which owns the 401 handling
+			const result = await connect(server).callTool(
+				"create_analysis_session",
+				{},
+			);
 
 			expect(result.isError).toBe(true);
 			expect((result.content[0] as any).text).toContain(
