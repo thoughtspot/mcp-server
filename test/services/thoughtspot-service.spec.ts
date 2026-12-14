@@ -271,18 +271,36 @@ describe("thoughtspot-service", () => {
 				.mockResolvedValue({ conversation_id: "conv-x" });
 
 			const service = new ThoughtSpotService(spotterXClient);
-			const result = await service.createSpotterXConversation(
-				true,
-				false,
-				"worksheet-123",
-			);
-
-			expect(spotterXClient.createSpotterXConversation).toHaveBeenCalledWith({
+			const options = {
 				isSpotterDataSourceDiscoveryEnabled: true,
 				isSpotterChatHistoryEnabled: false,
 				dataSourceId: "worksheet-123",
-			});
+			};
+			const result = await service.createSpotterXConversation(options);
+
+			expect(spotterXClient.createSpotterXConversation).toHaveBeenCalledWith(
+				options,
+			);
 			expect(result).toEqual({ conversation_id: "conv-x" });
+		});
+
+		it("passes the analyst to the client", async () => {
+			spotterXClient.createSpotterXConversation = vi
+				.fn()
+				.mockResolvedValue({ conversation_id: "conv-xa" });
+
+			const service = new ThoughtSpotService(spotterXClient);
+			const options = {
+				isSpotterDataSourceDiscoveryEnabled: false,
+				isSpotterChatHistoryEnabled: true,
+				analystId: "analyst-1",
+			};
+			const result = await service.createSpotterXConversation(options);
+
+			expect(spotterXClient.createSpotterXConversation).toHaveBeenCalledWith(
+				options,
+			);
+			expect(result).toEqual({ conversation_id: "conv-xa" });
 		});
 
 		it("rethrows when conversation creation fails", async () => {
@@ -293,41 +311,10 @@ describe("thoughtspot-service", () => {
 			const service = new ThoughtSpotService(spotterXClient);
 
 			await expect(
-				service.createSpotterXConversation(false, false),
-			).rejects.toThrow("SpotterX API Error");
-		});
-	});
-
-	describe("createSpotterXAnalystSession", () => {
-		const spotterXClient = { ...mockClient };
-
-		it("passes the analyst and chat history setting to the client", async () => {
-			spotterXClient.createSpotterXAnalystSession = vi
-				.fn()
-				.mockResolvedValue({ conversation_id: "conv-xa" });
-
-			const service = new ThoughtSpotService(spotterXClient);
-			const result = await service.createSpotterXAnalystSession(
-				"analyst-1",
-				true,
-			);
-
-			expect(spotterXClient.createSpotterXAnalystSession).toHaveBeenCalledWith({
-				analystId: "analyst-1",
-				isSpotterChatHistoryEnabled: true,
-			});
-			expect(result).toEqual({ conversation_id: "conv-xa" });
-		});
-
-		it("rethrows when session creation fails", async () => {
-			spotterXClient.createSpotterXAnalystSession = vi
-				.fn()
-				.mockRejectedValue(new Error("SpotterX API Error"));
-
-			const service = new ThoughtSpotService(spotterXClient);
-
-			await expect(
-				service.createSpotterXAnalystSession("analyst-1", false),
+				service.createSpotterXConversation({
+					isSpotterDataSourceDiscoveryEnabled: false,
+					isSpotterChatHistoryEnabled: false,
+				}),
 			).rejects.toThrow("SpotterX API Error");
 		});
 	});
