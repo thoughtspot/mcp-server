@@ -451,23 +451,17 @@ export class ThoughtSpotService {
 	 */
 	@WithSpan("create-spotterx-conversation")
 	async createSpotterXConversation(
-		isSpotterDataSourceDiscoveryEnabled: boolean,
-		isSpotterChatHistoryEnabled: boolean,
-		dataSourceId?: string,
+		options: Parameters<ThoughtSpotClient["createSpotterXConversation"]>[0],
 	): Promise<AgentConversation> {
 		const span = trace.getSpan(context.active());
-		span?.setAttribute("data_source_id", dataSourceId ?? "(none)");
+		span?.setAttribute("data_source_id", options.dataSourceId ?? "(none)");
+		span?.setAttribute("analyst_id", options.analystId ?? "(none)");
 
 		try {
 			// Use auto mode by default, but support passing an explicit data source context
 			const response = await this.observeUpstreamCall(
 				UPSTREAM_OPERATION_NAMES.createAgentConversation,
-				() =>
-					this.client.createSpotterXConversation({
-						isSpotterDataSourceDiscoveryEnabled,
-						isSpotterChatHistoryEnabled,
-						dataSourceId,
-					}),
+				() => this.client.createSpotterXConversation(options),
 			);
 
 			span?.setStatus({
@@ -479,44 +473,6 @@ export class ThoughtSpotService {
 			return response;
 		} catch (error) {
 			console.error("Error creating SpotterX conversation:", error);
-			span?.setStatus({
-				code: SpanStatusCode.ERROR,
-				message: (error as Error).message,
-			});
-			throw error;
-		}
-	}
-
-	/**
-	 * Create a SpotterX conversation bound to a saved Analyst
-	 */
-	@WithSpan("create-spotterx-analyst-session")
-	async createSpotterXAnalystSession(
-		analystId: string,
-		isSpotterChatHistoryEnabled: boolean,
-	): Promise<AgentConversation> {
-		const span = trace.getSpan(context.active());
-		span?.setAttribute("analyst_id", analystId);
-
-		try {
-			const response = await this.observeUpstreamCall(
-				UPSTREAM_OPERATION_NAMES.createAgentConversation,
-				() =>
-					this.client.createSpotterXAnalystSession({
-						analystId,
-						isSpotterChatHistoryEnabled,
-					}),
-			);
-
-			span?.setStatus({
-				code: SpanStatusCode.OK,
-				message: "SpotterX analyst conversation created",
-			});
-			span?.setAttribute("conversation_id", response.conversation_id);
-
-			return response;
-		} catch (error) {
-			console.error("Error creating SpotterX analyst conversation:", error);
 			span?.setStatus({
 				code: SpanStatusCode.ERROR,
 				message: (error as Error).message,

@@ -9,6 +9,10 @@ import {
 	type LiveboardContext,
 	ThoughtSpotApiError,
 } from "../../types";
+import {
+	AnalystAccessDeniedError,
+	AnalystNotFoundError,
+} from "../analysts/analysts-client";
 
 // SpotterX requests omit the org header
 function spotterXRequestOptions(): ApiRequestOptions {
@@ -18,8 +22,20 @@ function spotterXRequestOptions(): ApiRequestOptions {
 	};
 }
 
+// SpotterX reports an Analyst failure with a plain-text message that names the Analyst. It has no
+// error_code, so match the narrowest message, with the id we sent.
+function analystNotFoundMessage(analystId: string): string {
+	return `analyst "${analystId}" not found`;
+}
+
+function analystAccessDeniedMessage(analystId: string): string {
+	return `access to analyst "${analystId}" denied`;
+}
+
 /*
- * Create a SpotterX conversation
+ * Create a SpotterX conversation. With `analystId` the session is bound to a saved Analyst: its
+ * instructions, data sources and connectors are applied server-side and access is enforced here
+ * (404 when unknown, 403 when not permitted), so no data source or settings are sent.
  */
 export async function createSpotterXConversation(
 	ctx: ClientContext,
@@ -27,39 +43,69 @@ export async function createSpotterXConversation(
 		isSpotterDataSourceDiscoveryEnabled,
 		isSpotterChatHistoryEnabled,
 		dataSourceId,
+		analystId,
 	}: {
 		isSpotterDataSourceDiscoveryEnabled: boolean;
 		isSpotterChatHistoryEnabled: boolean;
 		dataSourceId?: string;
+		analystId?: string;
 	},
 ): Promise<AgentConversation> {
-	const endpoint = "/agents/v1/agents/spotterx/sessions";
+	const endpoint = analystId
+		? "/agents/v1/sessions/analyst-sessions"
+		: "/agents/v1/agents/spotterx/sessions";
 	const response = await fetchApi(ctx, endpoint, {
 		...spotterXRequestOptions(),
 		// Names this server as the request origin, so the warehouse queries behind the
 		// session's answers can be attributed to MCP traffic
 		headers: { "x-ba-request-origin": "mcp" },
-		json: {
-			user_id: ctx.userId,
-			tenant_id: ctx.tenantId,
-			org_id: ctx.orgId,
-			saved: isSpotterChatHistoryEnabled,
-			labels: { client: "mcp-server" },
-			settings_override: {
-				map: {
-					connector_tool_approvals: false,
-					enable_spotql: false,
-					enable_dataset_search:
-						isSpotterDataSourceDiscoveryEnabled && !dataSourceId,
-					gen_ui_summary: false,
+		// CreateAnalystSessionRequest accepts no settings_override or labels, so an Analyst
+		// session relies on the server's defaults for them.
+		json: analystId
+			? { analyst_id: analystId, saved: isSpotterChatHistoryEnabled }
+			: {
+					user_id: ctx.userId,
+					tenant_id: ctx.tenantId,
+					org_id: ctx.orgId,
+					saved: isSpotterChatHistoryEnabled,
+					labels: { client: "mcp-server" },
+					settings_override: {
+						map: {
+							connector_tool_approvals: false,
+							enable_spotql: false,
+							enable_dataset_search:
+								isSpotterDataSourceDiscoveryEnabled && !dataSourceId,
+							gen_ui_summary: false,
+						},
+					},
+					...(dataSourceId && { context: { dataset_ids: [dataSourceId] } }),
 				},
-			},
-			...(dataSourceId && { context: { dataset_ids: [dataSourceId] } }),
-		},
 	});
 
 	if (!response.ok) {
 		const errorText = await response.text();
+		if (analystId) {
+			if (
+				response.status === 404 &&
+				errorText.includes(analystNotFoundMessage(analystId))
+			) {
+				throw new AnalystNotFoundError(
+					response.status,
+					"createSpotterXConversation",
+					errorText,
+				);
+			}
+			if (
+				response.status === 403 &&
+				errorText.includes(analystAccessDeniedMessage(analystId))
+			) {
+				throw new AnalystAccessDeniedError(
+					response.status,
+					"createSpotterXConversation",
+					errorText,
+				);
+			}
+		}
 		throw new ThoughtSpotApiError(
 			response.status,
 			"createSpotterXConversation",
@@ -67,52 +113,6 @@ export async function createSpotterXConversation(
 		);
 	}
 
-	return extractSessionId(response);
-}
-
-/*
- * Create a SpotterX session bound to a saved Analyst. The Analyst's instructions, data sources
- * and connectors are applied server-side, and access to the Analyst is enforced here (404 when
- * unknown, 403 when not permitted).
- *
- * CreateAnalystSessionRequest accepts no settings_override or labels, so enable_spotql,
- * gen_ui_summary and connector approvals rely on the server's defaults for Analyst sessions.
- */
-export async function createSpotterXAnalystSession(
-	ctx: ClientContext,
-	{
-		analystId,
-		isSpotterChatHistoryEnabled,
-	}: {
-		analystId: string;
-		isSpotterChatHistoryEnabled: boolean;
-	},
-): Promise<AgentConversation> {
-	const endpoint = "/agents/v1/sessions/analyst-sessions";
-	const response = await fetchApi(ctx, endpoint, {
-		...spotterXRequestOptions(),
-		headers: { "x-ba-request-origin": "mcp" },
-		json: {
-			analyst_id: analystId,
-			saved: isSpotterChatHistoryEnabled,
-		},
-	});
-
-	if (!response.ok) {
-		const errorText = await response.text();
-		throw new ThoughtSpotApiError(
-			response.status,
-			"createSpotterXAnalystSession",
-			errorText,
-		);
-	}
-
-	return extractSessionId(response);
-}
-
-async function extractSessionId(
-	response: Response,
-): Promise<AgentConversation> {
 	const data: any = await response.json();
 	const conversationId = data?.session?.id ?? data?.id;
 	if (!conversationId) {

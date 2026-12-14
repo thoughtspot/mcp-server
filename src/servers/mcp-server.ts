@@ -15,6 +15,8 @@ import type { ToolMetricApiSurface } from "../metrics/runtime/tool-metrics";
 import { WithSpan } from "../metrics/tracing/tracing-utils";
 import { parseAnswerId } from "../services/answer-id-utils";
 import {
+	AnalystAccessDeniedError,
+	AnalystNotFoundError,
 	InvalidAnalystsCursorError,
 	isAnalystId,
 } from "../services/clients/analysts/analysts-client";
@@ -22,10 +24,6 @@ import type { SearchAnalystsResult } from "../services/clients/analysts/analysts
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
-import {
-	AnalystAccessDeniedError,
-	AnalystNotFoundError,
-} from "../services/clients/spotter-3/spotter-3-client";
 import {
 	MODEL_POLL_INTERVAL_MS,
 	MODEL_POLL_ITERATIONS,
@@ -74,6 +72,7 @@ import { getOrCreateLiveboardBachSession } from "./spotter-chat-utils";
 import {
 	CreateAnalysisSessionSpotter3InputSchema,
 	CreateAnalysisSessionWithAnalystInputSchema,
+	CreateAnalysisSessionWithAnalystSpotterXInputSchema,
 	CreateDashboardInputSchema,
 	CreateDashboardLegacyInputSchema,
 	CreateLiveboardSchema,
@@ -98,7 +97,10 @@ import {
 	SwitchOrgInputSchema,
 	ToolName,
 	createAnalysisSessionToolDefinition,
+	createAnalysisSessionToolDefinitionSpotterXWithAnalyst,
 	createAnalysisSessionToolDefinitionWithAnalyst,
+	listAnalystsToolDefinition,
+	listAnalystsToolDefinitionSpotterX,
 	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
 import {
@@ -507,6 +509,18 @@ export class MCPServer extends BaseMCPServer {
 						? createAnalysisSessionToolDefinition
 						: tool,
 				);
+		} else if (this.isSpotterXActive()) {
+			// SpotterX applies an Analyst's connectors server-side, so swap in the variants without
+			// the connector notice. Only the base Analyst definitions are replaced.
+			tools = tools.map((tool) => {
+				if (tool === createAnalysisSessionToolDefinitionWithAnalyst) {
+					return createAnalysisSessionToolDefinitionSpotterXWithAnalyst;
+				}
+				if (tool === listAnalystsToolDefinition) {
+					return listAnalystsToolDefinitionSpotterX;
+				}
+				return tool;
+			});
 		}
 
 		// Select which get_session_updates tool to expose based on raw session updates flag (for
@@ -948,10 +962,19 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		recorder: MetricsRecorder,
 	) {
 		const span = trace.getSpan(context.active());
-		const { data_source_id } = CreateAnalysisSessionSpotter3InputSchema.parse(
-			request.params.arguments,
-		);
+		const { data_source_id, analyst_id } =
+			CreateAnalysisSessionWithAnalystInputSchema.parse(
+				request.params.arguments,
+			);
 		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
+
+		const invalid = this.invalidAnalystCreateResponse(
+			analyst_id,
+			data_source_id,
+		);
+		if (invalid) {
+			return invalid;
+		}
 
 		// No data source or auto mode check here unlike Spotter 3. This is because in SpotterX we
 		// may be creating a session to chat about a liveboard, and dashboard_id is only passed
@@ -961,20 +984,23 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		try {
 			response = await this.getThoughtSpotService(
 				recorder,
-			).createSpotterXConversation(
-				this.isSpotterDataSourceDiscoveryEnabled(),
-				this.isSpotterChatHistoryEnabled(),
-				data_source_id,
-			);
+			).createSpotterXConversation({
+				isSpotterDataSourceDiscoveryEnabled:
+					this.isSpotterDataSourceDiscoveryEnabled(),
+				isSpotterChatHistoryEnabled: this.isSpotterChatHistoryEnabled(),
+				dataSourceId: data_source_id,
+				analystId: analyst_id,
+			});
 		} catch (error) {
-			if (this.apiErrorStatus(error) !== 401) {
-				throw error;
+			// Other failures, including 401, are rethrown: the callTool wrapper turns a 401 into the
+			// reauthenticate response.
+			const analystError =
+				analyst_id !== undefined &&
+				this.analystErrorResponse(error, analyst_id);
+			if (analystError) {
+				return analystError;
 			}
-
-			return this.createErrorResponse(
-				"Your authentication has expired, please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
-				"User authentication has expired, prompting them to reauthenticate",
-			);
+			throw error;
 		}
 		recorder.setAnalyticsContext({
 			analyticalSessionId: response.conversation_id,
@@ -985,9 +1011,37 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		// the common entrypoint for both initial messages and followup messages.
 
 		return this.createStructuredContentSuccessResponse(
-			{ analytical_session_id: response.conversation_id },
+			{
+				analytical_session_id: response.conversation_id,
+				...(analyst_id && { analyst: { id: analyst_id } }),
+			},
 			"Conversation created successfully",
 		);
+	}
+
+	/**
+	 * Up-front validation shared by both create flows when `analyst_id` is sent: a malformed ID
+	 * first, then a conflict with `data_source_id`. Returns undefined when the request is fine
+	 * (including when no `analyst_id` was sent).
+	 */
+	private invalidAnalystCreateResponse(
+		analystId: string | undefined,
+		dataSourceId: string | undefined,
+	) {
+		if (analystId === undefined) {
+			return undefined;
+		}
+		const malformed = this.malformedAnalystIdResponse(analystId);
+		if (malformed) {
+			return malformed;
+		}
+		if (dataSourceId) {
+			return this.createErrorResponse(
+				"`analyst_id` cannot be combined with `data_source_id`: the Analyst brings its own data sources. Pass only `analyst_id` to use the Analyst, or only `data_source_id` to use the default Analytics Agent on that data source.",
+				"Create analysis session rejected: analyst_id combined with data_source_id",
+			);
+		}
+		return undefined;
 	}
 
 	/**
@@ -1082,8 +1136,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	) {
 		await this.ensureSessionInfo();
 
-		// Never silently drop analyst_id: where Analysts are unavailable (SpotterX or an API version
-		// without them), a session on the default agent would not be what the caller asked for.
+		// Never silently drop analyst_id: where Analysts are unavailable (an API version without
+		// them), a session on the default agent would not be what the caller asked for.
 		// Checked on the raw arguments, before any schema parse strips the field.
 		if (
 			request.params.arguments?.analyst_id !== undefined &&
@@ -1107,17 +1161,12 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
 
-		if (analyst_id !== undefined) {
-			const malformed = this.malformedAnalystIdResponse(analyst_id);
-			if (malformed) {
-				return malformed;
-			}
-			if (data_source_id) {
-				return this.createErrorResponse(
-					"`analyst_id` cannot be combined with `data_source_id`: the Analyst brings its own data sources. Pass only `analyst_id` to use the Analyst, or only `data_source_id` to use the default Analytics Agent on that data source.",
-					"Create analysis session rejected: analyst_id combined with data_source_id",
-				);
-			}
+		const invalid = this.invalidAnalystCreateResponse(
+			analyst_id,
+			data_source_id,
+		);
+		if (invalid) {
+			return invalid;
 		}
 
 		// A data source is required if auto mode is not available on the cluster. An Analyst brings
@@ -1436,13 +1485,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	/**
 	 * Whether Analysts (list_analysts and analyst_id on create_analysis_session) are available.
 	 * list_analysts and the analyst_id create schema ship together in an API version, so the
-	 * presence of list_analysts stands for both. Analysts are Spotter 3 only, so not on SpotterX.
-	 * Call after ensureSessionInfo().
+	 * presence of list_analysts stands for both. Both Spotter 3 and SpotterX serve them. Call after
+	 * ensureSessionInfo().
 	 */
 	private areAnalystsAvailable(): boolean {
-		return (
-			this.versionHasTool(ToolName.ListAnalysts) && !this.isSpotterXActive()
-		);
+		return this.versionHasTool(ToolName.ListAnalysts);
 	}
 
 	private toolResponse(result: DashboardToolResult) {

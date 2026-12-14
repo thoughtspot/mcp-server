@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	AnalystAccessDeniedError,
 	AnalystNotFoundError,
-} from "../../../../src/services/clients/spotter-3/spotter-3-client";
+} from "../../../../src/services/clients/analysts/analysts-client";
 import { ThoughtSpotClient } from "../../../../src/services/clients/thoughtspot-client";
 
 // Mock the ThoughtSpot REST API SDK

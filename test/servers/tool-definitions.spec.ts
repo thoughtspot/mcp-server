@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	ListAnalystsInputSchema,
+	MCP_CONNECTORS_UNSUPPORTED_NOTICE,
 	createAnalysisSessionToolDefinition,
+	createAnalysisSessionToolDefinitionSpotterXWithAnalyst,
 	createAnalysisSessionToolDefinitionWithAnalyst,
 	listAnalystsToolDefinition,
+	listAnalystsToolDefinitionSpotterX,
 } from "../../src/servers/tool-definitions";
 import {
 	LIST_ANALYSTS_DEFAULT_PAGE_SIZE,
@@ -21,6 +24,11 @@ describe("Analyst tool definitions", () => {
 			createAnalysisSessionToolDefinitionWithAnalyst,
 		],
 		["list_analysts", listAnalystsToolDefinition],
+		[
+			"create_analysis_session (with analyst_id, SpotterX)",
+			createAnalysisSessionToolDefinitionSpotterXWithAnalyst,
+		],
+		["list_analysts (SpotterX)", listAnalystsToolDefinitionSpotterX],
 	])("%s has no branded terms", (_name, def) => {
 		const text = JSON.stringify([
 			def.description,
@@ -42,6 +50,31 @@ describe("Analyst tool definitions", () => {
 		expect(JSON.stringify(derived.outputSchema)).not.toContain(
 			"connector_notice",
 		);
+	});
+
+	it("derives the SpotterX variants from the base Analyst definitions, minus the connector notice", () => {
+		const sessionBase = createAnalysisSessionToolDefinitionWithAnalyst;
+		const sessionX = createAnalysisSessionToolDefinitionSpotterXWithAnalyst;
+		expect(sessionX.name).toBe(sessionBase.name);
+		expect(sessionX.description).toBe(sessionBase.description);
+		expect(sessionX.annotations).toEqual(sessionBase.annotations);
+		expect(sessionX.outputSchema).toEqual(sessionBase.outputSchema);
+		const analystIdBase = (sessionBase.inputSchema as any).properties.analyst_id
+			.description;
+		const analystIdX = (sessionX.inputSchema as any).properties.analyst_id
+			.description;
+		expect(analystIdBase).toContain(MCP_CONNECTORS_UNSUPPORTED_NOTICE);
+		expect(analystIdBase.startsWith(analystIdX)).toBe(true);
+		expect(analystIdX).not.toContain(MCP_CONNECTORS_UNSUPPORTED_NOTICE);
+
+		const listBase = listAnalystsToolDefinition;
+		const listX = listAnalystsToolDefinitionSpotterX;
+		expect(listBase.description).toContain(MCP_CONNECTORS_UNSUPPORTED_NOTICE);
+		expect(listBase.description.startsWith(listX.description)).toBe(true);
+		expect(listX.description).not.toContain(MCP_CONNECTORS_UNSUPPORTED_NOTICE);
+		expect(listX.inputSchema).toEqual(listBase.inputSchema);
+		expect(listX.outputSchema).toEqual(listBase.outputSchema);
+		expect(listX.annotations).toEqual(listBase.annotations);
 	});
 
 	it("ListAnalystsInputSchema applies the default page size and bounds it", () => {
