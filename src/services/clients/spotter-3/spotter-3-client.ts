@@ -3,6 +3,35 @@ import { customAlphabet } from "nanoid";
 import { fetchApi } from "../../rest-utils";
 import { type ClientContext, ThoughtSpotApiError } from "../../types";
 
+/** The Analyst bound to a conversation does not exist (or is not visible to the caller). */
+export class AnalystNotFoundError extends ThoughtSpotApiError {
+	constructor(status: number, body: string) {
+		super(status, "createSpotter3Conversation", body);
+		this.name = "AnalystNotFoundError";
+	}
+}
+
+/** The caller is not allowed to use the Analyst bound to a conversation. */
+export class AnalystAccessDeniedError extends ThoughtSpotApiError {
+	constructor(status: number, body: string) {
+		super(status, "createSpotter3Conversation", body);
+		this.name = "AnalystAccessDeniedError";
+	}
+}
+
+function errorCode(body: string): string | undefined {
+	try {
+		const parsed = JSON.parse(body);
+		return parsed?.error_code ?? parsed?.detail?.error_code;
+	} catch {
+		return undefined;
+	}
+}
+
+// Upstream gives no error_code for an unknown spot: create returns 400 "Spot <id> not found".
+// A 400 "Failed to load spot <id>" is a load failure, not a missing Analyst, so it does not match.
+const SPOT_NOT_FOUND_PATTERN = /spot \S+ not found/i;
+
 /*
  * Create a Spotter3 conversation
  */
@@ -54,6 +83,20 @@ export async function createSpotter3Conversation(
 
 	if (!response.ok) {
 		const errorText = await response.text();
+		if (analystId) {
+			if (
+				response.status === 404 ||
+				(response.status === 400 && SPOT_NOT_FOUND_PATTERN.test(errorText))
+			) {
+				throw new AnalystNotFoundError(response.status, errorText);
+			}
+			if (
+				response.status === 403 &&
+				errorCode(errorText) === "SPOT_ACCESS_DENIED"
+			) {
+				throw new AnalystAccessDeniedError(response.status, errorText);
+			}
+		}
 		throw new ThoughtSpotApiError(
 			response.status,
 			"createSpotter3Conversation",

@@ -321,26 +321,17 @@ export class ThoughtSpotService {
 	 */
 	@WithSpan("create-spotter3-conversation")
 	async createSpotter3Conversation(
-		isSpotterDataSourceDiscoveryEnabled: boolean,
-		isSpotterChatHistoryEnabled: boolean,
-		dataSourceId?: string,
-		analystId?: string,
+		options: Parameters<ThoughtSpotClient["createSpotter3Conversation"]>[0],
 	): Promise<AgentConversation> {
 		const span = trace.getSpan(context.active());
-		span?.setAttribute("data_source_id", dataSourceId ?? "(none)");
-		span?.setAttribute("analyst_id", analystId ?? "(none)");
+		span?.setAttribute("data_source_id", options.dataSourceId ?? "(none)");
+		span?.setAttribute("analyst_id", options.analystId ?? "(none)");
 
 		try {
 			// Use auto mode by default, but support passing an explicit data source context
 			const response = await this.observeUpstreamCall(
 				UPSTREAM_OPERATION_NAMES.createAgentConversation,
-				() =>
-					this.client.createSpotter3Conversation({
-						isSpotterDataSourceDiscoveryEnabled,
-						isSpotterChatHistoryEnabled,
-						dataSourceId,
-						analystId,
-					}),
+				() => this.client.createSpotter3Conversation(options),
 			);
 
 			span?.setStatus({
@@ -1011,8 +1002,8 @@ export class ThoughtSpotService {
 	): Promise<SearchAnalystsResult> {
 		const span = getActiveSpan();
 		span?.setAttributes({
-			record_size: params.recordSize,
-			record_offset: params.recordOffset,
+			page_size: params.pageSize,
+			has_cursor: params.cursor !== undefined,
 			has_query: !!params.query,
 		});
 

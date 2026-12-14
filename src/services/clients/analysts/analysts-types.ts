@@ -9,14 +9,17 @@ export interface Analyst {
 }
 
 export interface SearchAnalystsParams {
-	recordSize: number;
-	recordOffset: number;
+	pageSize: number;
+	/** Opaque `nextCursor` from a previous result; omit for the first page. */
+	cursor?: string;
 	query?: string;
 	type?: AnalystListType;
 }
 
 export interface SearchAnalystsResult {
 	analysts: Analyst[];
+	/** Present only when more pages exist. Pass it back unchanged as `cursor`. */
+	nextCursor?: string;
 	/** Undefined when the backend did not report a total. */
 	totalSize?: number;
 }
