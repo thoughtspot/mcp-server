@@ -225,7 +225,9 @@ function showClientOnConsentPage(
 }
 
 function isHtml(response: Response): boolean {
-	return Boolean(response.headers.get("Content-Type")?.includes("text/html"));
+	return Boolean(
+		response.headers.get("Content-Type")?.toLowerCase().includes("text/html"),
+	);
 }
 
 // Both pages carry inline scripts, so allow them by a per-response nonce. The
