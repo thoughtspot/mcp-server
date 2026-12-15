@@ -1,4 +1,5 @@
 import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
+import { escapeHtml, isHtml } from "./html-utils";
 import { PUBLIC_ROUTES } from "./routes";
 
 /**
@@ -207,15 +208,6 @@ export function checkMcpInstanceAllowed(
 	});
 }
 
-function escapeHtml(value: string): string {
-	return value
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;")
-		.replace(/'/g, "&#39;");
-}
-
 /**
  * A single permitted instance is shown as a pre-filled read-only field (a
  * dropdown with one entry would suggest a choice that doesn't exist); readonly
@@ -243,17 +235,14 @@ function rewriteApprovalDialog(
 	response: Response,
 	allowed: string[],
 ): Response {
-	const contentType = response.headers.get("content-type") ?? "";
-	if (!response.ok || !contentType.includes("text/html")) {
+	if (!response.ok || !isHtml(response)) {
 		return response;
 	}
-	let nonce: string | null = null;
+	const nonce =
+		response.headers
+			.get("Content-Security-Policy")
+			?.match(/script-src[^;,]*'nonce-([^']+)'/)?.[1] ?? null;
 	return new HTMLRewriter()
-		.on("script[nonce]", {
-			element(element) {
-				nonce ??= element.getAttribute("nonce");
-			},
-		})
 		.on(INSTANCE_URL_INPUT_SELECTOR, {
 			element(element) {
 				element.replace(renderInstanceSelect(allowed), { html: true });
@@ -266,10 +255,7 @@ function rewriteApprovalDialog(
 		})
 		.on(BODY_SELECTOR, {
 			element(element) {
-				// At </body> the page's own scripts, and so its nonce, have been seen.
-				element.onEndTag((end) => {
-					end.before(instanceSelectTooltipScript(nonce), { html: true });
-				});
+				element.append(instanceSelectTooltipScript(nonce), { html: true });
 			},
 		})
 		.on(FREE_TRIAL_FOOTER_SELECTOR, {

@@ -231,11 +231,15 @@ describe("withInstanceAllowlist", () => {
 			"</body>",
 			'<script nonce="abc123">run()</script></body>',
 		);
-		const inner = vi
-			.fn()
-			.mockResolvedValue(
-				new Response(page, { headers: { "Content-Type": "text/html" } }),
-			);
+		const inner = vi.fn().mockResolvedValue(
+			new Response(page, {
+				headers: {
+					"Content-Type": "TEXT/HTML",
+					"Content-Security-Policy":
+						"default-src 'none'; script-src 'nonce-abc123'",
+				},
+			}),
+		);
 		const response = await withInstanceAllowlist(inner)(
 			new Request(`https://${RESTRICTED_HOST}/authorize?client_id=x`),
 			ENV,

@@ -1,3 +1,7 @@
+import {
+	renderApprovalDialog,
+	renderTokenCallbackResponse,
+} from "@thoughtspot/mcp-auth";
 import { describe, expect, it, vi } from "vitest";
 import {
 	describeRedirectTarget,
@@ -248,79 +252,25 @@ describe("withOAuthClientGuard", () => {
 		expect(html).not.toContain("<b>Claude</b>");
 	});
 
-	it("sends a nonce CSP and frame protection on the consent page", async () => {
-		const next = okHandler(
-			new Response(
-				`<html><body><div class="approval-subtitle">x</div><button class="button-cancel" onclick="window.history.back()">Cancel</button><script>run()</script></body></html>`,
-				{ headers: { "Content-Type": "text/html; charset=utf-8" } },
-			),
+	// Frame protection is mcp-auth's job since 3.0.2; fail loudly if a
+	// dependency change drops it.
+	it("relies on mcp-auth for CSP and frame protection on both pages", async () => {
+		const consent = renderApprovalDialog(new Request(`${HOST}/authorize`), {
+			client: null,
+			serverInfo: { name: "s" },
+			stateId: "id",
+		});
+		const callback = await renderTokenCallbackResponse(
+			{ state: "id", instanceUrl: "https://ts.example.com" },
+			{ fetch: async () => new Response("<html></html>") },
+			HOST,
 		);
-		const response = await withOAuthClientGuard(next)(
-			new Request(
-				`${HOST}/authorize?client_id=c1&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb`,
-			),
-			envWithClient({ redirectUris: ["https://claude.ai/cb"] }),
-			ctx,
-		);
-		const csp = response.headers.get("Content-Security-Policy") ?? "";
-		const nonce = csp.match(/script-src 'nonce-([0-9a-f]+)'/)?.[1];
-		const html = await response.text();
-		expect(nonce).toBeTruthy();
-		expect(csp).toContain("frame-ancestors 'none'");
-		expect(csp).not.toMatch(/script-src[^;]*unsafe-inline/);
-		expect(response.headers.get("X-Frame-Options")).toBe("DENY");
-		expect(html).not.toContain("onclick");
-		expect(html.match(/<script nonce="([0-9a-f]+)">/g)).toHaveLength(2);
-		expect(html).toContain(`<script nonce="${nonce}">run()</script>`);
-	});
-
-	it("sends a nonce CSP on the callback page and a new nonce per response", async () => {
-		const page = () =>
-			new Response(
-				`<html><body><script type="application/json" id="oauth-flow">{}</script><script>go()</script></body></html>`,
-				{ headers: { "Content-Type": "text/html" } },
-			);
-		const next = vi.fn(async () => page());
-		const guard = withOAuthClientGuard(next);
-		const first = await guard(new Request(`${HOST}/callback?state=s`), {}, ctx);
-		const second = await guard(
-			new Request(`${HOST}/callback?state=s`),
-			{},
-			ctx,
-		);
-		const csp = first.headers.get("Content-Security-Policy") ?? "";
-		const nonce = csp.match(/'nonce-([0-9a-f]+)'/)?.[1];
-		expect(csp).toContain("connect-src 'self' https:");
-		expect(csp).toContain("frame-ancestors 'none'");
-		const html = await first.text();
-		expect(html).toContain(`<script nonce="${nonce}">go()</script>`);
-		expect(html).not.toContain("button-cancel");
-		expect(second.headers.get("Content-Security-Policy")).not.toBe(csp);
-	});
-
-	it("keeps the policy and nonces of an mcp-auth that sends its own CSP", async () => {
-		const policy = "default-src 'none'; script-src 'nonce-lib'";
-		const next = okHandler(
-			new Response(
-				`<html><body><script nonce="lib">go()</script><script>evil()</script></body></html>`,
-				{
-					headers: {
-						"Content-Type": "text/html",
-						"Content-Security-Policy": policy,
-					},
-				},
-			),
-		);
-		const response = await withOAuthClientGuard(next)(
-			new Request(`${HOST}/callback?state=s`),
-			{},
-			ctx,
-		);
-		expect(response.headers.get("Content-Security-Policy")).toBe(
-			`${policy}, frame-ancestors 'none'`,
-		);
-		expect(response.headers.get("X-Frame-Options")).toBe("DENY");
-		expect(await response.text()).toContain("<script>evil()</script>");
+		for (const response of [consent, callback]) {
+			const csp = response.headers.get("Content-Security-Policy") ?? "";
+			expect(csp).toMatch(/script-src 'nonce-[0-9a-f]+'/);
+			expect(csp).toContain("frame-ancestors 'none'");
+			expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+		}
 	});
 
 	it("blocks a store-token response that redirects to javascript:", async () => {
