@@ -8,10 +8,8 @@ import { NOOP_METRICS_RECORDER } from "../../src/metrics/runtime/metrics-recorde
 import { MCPServer } from "../../src/servers/mcp-server";
 import {
 	MCP_CONNECTORS_UNSUPPORTED_NOTICE,
-	createAnalysisSessionToolDefinitionSpotterXWithAnalyst,
 	createAnalysisSessionToolDefinitionWithAnalyst,
 	listAnalystsToolDefinition,
-	listAnalystsToolDefinitionSpotterX,
 } from "../../src/servers/tool-definitions";
 import { VERSION_REGISTRY } from "../../src/servers/version-registry";
 import {
@@ -496,24 +494,15 @@ describe("MCP Server", () => {
 				expect(sessionProperties).not.toHaveProperty("dashboard_id");
 				expect(sessionProperties).toHaveProperty("analyst_id");
 
-				// The SpotterX variants are swapped in by identity and drop only the connector notice
+				// The Analyst tools are the same on Spotter 3 and SpotterX, notice included
 				const listTool = tools.find((t) => t.name === "list_analysts");
 				expect(sessionTool).toBe(
-					expectSpotterX
-						? createAnalysisSessionToolDefinitionSpotterXWithAnalyst
-						: createAnalysisSessionToolDefinitionWithAnalyst,
+					createAnalysisSessionToolDefinitionWithAnalyst,
 				);
-				expect(listTool).toBe(
-					expectSpotterX
-						? listAnalystsToolDefinitionSpotterX
-						: listAnalystsToolDefinition,
+				expect(listTool).toBe(listAnalystsToolDefinition);
+				expect(sessionProperties.analyst_id.description).toContain(
+					MCP_CONNECTORS_UNSUPPORTED_NOTICE,
 				);
-				const hasNotice = (text?: string) =>
-					!!text?.includes(MCP_CONNECTORS_UNSUPPORTED_NOTICE);
-				expect(hasNotice(sessionProperties.analyst_id.description)).toBe(
-					!expectSpotterX,
-				);
-				expect(hasNotice(listTool?.description)).toBe(!expectSpotterX);
 			},
 		);
 
@@ -2376,11 +2365,15 @@ describe("MCP Server", () => {
 				createSpotterX = vi
 					.fn()
 					.mockResolvedValue({ conversation_id: "conv-x-1" }),
+				createSpotterXAnalyst = vi
+					.fn()
+					.mockResolvedValue({ conversation_id: "conv-x-1" }),
 			} = {},
 		) {
 			Object.assign(new (thoughtspotClient.ThoughtSpotClient as any)(), {
 				createSpotter3Conversation: createSpotter3,
 				createSpotterXConversation: createSpotterX,
+				createSpotterXAnalystSession: createSpotterXAnalyst,
 			});
 			const testServer = new MCPServer({
 				props: { ...mockProps, apiVersion },
@@ -2399,7 +2392,7 @@ describe("MCP Server", () => {
 				},
 				NOOP_METRICS_RECORDER,
 			)) as any;
-			return { result, createSpotter3, createSpotterX };
+			return { result, createSpotter3, createSpotterX, createSpotterXAnalyst };
 		}
 
 		it.each(["latest", "beta"])(
@@ -2548,23 +2541,24 @@ describe("MCP Server", () => {
 			const spotterX = { apiVersion: "beta", isSpotterXEnabled: true };
 
 			it("binds the conversation to the Analyst in a single create call", async () => {
-				const { result, createSpotterX, createSpotter3 } = await call(
-					{ analyst_id: ANALYST_ID },
-					spotterX,
-				);
+				const {
+					result,
+					createSpotterX,
+					createSpotterXAnalyst,
+					createSpotter3,
+				} = await call({ analyst_id: ANALYST_ID }, spotterX);
 
 				expect(result.isError).toBeUndefined();
 				expect(result.structuredContent).toEqual({
 					analytical_session_id: "conv-x-1",
 					analyst: { id: ANALYST_ID },
 				});
-				expect(createSpotterX).toHaveBeenCalledTimes(1);
-				expect(createSpotterX).toHaveBeenCalledWith({
-					isSpotterDataSourceDiscoveryEnabled: true,
-					isSpotterChatHistoryEnabled: false,
-					dataSourceId: undefined,
+				expect(createSpotterXAnalyst).toHaveBeenCalledTimes(1);
+				expect(createSpotterXAnalyst).toHaveBeenCalledWith({
 					analystId: ANALYST_ID,
+					saved: false,
 				});
+				expect(createSpotterX).not.toHaveBeenCalled();
 				expect(createSpotter3).not.toHaveBeenCalled();
 			});
 
@@ -2572,7 +2566,7 @@ describe("MCP Server", () => {
 				{
 					error: new AnalystNotFoundError(
 						404,
-						"createSpotterXConversation",
+						"createSpotterXAnalystSession",
 						`analyst "${ANALYST_ID}" not found`,
 					),
 					code: "analyst_not_found",
@@ -2580,34 +2574,37 @@ describe("MCP Server", () => {
 				{
 					error: new AnalystAccessDeniedError(
 						403,
-						"createSpotterXConversation",
+						"createSpotterXAnalystSession",
 						`access to analyst "${ANALYST_ID}" denied`,
 					),
 					code: "analyst_forbidden",
 				},
 			])("maps $code from the typed client error", async ({ error, code }) => {
-				const createSpotterX = vi.fn().mockRejectedValue(error);
+				const createSpotterXAnalyst = vi.fn().mockRejectedValue(error);
 				const { result } = await call(
 					{ analyst_id: ANALYST_ID },
-					{ ...spotterX, createSpotterX },
+					{ ...spotterX, createSpotterXAnalyst },
 				);
 
 				expect(result.isError).toBe(true);
 				expect(result.content[0].text).toContain(code);
-				expect(createSpotterX).toHaveBeenCalledTimes(1);
+				expect(createSpotterXAnalyst).toHaveBeenCalledTimes(1);
 			});
 
 			it.each([404, 403, 500])(
 				"rethrows an untyped %s from create",
 				async (status) => {
-					const createSpotterX = apiError(
+					const createSpotterXAnalyst = apiError(
 						status,
-						"createSpotterXConversation",
+						"createSpotterXAnalystSession",
 						`analyst "${ANALYST_ID}" not found`,
 					);
 
 					await expect(
-						call({ analyst_id: ANALYST_ID }, { ...spotterX, createSpotterX }),
+						call(
+							{ analyst_id: ANALYST_ID },
+							{ ...spotterX, createSpotterXAnalyst },
+						),
 					).rejects.toBeInstanceOf(ThoughtSpotApiError);
 				},
 			);
@@ -2648,14 +2645,20 @@ describe("MCP Server", () => {
 			});
 
 			it("creates a plain session without analyst_id", async () => {
-				const { result, createSpotterX } = await call({}, spotterX);
+				const { result, createSpotterX, createSpotterXAnalyst } = await call(
+					{},
+					spotterX,
+				);
 
 				expect(result.structuredContent).toEqual({
 					analytical_session_id: "conv-x-1",
 				});
-				expect(createSpotterX).toHaveBeenCalledWith(
-					expect.objectContaining({ analystId: undefined }),
-				);
+				expect(createSpotterX).toHaveBeenCalledWith({
+					isSpotterDataSourceDiscoveryEnabled: true,
+					isSpotterChatHistoryEnabled: false,
+					dataSourceId: undefined,
+				});
+				expect(createSpotterXAnalyst).not.toHaveBeenCalled();
 			});
 		});
 

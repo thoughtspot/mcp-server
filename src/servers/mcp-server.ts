@@ -70,9 +70,7 @@ import { McpServerError } from "../utils";
 import { BaseMCPServer, type Context } from "./mcp-server-base";
 import { getOrCreateLiveboardBachSession } from "./spotter-chat-utils";
 import {
-	CreateAnalysisSessionSpotter3InputSchema,
 	CreateAnalysisSessionWithAnalystInputSchema,
-	CreateAnalysisSessionWithAnalystSpotterXInputSchema,
 	CreateDashboardInputSchema,
 	CreateDashboardLegacyInputSchema,
 	CreateLiveboardSchema,
@@ -100,10 +98,8 @@ import {
 	SwitchOrgInputSchema,
 	ToolName,
 	createAnalysisSessionToolDefinition,
-	createAnalysisSessionToolDefinitionSpotterXWithAnalyst,
 	createAnalysisSessionToolDefinitionWithAnalyst,
 	listAnalystsToolDefinition,
-	listAnalystsToolDefinitionSpotterX,
 	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
 import {
@@ -512,18 +508,6 @@ export class MCPServer extends BaseMCPServer {
 						? createAnalysisSessionToolDefinition
 						: tool,
 				);
-		} else if (this.isSpotterXActive()) {
-			// SpotterX applies an Analyst's connectors server-side, so swap in the variants without
-			// the connector notice. Only the base Analyst definitions are replaced.
-			tools = tools.map((tool) => {
-				if (tool === createAnalysisSessionToolDefinitionWithAnalyst) {
-					return createAnalysisSessionToolDefinitionSpotterXWithAnalyst;
-				}
-				if (tool === listAnalystsToolDefinition) {
-					return listAnalystsToolDefinitionSpotterX;
-				}
-				return tool;
-			});
 		}
 
 		// Select which get_session_updates tool to expose based on raw session updates flag (for
@@ -1019,15 +1003,18 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 
 		let response: AgentConversation;
 		try {
-			response = await this.getThoughtSpotService(
-				recorder,
-			).createSpotterXConversation({
-				isSpotterDataSourceDiscoveryEnabled:
-					this.isSpotterDataSourceDiscoveryEnabled(),
-				isSpotterChatHistoryEnabled: this.isSpotterChatHistoryEnabled(),
-				dataSourceId: data_source_id,
-				analystId: analyst_id,
-			});
+			const service = this.getThoughtSpotService(recorder);
+			response = analyst_id
+				? await service.createSpotterXAnalystSession({
+						analystId: analyst_id,
+						saved: this.isSpotterChatHistoryEnabled(),
+					})
+				: await service.createSpotterXConversation({
+						isSpotterDataSourceDiscoveryEnabled:
+							this.isSpotterDataSourceDiscoveryEnabled(),
+						isSpotterChatHistoryEnabled: this.isSpotterChatHistoryEnabled(),
+						dataSourceId: data_source_id,
+					});
 		} catch (error) {
 			// Other failures, including 401, are rethrown: the callTool wrapper turns a 401 into the
 			// reauthenticate response.
@@ -1533,10 +1520,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	}
 
 	/**
-	 * Whether Analysts (list_analysts and analyst_id on create_analysis_session) are available.
-	 * list_analysts and the analyst_id create schema ship together in an API version, so the
-	 * presence of list_analysts stands for both. Both Spotter 3 and SpotterX serve them. Call after
-	 * ensureSessionInfo().
+	 * Whether this API version has Analysts (list_analysts ships with analyst_id on create). Call
+	 * after ensureSessionInfo().
 	 */
 	private areAnalystsAvailable(): boolean {
 		return this.versionHasTool(ToolName.ListAnalysts);
