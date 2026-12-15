@@ -490,6 +490,30 @@ describe("MCP Server", () => {
 			},
 		);
 
+		it.each([{ isSpotterXEnabled: false }, { isSpotterXEnabled: true }])(
+			"serves the base create_analysis_session and no list_analysts on 2026-10-14 (isSpotterXEnabled=$isSpotterXEnabled)",
+			async ({ isSpotterXEnabled }) => {
+				const testServer = new MCPServer({
+					props: { ...mockProps, apiVersion: "2026-10-14" },
+					env: {} as any,
+				});
+				await testServer.init();
+				(testServer as any).sessionInfo.configInfo.isSpotterXEnabled =
+					isSpotterXEnabled;
+				const { listTools } = connect(testServer);
+
+				const tools = (await listTools()).tools ?? [];
+				expect(tools.some((t) => t.name === "list_analysts")).toBe(false);
+				const sessionTool = tools.find(
+					(t) => t.name === "create_analysis_session",
+				);
+				expect(sessionTool?.inputSchema.properties).not.toHaveProperty(
+					"analyst_id",
+				);
+				expect(sessionTool?.description).not.toMatch(/analyst/i);
+			},
+		);
+
 		it("leaves an older API version's tool list unchanged, with no Analyst tools", async () => {
 			const testServer = new MCPServer({
 				props: { ...mockProps, apiVersion: "2026-10-02" },
@@ -2296,6 +2320,19 @@ describe("MCP Server", () => {
 			expect(createSpotter3).not.toHaveBeenCalled();
 		});
 
+		it("rejects analyst_id on 2026-10-14, which predates Analysts", async () => {
+			const { result, createSpotter3, createSpotterX } = await call(
+				{ analyst_id: ANALYST_ID },
+				{ apiVersion: "2026-10-14" },
+			);
+
+			expect(result.isError).toBe(true);
+			expect(result.content[0].text).toContain("analysts_not_supported");
+			expect(result.content[0].text).toContain("session was not created");
+			expect(createSpotter3).not.toHaveBeenCalled();
+			expect(createSpotterX).not.toHaveBeenCalled();
+		});
+
 		it("rejects analyst_id where Analysts are unavailable", async () => {
 			const { result, createSpotter3, createSpotterX } = await call(
 				{ analyst_id: ANALYST_ID },
@@ -2545,7 +2582,10 @@ describe("MCP Server", () => {
 			expect((result.content as any)[0].text).toContain("Invalid `cursor`");
 		});
 
-		it.each([{ apiVersion: "2026-10-02", isSpotterXEnabled: false }])(
+		it.each([
+			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
+			{ apiVersion: "2026-10-14", isSpotterXEnabled: false },
+		])(
 			"rejects list_analysts where Analysts are unavailable (apiVersion=$apiVersion)",
 			async ({ apiVersion, isSpotterXEnabled }) => {
 				const searchAnalysts = vi.fn();
