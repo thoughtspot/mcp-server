@@ -430,6 +430,83 @@ describe("spotter-x-client", () => {
 		});
 	});
 
+	describe("fetchSpotterXEditedAnswers", () => {
+		let client: any;
+
+		beforeEach(() => {
+			client = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				...identity,
+			}) as any;
+		});
+
+		it("returns the answers whose artifact moved on from version 1, by artifact id", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({
+					session: {
+						state: {
+							artifacts: {
+								"answer-s1-1": {
+									artifact_type: "answer",
+									version: 1,
+									ref: { session_id: "s1", gen_no: 1 },
+								},
+								"answer-s2-1": {
+									artifact_type: "answer",
+									version: 3,
+									ref: { session_id: "s2-edited", gen_no: 5 },
+								},
+								"note-1": { artifact_type: "note", version: 2 },
+							},
+						},
+					},
+				}),
+			});
+
+			const edited = await client.fetchSpotterXEditedAnswers({
+				conversationId: "cx/conv-1",
+			});
+
+			expect([...edited]).toEqual([
+				[
+					"answer-s2-1",
+					{ sessionIdentifier: "s2-edited", generationNumber: 5 },
+				],
+			]);
+			const [url] = (fetch as any).mock.calls[0];
+			expect(url).toBe(
+				`${mockInstanceUrl}/agents/v1/agents/spotterx/sessions/cx%2Fconv-1`,
+			);
+		});
+
+		it("returns nothing for a session that keeps no artifacts", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ session: { state: {} } }),
+			});
+
+			const edited = await client.fetchSpotterXEditedAnswers({
+				conversationId: "c",
+			});
+
+			expect(edited.size).toBe(0);
+		});
+
+		it("throws when the session cannot be read", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: false,
+				status: 404,
+				text: vi.fn().mockResolvedValue("no such session"),
+			});
+
+			await expect(
+				client.fetchSpotterXEditedAnswers({ conversationId: "c" }),
+			).rejects.toMatchObject({ status: 404 });
+		});
+	});
+
 	describe("remintSpotterXAnswer", () => {
 		let client: any;
 

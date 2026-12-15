@@ -201,6 +201,72 @@ export async function fetchSpotterXAnswerRecipe(
 	return JSON.parse(recipeText);
 }
 
+/** The ids to read an answer with */
+export interface SpotterXAnswerIds {
+	sessionIdentifier: string;
+	generationNumber: number;
+}
+
+/** The id a SpotterX session keeps an answer under, from the ids it was first made with */
+export function spotterXAnswerRefId(sessionId: string, genNo: number): string {
+	return `answer-${sessionId}-${genNo}`;
+}
+
+/*
+ * The answers of a SpotterX session that were edited after they were made, by the id the
+ * session keeps them under (see `spotterXAnswerRefId`), with the ids they have now.
+ *
+ * A session keeps each answer as an artifact. Editing one (in Spotter or in an MCP answer
+ * frame) points the artifact at the edited answer and raises its version, while the
+ * artifact keeps its id. Reading the session runs no query. A session from before answers
+ * were kept as artifacts has none, so nothing in it counts as edited.
+ */
+export async function fetchSpotterXEditedAnswers(
+	ctx: ClientContext,
+	{ conversationId }: { conversationId: string },
+): Promise<Map<string, SpotterXAnswerIds>> {
+	const endpoint = `/agents/v1/agents/spotterx/sessions/${encodeURIComponent(conversationId)}`;
+	const response = await fetchApi(ctx, endpoint, spotterXRequestOptions());
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		throw new ThoughtSpotApiError(
+			response.status,
+			"fetchSpotterXSession",
+			errorText,
+		);
+	}
+
+	const body = (await response.json()) as {
+		session?: { state?: { artifacts?: unknown } };
+	};
+	const artifacts = body?.session?.state?.artifacts;
+	const edited = new Map<string, SpotterXAnswerIds>();
+	if (!artifacts || typeof artifacts !== "object") {
+		return edited;
+	}
+	for (const [refId, entry] of Object.entries(artifacts)) {
+		const { artifact_type, version, ref } = (entry ?? {}) as {
+			artifact_type?: unknown;
+			version?: unknown;
+			ref?: { session_id?: unknown; gen_no?: unknown };
+		};
+		if (
+			artifact_type === "answer" &&
+			typeof version === "number" &&
+			version > 1 &&
+			typeof ref?.session_id === "string" &&
+			typeof ref.gen_no === "number"
+		) {
+			edited.set(refId, {
+				sessionIdentifier: ref.session_id,
+				generationNumber: ref.gen_no,
+			});
+		}
+	}
+	return edited;
+}
+
 /*
  * A remint refused because the user can no longer access the answer's data model, the one
  * remint failure the user can act on

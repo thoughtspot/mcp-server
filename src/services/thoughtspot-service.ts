@@ -1075,6 +1075,19 @@ export class ThoughtSpotService {
 	}
 
 	/**
+	 * The answers of a SpotterX session that were edited after they were made, with the ids
+	 * they have now. Reads the session; runs no query.
+	 */
+	@WithSpan("get-spotterx-edited-answers")
+	async getSpotterXEditedAnswers(conversationId: string) {
+		getActiveSpan()?.setAttribute("conversation_id", conversationId);
+		return this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.getAgentConversation,
+			() => this.client.fetchSpotterXEditedAnswers({ conversationId }),
+		);
+	}
+
+	/**
 	 * Load an Analytics Agent answer again, for fresh session/generation ids: the latest
 	 * version of the answer, or a working copy once the original ids have expired. Re-runs the
 	 * query. Spotter 3 answers load through their conversation message; SpotterX answers are
