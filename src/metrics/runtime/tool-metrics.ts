@@ -17,6 +17,7 @@ export const UPSTREAM_OPERATION_NAMES = {
 	getAnswerSession: "get_answer_session",
 	exportUnsavedAnswerTml: "export_unsaved_answer_tml",
 	createAgentConversation: "create_agent_conversation",
+	createAgentAnalystSession: "create_agent_analyst_session",
 	sendAgentConversationMessageStreaming:
 		"send_agent_conversation_message_streaming",
 	loadAgentConversationAnswer: "load_agent_conversation_answer",

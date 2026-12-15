@@ -204,7 +204,6 @@ describe("spotter-3-client", () => {
 				});
 
 			it.each([
-				{ status: 404, body: "Not Found" },
 				{ status: 400, body: `Spot ${analystId} not found` },
 				{ status: 400, body: `{"detail":"Spot ${analystId} not found"}` },
 			])(
@@ -227,6 +226,10 @@ describe("spotter-3-client", () => {
 				{ status: 403, body: "Forbidden: spot analyst gateway" },
 				{ status: 403, body: `{"error_code":"PRIVILEGE_REQUIRED"}` },
 				{ status: 400, body: `Failed to load spot ${analystId}` },
+				{ status: 400, body: "Spot other-id not found" },
+				{ status: 404, body: "Not Found" },
+				{ status: 404, body: `Spot ${analystId} not found` },
+				{ status: 404, body: `{"detail":"Spot ${analystId} not found"}` },
 				{ status: 500, body: `Spot ${analystId} not found` },
 			])(
 				"leaves $status $body as a plain ThoughtSpotApiError",

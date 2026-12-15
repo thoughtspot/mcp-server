@@ -455,7 +455,6 @@ export class ThoughtSpotService {
 	): Promise<AgentConversation> {
 		const span = trace.getSpan(context.active());
 		span?.setAttribute("data_source_id", options.dataSourceId ?? "(none)");
-		span?.setAttribute("analyst_id", options.analystId ?? "(none)");
 
 		try {
 			// Use auto mode by default, but support passing an explicit data source context
@@ -473,6 +472,39 @@ export class ThoughtSpotService {
 			return response;
 		} catch (error) {
 			console.error("Error creating SpotterX conversation:", error);
+			span?.setStatus({
+				code: SpanStatusCode.ERROR,
+				message: (error as Error).message,
+			});
+			throw error;
+		}
+	}
+
+	/**
+	 * Create a SpotterX session bound to a saved Analyst
+	 */
+	@WithSpan("create-spotterx-analyst-session")
+	async createSpotterXAnalystSession(
+		options: Parameters<ThoughtSpotClient["createSpotterXAnalystSession"]>[0],
+	): Promise<AgentConversation> {
+		const span = trace.getSpan(context.active());
+		span?.setAttribute("analyst_id", options.analystId);
+
+		try {
+			const response = await this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.createAgentAnalystSession,
+				() => this.client.createSpotterXAnalystSession(options),
+			);
+
+			span?.setStatus({
+				code: SpanStatusCode.OK,
+				message: "SpotterX Analyst session created",
+			});
+			span?.setAttribute("conversation_id", response.conversation_id);
+
+			return response;
+		} catch (error) {
+			console.error("Error creating SpotterX Analyst session:", error);
 			span?.setStatus({
 				code: SpanStatusCode.ERROR,
 				message: (error as Error).message,

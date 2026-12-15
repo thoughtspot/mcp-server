@@ -22,20 +22,16 @@ function spotterXRequestOptions(): ApiRequestOptions {
 	};
 }
 
-// SpotterX reports an Analyst failure with a plain-text message that names the Analyst. It has no
-// error_code, so match the narrowest message, with the id we sent.
-function analystNotFoundMessage(analystId: string): string {
-	return `analyst "${analystId}" not found`;
-}
-
-function analystAccessDeniedMessage(analystId: string): string {
-	return `access to analyst "${analystId}" denied`;
-}
+// Labels and settings every MCP-created session carries, on both the default and Analyst paths
+const MCP_SESSION_LABELS = { client: "mcp-server" };
+const MCP_SESSION_SETTINGS = {
+	connector_tool_approvals: false,
+	enable_spotql: false,
+	gen_ui_summary: false,
+};
 
 /*
- * Create a SpotterX conversation. With `analystId` the session is bound to a saved Analyst: its
- * instructions, data sources and connectors are applied server-side and access is enforced here
- * (404 when unknown, 403 when not permitted), so no data source or settings are sent.
+ * Create a SpotterX conversation
  */
 export async function createSpotterXConversation(
 	ctx: ClientContext,
@@ -43,74 +39,112 @@ export async function createSpotterXConversation(
 		isSpotterDataSourceDiscoveryEnabled,
 		isSpotterChatHistoryEnabled,
 		dataSourceId,
-		analystId,
 	}: {
 		isSpotterDataSourceDiscoveryEnabled: boolean;
 		isSpotterChatHistoryEnabled: boolean;
 		dataSourceId?: string;
-		analystId?: string;
 	},
 ): Promise<AgentConversation> {
-	const endpoint = analystId
-		? "/agents/v1/sessions/analyst-sessions"
-		: "/agents/v1/agents/spotterx/sessions";
+	const endpoint = "/agents/v1/agents/spotterx/sessions";
 	const response = await fetchApi(ctx, endpoint, {
 		...spotterXRequestOptions(),
 		// Names this server as the request origin, so the warehouse queries behind the
 		// session's answers can be attributed to MCP traffic
 		headers: { "x-ba-request-origin": "mcp" },
-		// CreateAnalystSessionRequest accepts no settings_override or labels, so an Analyst
-		// session relies on the server's defaults for them.
-		json: analystId
-			? { analyst_id: analystId, saved: isSpotterChatHistoryEnabled }
-			: {
-					user_id: ctx.userId,
-					tenant_id: ctx.tenantId,
-					org_id: ctx.orgId,
-					saved: isSpotterChatHistoryEnabled,
-					labels: { client: "mcp-server" },
-					settings_override: {
-						map: {
-							connector_tool_approvals: false,
-							enable_spotql: false,
-							enable_dataset_search:
-								isSpotterDataSourceDiscoveryEnabled && !dataSourceId,
-							gen_ui_summary: false,
-						},
-					},
-					...(dataSourceId && { context: { dataset_ids: [dataSourceId] } }),
+		json: {
+			user_id: ctx.userId,
+			tenant_id: ctx.tenantId,
+			org_id: ctx.orgId,
+			saved: isSpotterChatHistoryEnabled,
+			labels: MCP_SESSION_LABELS,
+			settings_override: {
+				map: {
+					...MCP_SESSION_SETTINGS,
+					enable_dataset_search:
+						isSpotterDataSourceDiscoveryEnabled && !dataSourceId,
 				},
+			},
+			...(dataSourceId && { context: { dataset_ids: [dataSourceId] } }),
+		},
 	});
 
 	if (!response.ok) {
 		const errorText = await response.text();
-		if (analystId) {
-			if (
-				response.status === 404 &&
-				errorText.includes(analystNotFoundMessage(analystId))
-			) {
-				throw new AnalystNotFoundError(
-					response.status,
-					"createSpotterXConversation",
-					errorText,
-				);
-			}
-			if (
-				response.status === 403 &&
-				errorText.includes(analystAccessDeniedMessage(analystId))
-			) {
-				throw new AnalystAccessDeniedError(
-					response.status,
-					"createSpotterXConversation",
-					errorText,
-				);
-			}
-		}
 		throw new ThoughtSpotApiError(
 			response.status,
 			"createSpotterXConversation",
 			errorText,
 		);
+	}
+
+	const data: any = await response.json();
+	const conversationId = data?.session?.id ?? data?.id;
+	if (!conversationId) {
+		throw new Error("Could not extract session id from response.");
+	}
+	return { conversation_id: conversationId } as AgentConversation;
+}
+
+// The ErrorInfo reason (e.g. ANALYST_NOT_FOUND) in a gRPC-style error body, if there is one
+function agentsErrorReason(body: string): string | undefined {
+	try {
+		const details = JSON.parse(body)?.details;
+		if (!Array.isArray(details)) {
+			return undefined;
+		}
+		return details.find(
+			(detail) =>
+				detail?.["@type"] === "type.googleapis.com/google.rpc.ErrorInfo",
+		)?.reason;
+	} catch {
+		return undefined;
+	}
+}
+
+/*
+ * Create a SpotterX session bound to a saved Analyst: its instructions and data sources are
+ * applied server-side (its connectors are dropped for MCP-origin sessions) and access is enforced
+ * there (404 when unknown, 403 when not permitted), so no data source is sent. enable_dataset_search is deliberately omitted: the
+ * Analyst decides discovery itself (off when it has worksheet sources).
+ */
+export async function createSpotterXAnalystSession(
+	ctx: ClientContext,
+	{ analystId, saved }: { analystId: string; saved: boolean },
+): Promise<AgentConversation> {
+	const response = await fetchApi(ctx, "/agents/v1/sessions/analyst-sessions", {
+		...spotterXRequestOptions(),
+		headers: { "x-ba-request-origin": "mcp" },
+		json: {
+			analyst_id: analystId,
+			saved,
+			settings_override: { map: MCP_SESSION_SETTINGS },
+			labels: MCP_SESSION_LABELS,
+		},
+	});
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		const operation = "createSpotterXAnalystSession";
+		const reason = agentsErrorReason(errorText);
+		// The message fallback matches the messages from the agents service
+		// proxy/convex/analysts.go mapAnalystError, with the id we sent, for clusters whose agents
+		// service predates the error codes.
+		// TODO(SCAL-360631): drop the message fallback once the error codes are deployed everywhere.
+		if (
+			response.status === 404 &&
+			(reason === "ANALYST_NOT_FOUND" ||
+				errorText.includes(`analyst "${analystId}" not found`))
+		) {
+			throw new AnalystNotFoundError(response.status, operation, errorText);
+		}
+		if (
+			response.status === 403 &&
+			(reason === "ANALYST_ACCESS_DENIED" ||
+				errorText.includes(`access to analyst "${analystId}" denied`))
+		) {
+			throw new AnalystAccessDeniedError(response.status, operation, errorText);
+		}
+		throw new ThoughtSpotApiError(response.status, operation, errorText);
 	}
 
 	const data: any = await response.json();
