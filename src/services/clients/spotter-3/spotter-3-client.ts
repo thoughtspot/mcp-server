@@ -16,17 +16,6 @@ function errorCode(body: string): string | undefined {
 	}
 }
 
-// Upstream (convex chat_service.py `_apply_spot_context`): on create, a missing spot is always a
-// 400 BadRequestError "Spot <id> not found" (no error_code, never a 404). A 400 "Failed to load
-// spot <id>" is a store failure, not a missing Analyst. Match only the id we sent.
-const isAnalystNotFound = (
-	status: number,
-	errorText: string,
-	analystId: string,
-) =>
-	status === 400 &&
-	errorText.toLowerCase().includes(`spot ${analystId} not found`.toLowerCase());
-
 /*
  * Create a Spotter3 conversation
  */
@@ -79,7 +68,12 @@ export async function createSpotter3Conversation(
 	if (!response.ok) {
 		const errorText = await response.text();
 		if (analystId) {
-			if (isAnalystNotFound(response.status, errorText, analystId)) {
+			// convex chat_service.py `_apply_spot_context` returns 400 with error_code SPOT_NOT_FOUND
+			// (SCAL-360631); we never match on message text.
+			if (
+				response.status === 400 &&
+				errorCode(errorText) === "SPOT_NOT_FOUND"
+			) {
 				throw new AnalystNotFoundError(
 					response.status,
 					"createSpotter3Conversation",
