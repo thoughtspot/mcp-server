@@ -204,8 +204,12 @@ describe("spotter-3-client", () => {
 				});
 
 			it.each([
-				{ status: 400, body: `Spot ${analystId} not found` },
-				{ status: 400, body: `{"detail":"Spot ${analystId} not found"}` },
+				{ status: 400, body: `{"error_code":"SPOT_NOT_FOUND"}` },
+				{ status: 400, body: `{"detail":{"error_code":"SPOT_NOT_FOUND"}}` },
+				{
+					status: 400,
+					body: `{"error":{},"message":"Spot ${analystId} not found","error_code":"SPOT_NOT_FOUND"}`,
+				},
 			])(
 				"maps $status $body to AnalystNotFoundError",
 				async ({ status, body }) => {
@@ -226,7 +230,13 @@ describe("spotter-3-client", () => {
 				{ status: 403, body: "Forbidden: spot analyst gateway" },
 				{ status: 403, body: `{"error_code":"PRIVILEGE_REQUIRED"}` },
 				{ status: 400, body: `Failed to load spot ${analystId}` },
-				{ status: 400, body: "Spot other-id not found" },
+				{ status: 400, body: `Spot ${analystId} not found` },
+				{ status: 400, body: `{"detail":"Spot ${analystId} not found"}` },
+				{
+					status: 400,
+					body: `{"message":"Spot ${analystId} not found","error_code":"BAD_REQUEST"}`,
+				},
+				{ status: 404, body: `{"error_code":"SPOT_NOT_FOUND"}` },
 				{ status: 404, body: "Not Found" },
 				{ status: 404, body: `Spot ${analystId} not found` },
 				{ status: 404, body: `{"detail":"Spot ${analystId} not found"}` },
