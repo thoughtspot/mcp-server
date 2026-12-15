@@ -1673,7 +1673,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				let edited = byConversation.get(conversationId);
 				if (!edited) {
 					edited = read(conversationId).catch((error) => {
-						if (this.apiErrorStatus(error) === 401) {
+						const status = this.apiErrorStatus(error);
+						if (status === 401 || status === 403) {
 							throw error;
 						}
 						console.error(
@@ -1709,7 +1710,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	 * done only for edited answers; every other answer (all of them on a ThoughtSpot release
 	 * without in-frame editing) is read with the ids in its `answer_id`, as before.
 	 *
-	 * If the load fails for any reason but auth, fall back to the ids in the `answer_id` and
+	 * If the load fails for any reason but auth or access (401, 403), fall back to the ids in the `answer_id` and
 	 * keep the load's error, in case those ids fail too.
 	 *
 	 * An edited SpotterX answer needs no load: its session keeps the ids of the edited
@@ -1722,7 +1723,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	): Promise<{
 		sessionIdentifier: string;
 		generationNumber: number;
-		// Whether the ids came from loading the answer's conversation message
+		// Whether these are an edited answer's ids, which reloading the answer from its
+		// recipe would undo
 		loaded?: boolean;
 		loadError?: unknown;
 	}> {
@@ -1733,10 +1735,10 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const reload = answer.reload;
 		if (reload?.kind === "spotterx") {
 			const edited = await editedAnswers.spotterXAnswers(reload.conversationId);
-			return (
-				edited.get(spotterXAnswerRefId(reload.sessionId, reload.genNo)) ??
-				stored
+			const ids = edited.get(
+				spotterXAnswerRefId(reload.sessionId, reload.genNo),
 			);
+			return ids ? { ...ids, loaded: true } : stored;
 		}
 		if (reload?.kind !== "spotter3") {
 			return stored;
@@ -1751,7 +1753,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				loaded: true,
 			};
 		} catch (error) {
-			if (this.apiErrorStatus(error) === 401) {
+			const status = this.apiErrorStatus(error);
+			if (status === 401 || status === 403) {
 				throw error;
 			}
 			console.error(

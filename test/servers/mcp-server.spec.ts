@@ -1143,22 +1143,32 @@ describe("MCP Server", () => {
 				);
 			});
 
-			it("passes an auth failure from the load through", async () => {
-				markEdited("msg-1");
-				mockClient().loadSpotter3Answer.mockRejectedValueOnce(
-					new ThoughtSpotApiError(401, "loadAgentConversationAnswer"),
-				);
-				await server.init();
-				const { callTool } = connect(server);
+			it.each([
+				[401, "loadSpotter3Answer"],
+				[403, "loadSpotter3Answer"],
+				[401, "fetchSpotter3EditedMessageIds"],
+				[403, "fetchSpotter3EditedMessageIds"],
+			] as const)(
+				"passes a %s from %s through, without the pre-edit ids",
+				async (status, call) => {
+					if (call === "loadSpotter3Answer") {
+						markEdited("msg-1");
+					}
+					mockClient()[call].mockRejectedValueOnce(
+						new ThoughtSpotApiError(status, call),
+					);
+					await server.init();
+					const { callTool } = connect(server);
 
-				const result = await callTool("get_data", {
-					object_id: reloadableAnswerId,
-					object_type: "ANALYTICS_AGENT_ANSWER",
-				});
+					const result = await callTool("get_data", {
+						object_id: reloadableAnswerId,
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
 
-				expect(result.isError).toBe(true);
-				expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
-			});
+					expect(result.isError).toBe(true);
+					expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
+				},
+			);
 
 			it("does not load again when the export of a just-loaded answer fails", async () => {
 				markEdited("msg-1");
@@ -1300,6 +1310,35 @@ describe("MCP Server", () => {
 						file_format: "CSV",
 					});
 					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
+				});
+
+				it("does not remint an edited answer from its recipe when its export fails", async () => {
+					mockClient().fetchSpotterXEditedAnswers.mockResolvedValueOnce(
+						new Map([
+							[
+								"answer-session-9-3",
+								{ sessionIdentifier: "session-edited", generationNumber: 4 },
+							],
+						]),
+					);
+					mockClient().exportAnswerReport.mockRejectedValueOnce(
+						new ThoughtSpotApiError(404, "exportAnswerReport"),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					const result = await callTool("get_data", {
+						object_id: JSON.stringify({
+							session_id: "session-9",
+							gen_no: 3,
+							conversation_id: "conv-x",
+						}),
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(result.isError).toBe(true);
+					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
+					expect(mockClient().exportAnswerReport).toHaveBeenCalledTimes(1);
 				});
 
 				it("reads the answer as handed out when its session cannot be read", async () => {
