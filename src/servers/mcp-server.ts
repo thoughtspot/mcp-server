@@ -1302,10 +1302,10 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 
 		const service = this.getThoughtSpotService(recorder);
-		const editedMessages = this.editedMessageLookup(service);
+		const editedAnswers = this.editedAnswerLookup(service);
 		const transformedAnswers = await resolveDashboardAnswers(
 			parsedAnswers,
-			(answerId) => this.resolveLatestAnswer(service, answerId, editedMessages),
+			(answerId) => this.resolveLatestAnswer(service, answerId, editedAnswers),
 		);
 		const liveboard = await service.fetchTMLAndCreateLiveboard(
 			title,
@@ -1392,10 +1392,10 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				resolveLiveboard: hasAnswers
 					? async () => {
 							const service = this.getThoughtSpotService(recorder);
-							const editedMessages = this.editedMessageLookup(service);
+							const editedAnswers = this.editedAnswerLookup(service);
 							const liveboard = await withTimeout(
 								resolveDashboardAnswers(parsedAnswers, (answerId) =>
-									this.resolveLatestAnswer(service, answerId, editedMessages),
+									this.resolveLatestAnswer(service, answerId, editedAnswers),
 								).then((transformedAnswers) =>
 									service.fetchTMLAndCreateLiveboard(title, transformedAnswers),
 								),
@@ -1663,7 +1663,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	 * from it. A conversation that cannot be read counts as having no edits, so its answers
 	 * are read as they were handed out.
 	 */
-	private editedMessageLookup(service: ThoughtSpotService): EditedAnswerLookup {
+	private editedAnswerLookup(service: ThoughtSpotService): EditedAnswerLookup {
 		const readOnce = <T>(
 			read: (conversationId: string) => Promise<T>,
 			none: T,
@@ -1795,7 +1795,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			const latest = await this.resolveLatestAnswer(
 				service,
 				answer,
-				this.editedMessageLookup(service),
+				this.editedAnswerLookup(service),
 			);
 			try {
 				result = await fetchRows(latest);

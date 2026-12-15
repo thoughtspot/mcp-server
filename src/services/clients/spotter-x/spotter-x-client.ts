@@ -232,7 +232,7 @@ export async function fetchSpotterXEditedAnswers(
 		const errorText = await response.text();
 		throw new ThoughtSpotApiError(
 			response.status,
-			"fetchSpotterXSession",
+			"fetchSpotterXEditedAnswers",
 			errorText,
 		);
 	}

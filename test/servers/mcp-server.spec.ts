@@ -1343,7 +1343,7 @@ describe("MCP Server", () => {
 
 				it("reads the answer as handed out when its session cannot be read", async () => {
 					mockClient().fetchSpotterXEditedAnswers.mockRejectedValueOnce(
-						new ThoughtSpotApiError(500, "fetchSpotterXSession"),
+						new ThoughtSpotApiError(500, "fetchSpotterXEditedAnswers"),
 					);
 					await server.init();
 					const { callTool } = connect(server);
