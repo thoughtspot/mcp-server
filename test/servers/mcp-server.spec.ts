@@ -1312,6 +1312,35 @@ describe("MCP Server", () => {
 					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
 				});
 
+				it("does not remint an edited answer from its recipe when its export fails", async () => {
+					mockClient().fetchSpotterXEditedAnswers.mockResolvedValueOnce(
+						new Map([
+							[
+								"answer-session-9-3",
+								{ sessionIdentifier: "session-edited", generationNumber: 4 },
+							],
+						]),
+					);
+					mockClient().exportAnswerReport.mockRejectedValueOnce(
+						new ThoughtSpotApiError(404, "exportAnswerReport"),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					const result = await callTool("get_data", {
+						object_id: JSON.stringify({
+							session_id: "session-9",
+							gen_no: 3,
+							conversation_id: "conv-x",
+						}),
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(result.isError).toBe(true);
+					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
+					expect(mockClient().exportAnswerReport).toHaveBeenCalledTimes(1);
+				});
+
 				it("reads the answer as handed out when its session cannot be read", async () => {
 					mockClient().fetchSpotterXEditedAnswers.mockRejectedValueOnce(
 						new ThoughtSpotApiError(500, "fetchSpotterXSession"),

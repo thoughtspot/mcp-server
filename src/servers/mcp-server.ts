@@ -1723,7 +1723,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	): Promise<{
 		sessionIdentifier: string;
 		generationNumber: number;
-		// Whether the ids came from loading the answer's conversation message
+		// Whether these are an edited answer's ids, which reloading the answer from its
+		// recipe would undo
 		loaded?: boolean;
 		loadError?: unknown;
 	}> {
@@ -1734,10 +1735,10 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const reload = answer.reload;
 		if (reload?.kind === "spotterx") {
 			const edited = await editedAnswers.spotterXAnswers(reload.conversationId);
-			return (
-				edited.get(spotterXAnswerRefId(reload.sessionId, reload.genNo)) ??
-				stored
+			const ids = edited.get(
+				spotterXAnswerRefId(reload.sessionId, reload.genNo),
 			);
+			return ids ? { ...ids, loaded: true } : stored;
 		}
 		if (reload?.kind !== "spotter3") {
 			return stored;
