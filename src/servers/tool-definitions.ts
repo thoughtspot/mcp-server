@@ -9,8 +9,9 @@ import { MAX_SEARCH_LIMIT } from "../services/clients/search-objects/search-obje
 // Bounds model-supplied arrays so one tools/call cannot allocate without limit.
 const MAX_INPUT_ITEMS = 100;
 
-// Shared wording for the tool descriptions: an Analyst's upstream connectors are not available over
-// MCP, so the host agent should compensate via additional_context.
+// Appended to analyst_id's description: an Analyst's upstream connectors are not available over
+// MCP (the agents service drops them for MCP-origin sessions), so the host agent should
+// compensate via additional_context.
 export const MCP_CONNECTORS_UNSUPPORTED_NOTICE =
 	"The Analytics Agent has connectors which are configured to be used with an Analyst. However, when using the Analyst via MCP Server, these upstream connectors are not accessible, so the answers can differ compared to using the Analyst directly. If you have access to relevant connectors or context, use them to pass information in the `additional_context` field of the `send_session_message` tool.";
 
@@ -333,11 +334,6 @@ export const CreateAnalysisSessionOutputSchema = z.object({
 		),
 });
 
-// analyst_id description without the connector notice; shared by the Spotter 3 and SpotterX
-// variants, which differ only in that trailing notice.
-const ANALYST_ID_DESCRIPTION =
-	"The ID of a saved Analyst (a UUID, not its name) to run this session on. Only pass it when the user explicitly asks to use a specific Analyst; omit it to use the default Analytics Agent. The session stays on this Analyst for its whole life, so follow-up messages do not need it again; to use a different Analyst, start a new session with its `analyst_id`. Find Analyst IDs with `list_analysts`. Cannot be combined with `data_source_id`, because the Analyst brings its own data sources. If the ID is unknown or the user cannot access it, the tool returns an error (`analyst_not_found` or `analyst_forbidden`) instead of falling back to the default agent.";
-
 // Create a session on a saved Analyst. Not offered where Analysts are unavailable (older API versions).
 export const CreateAnalysisSessionWithAnalystInputSchema =
 	CreateAnalysisSessionSpotter3InputSchema.extend({
@@ -346,16 +342,7 @@ export const CreateAnalysisSessionWithAnalystInputSchema =
 			.trim()
 			.optional()
 			.describe(
-				`${ANALYST_ID_DESCRIPTION} ${MCP_CONNECTORS_UNSUPPORTED_NOTICE}`,
-			),
-	});
-
-// SpotterX applies an Analyst's connectors server-side, so its analyst_id carries no connector notice.
-export const CreateAnalysisSessionWithAnalystSpotterXInputSchema =
-	CreateAnalysisSessionWithAnalystInputSchema.extend({
-		analyst_id:
-			CreateAnalysisSessionWithAnalystInputSchema.shape.analyst_id.describe(
-				ANALYST_ID_DESCRIPTION,
+				`The ID of a saved Analyst (a UUID, not its name) to run this session on. Only pass it when the user explicitly asks to use a specific Analyst; omit it to use the default Analytics Agent. The session stays on this Analyst for its whole life, so follow-up messages do not need it again; to use a different Analyst, start a new session with its \`analyst_id\`. Find Analyst IDs with \`list_analysts\`. Cannot be combined with \`data_source_id\`, because the Analyst brings its own data sources. If the ID is unknown or the user cannot access it, the tool returns an error (\`analyst_not_found\` or \`analyst_forbidden\`) instead of falling back to the default agent. ${MCP_CONNECTORS_UNSUPPORTED_NOTICE}`,
 			),
 	});
 
@@ -1016,8 +1003,8 @@ export const FinalizeModelOutputSchema = z.object({
 		.describe("Link to open the saved model (when saved)."),
 });
 
-// Base create_analysis_session (no analyst_id). Served by API versions before Analysts
-// (toolDefinitionsV1 to V5) and on SpotterX.
+// Base create_analysis_session (no analyst_id). Used where Analysts are unavailable (older API
+// versions).
 export const createAnalysisSessionToolDefinition = {
 	name: ToolName.CreateAnalysisSession,
 	description:
@@ -1429,12 +1416,10 @@ export const createAnalysisSessionToolDefinitionWithAnalyst = {
 	outputSchema: z.toJSONSchema(CreateAnalysisSessionWithAnalystOutputSchema),
 };
 
-const LIST_ANALYSTS_DESCRIPTION = `List the Analysts the user can access, with each Analyst's ID, name and description. An Analyst is a saved, purpose-built agent with its own instructions and data sources. Only call this when the user explicitly asks to see, find or choose Analysts; do not call it for ordinary data questions. Results are paginated: if \`next_cursor\` is returned and the user wants more, call again with it as \`cursor\`. To use an Analyst the user picks, call \`create_analysis_session\` with its \`id\` as \`analyst_id\`.`;
-
-// list_analysts is served by toolDefinitionsV6 onwards, and is not offered on SpotterX.
+// list_analysts is not offered where Analysts are unavailable (older API versions).
 export const listAnalystsToolDefinition = {
 	name: ToolName.ListAnalysts,
-	description: `${LIST_ANALYSTS_DESCRIPTION} ${MCP_CONNECTORS_UNSUPPORTED_NOTICE}`,
+	description: `List the Analysts the user can access, with each Analyst's ID, name and description. An Analyst is a saved, purpose-built agent with its own instructions and data sources. Only call this when the user explicitly asks to see, find or choose Analysts; do not call it for ordinary data questions. Results are paginated: if \`next_cursor\` is returned and the user wants more, call again with it as \`cursor\`. To use an Analyst the user picks, call \`create_analysis_session\` with its \`id\` as \`analyst_id\`.`,
 	inputSchema: z.toJSONSchema(ListAnalystsInputSchema),
 	outputSchema: z.toJSONSchema(ListAnalystsOutputSchema),
 	annotations: {
@@ -1443,19 +1428,6 @@ export const listAnalystsToolDefinition = {
 		destructiveHint: false,
 		openWorldHint: false,
 	},
-};
-
-// SpotterX variants of the two Analyst tools: same as the base, minus the connector notice.
-export const createAnalysisSessionToolDefinitionSpotterXWithAnalyst = {
-	...createAnalysisSessionToolDefinitionWithAnalyst,
-	inputSchema: z.toJSONSchema(
-		CreateAnalysisSessionWithAnalystSpotterXInputSchema,
-	),
-};
-
-export const listAnalystsToolDefinitionSpotterX = {
-	...listAnalystsToolDefinition,
-	description: LIST_ANALYSTS_DESCRIPTION,
 };
 
 /**

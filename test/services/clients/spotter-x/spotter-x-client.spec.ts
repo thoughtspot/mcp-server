@@ -89,6 +89,7 @@ describe("spotter-x-client", () => {
 			const fetchCall = (fetch as any).mock.calls[0];
 			const body = JSON.parse(fetchCall[1].body);
 			expect(body.context).toBeUndefined();
+			expect(body.analyst_id).toBeUndefined();
 			expect(body.settings_override.map.enable_dataset_search).toBe(true);
 
 			expect(result).toEqual({ conversation_id: "session-123" });
@@ -247,7 +248,7 @@ describe("spotter-x-client", () => {
 		});
 	});
 
-	describe("createSpotterXConversation with an Analyst", () => {
+	describe("createSpotterXAnalystSession", () => {
 		let client: any;
 		const analystId = "11111111-2222-3333-4444-555555555555";
 
@@ -264,11 +265,35 @@ describe("spotter-x-client", () => {
 			json: vi.fn().mockResolvedValue(body),
 		});
 
-		const create = (isSpotterChatHistoryEnabled = true) =>
-			client.createSpotterXConversation({
-				isSpotterDataSourceDiscoveryEnabled: true,
-				isSpotterChatHistoryEnabled,
-				analystId,
+		const create = (saved = true) =>
+			client.createSpotterXAnalystSession({ analystId, saved });
+
+		const notFoundBody = (id: string) =>
+			JSON.stringify({
+				code: 5,
+				message: `analyst "${id}" not found`,
+				details: [
+					{
+						"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+						reason: "ANALYST_NOT_FOUND",
+						domain: "agents.thoughtspot.com",
+						metadata: { analyst_id: id },
+					},
+				],
+			});
+
+		const deniedBody = (id: string) =>
+			JSON.stringify({
+				code: 7,
+				message: `access to analyst "${id}" denied`,
+				details: [
+					{
+						"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+						reason: "ANALYST_ACCESS_DENIED",
+						domain: "agents.thoughtspot.com",
+						metadata: { analyst_id: id },
+					},
+				],
 			});
 
 		const failWith = (status: number, body: string) =>
@@ -302,6 +327,14 @@ describe("spotter-x-client", () => {
 			expect(JSON.parse(init.body)).toEqual({
 				analyst_id: analystId,
 				saved: true,
+				settings_override: {
+					map: {
+						connector_tool_approvals: false,
+						enable_spotql: false,
+						gen_ui_summary: false,
+					},
+				},
+				labels: { client: "mcp-server" },
 			});
 			// The client's org must not add the org header
 			expect(init.headers).not.toHaveProperty("x-thoughtspot-orgs");
@@ -317,8 +350,8 @@ describe("spotter-x-client", () => {
 			expect(JSON.parse(init.body).saved).toBe(false);
 		});
 
-		it("maps a 404 naming the Analyst to AnalystNotFoundError", async () => {
-			failWith(404, `analyst "${analystId}" not found`);
+		it("maps a 404 ANALYST_NOT_FOUND error code to AnalystNotFoundError", async () => {
+			failWith(404, notFoundBody(analystId));
 
 			const error = await create().catch((e: unknown) => e);
 
@@ -326,13 +359,39 @@ describe("spotter-x-client", () => {
 			expect(error).toBeInstanceOf(ThoughtSpotApiError);
 			expect(error).toMatchObject({
 				status: 404,
-				message: "createSpotterXConversation failed with status 404",
+				message: "createSpotterXAnalystSession failed with status 404",
 			});
 		});
 
-		it("maps a 403 naming the Analyst to AnalystAccessDeniedError", async () => {
-			failWith(403, `access to analyst "${analystId}" denied`);
+		it("maps a 403 ANALYST_ACCESS_DENIED error code to AnalystAccessDeniedError", async () => {
+			failWith(403, deniedBody(analystId));
 
+			await expect(create()).rejects.toBeInstanceOf(AnalystAccessDeniedError);
+		});
+
+		it("maps the error code even when the message differs", async () => {
+			failWith(
+				404,
+				JSON.stringify({
+					code: 5,
+					message: "something else",
+					details: [
+						{
+							"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+							reason: "ANALYST_NOT_FOUND",
+						},
+					],
+				}),
+			);
+
+			await expect(create()).rejects.toBeInstanceOf(AnalystNotFoundError);
+		});
+
+		it("falls back to the message for an agents service without error codes", async () => {
+			failWith(404, `analyst "${analystId}" not found`);
+			await expect(create()).rejects.toBeInstanceOf(AnalystNotFoundError);
+
+			failWith(403, `access to analyst "${analystId}" denied`);
 			await expect(create()).rejects.toBeInstanceOf(AnalystAccessDeniedError);
 		});
 
@@ -342,6 +401,9 @@ describe("spotter-x-client", () => {
 			[403, "Forbidden"],
 			[403, 'access to analyst "99999999-2222-3333-4444-555555555555" denied'],
 			[500, `analyst "${analystId}" not found`],
+			[500, notFoundBody(analystId)],
+			[403, notFoundBody(analystId)],
+			[404, deniedBody(analystId)],
 		])("leaves %s %s as a plain ThoughtSpotApiError", async (status, body) => {
 			failWith(status, body);
 
@@ -350,20 +412,6 @@ describe("spotter-x-client", () => {
 			expect(error).toBeInstanceOf(ThoughtSpotApiError);
 			expect(error).not.toBeInstanceOf(AnalystNotFoundError);
 			expect(error).not.toBeInstanceOf(AnalystAccessDeniedError);
-		});
-
-		it("does not map errors when no analystId was sent", async () => {
-			failWith(404, `analyst "${analystId}" not found`);
-
-			const error = await client
-				.createSpotterXConversation({
-					isSpotterDataSourceDiscoveryEnabled: true,
-					isSpotterChatHistoryEnabled: true,
-				})
-				.catch((e: unknown) => e);
-
-			expect(error).toBeInstanceOf(ThoughtSpotApiError);
-			expect(error).not.toBeInstanceOf(AnalystNotFoundError);
 		});
 
 		it("falls back to a top-level id in the response", async () => {
