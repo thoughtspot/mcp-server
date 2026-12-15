@@ -1142,22 +1142,32 @@ describe("MCP Server", () => {
 				);
 			});
 
-			it("passes an auth failure from the load through", async () => {
-				markEdited("msg-1");
-				mockClient().loadSpotter3Answer.mockRejectedValueOnce(
-					new ThoughtSpotApiError(401, "loadAgentConversationAnswer"),
-				);
-				await server.init();
-				const { callTool } = connect(server);
+			it.each([
+				[401, "loadSpotter3Answer"],
+				[403, "loadSpotter3Answer"],
+				[401, "fetchSpotter3EditedMessageIds"],
+				[403, "fetchSpotter3EditedMessageIds"],
+			] as const)(
+				"passes a %s from %s through, without the pre-edit ids",
+				async (status, call) => {
+					if (call === "loadSpotter3Answer") {
+						markEdited("msg-1");
+					}
+					mockClient()[call].mockRejectedValueOnce(
+						new ThoughtSpotApiError(status, call),
+					);
+					await server.init();
+					const { callTool } = connect(server);
 
-				const result = await callTool("get_data", {
-					object_id: reloadableAnswerId,
-					object_type: "ANALYTICS_AGENT_ANSWER",
-				});
+					const result = await callTool("get_data", {
+						object_id: reloadableAnswerId,
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
 
-				expect(result.isError).toBe(true);
-				expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
-			});
+					expect(result.isError).toBe(true);
+					expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
+				},
+			);
 
 			it("does not load again when the export of a just-loaded answer fails", async () => {
 				markEdited("msg-1");
