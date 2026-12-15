@@ -387,12 +387,22 @@ describe("spotter-x-client", () => {
 			await expect(create()).rejects.toBeInstanceOf(AnalystNotFoundError);
 		});
 
-		it("falls back to the message for an agents service without error codes", async () => {
+		it("does not map a 404 with only the old not-found message", async () => {
 			failWith(404, `analyst "${analystId}" not found`);
-			await expect(create()).rejects.toBeInstanceOf(AnalystNotFoundError);
 
+			const error = await create().catch((e: unknown) => e);
+
+			expect(error).toBeInstanceOf(ThoughtSpotApiError);
+			expect(error).not.toBeInstanceOf(AnalystNotFoundError);
+		});
+
+		it("does not map a 403 with only the old denied message", async () => {
 			failWith(403, `access to analyst "${analystId}" denied`);
-			await expect(create()).rejects.toBeInstanceOf(AnalystAccessDeniedError);
+
+			const error = await create().catch((e: unknown) => e);
+
+			expect(error).toBeInstanceOf(ThoughtSpotApiError);
+			expect(error).not.toBeInstanceOf(AnalystAccessDeniedError);
 		});
 
 		it.each([

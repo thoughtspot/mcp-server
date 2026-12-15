@@ -136,22 +136,12 @@ export async function createSpotterXAnalystSession(
 		const errorText = await response.text();
 		const operation = "createSpotterXAnalystSession";
 		const reason = agentsErrorReason(errorText);
-		// The message fallback matches the messages from the agents service
-		// proxy/convex/analysts.go mapAnalystError, with the id we sent, for clusters whose agents
-		// service predates the error codes.
-		// TODO(SCAL-360631): drop the message fallback once the error codes are deployed everywhere.
-		if (
-			response.status === 404 &&
-			(reason === "ANALYST_NOT_FOUND" ||
-				errorText.includes(`analyst "${analystId}" not found`))
-		) {
+		// The reasons come from the agents service (proxy/convex/analysts.go mapAnalystError,
+		// SCAL-360631). We never match on message text.
+		if (response.status === 404 && reason === "ANALYST_NOT_FOUND") {
 			throw new AnalystNotFoundError(response.status, operation, errorText);
 		}
-		if (
-			response.status === 403 &&
-			(reason === "ANALYST_ACCESS_DENIED" ||
-				errorText.includes(`access to analyst "${analystId}" denied`))
-		) {
+		if (response.status === 403 && reason === "ANALYST_ACCESS_DENIED") {
 			throw new AnalystAccessDeniedError(response.status, operation, errorText);
 		}
 		throw new ThoughtSpotApiError(response.status, operation, errorText);
