@@ -1,5 +1,9 @@
 import { createBearerAuthenticationConfig } from "@thoughtspot/rest-api-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	AnalystAccessDeniedError,
+	AnalystNotFoundError,
+} from "../../../../src/services/clients/analysts/analysts-client";
 import { SpotterXAnswerAccessDeniedError } from "../../../../src/services/clients/spotter-x/spotter-x-client";
 import { ThoughtSpotClient } from "../../../../src/services/clients/thoughtspot-client";
 import { ThoughtSpotApiError } from "../../../../src/services/types";
@@ -85,6 +89,7 @@ describe("spotter-x-client", () => {
 			const fetchCall = (fetch as any).mock.calls[0];
 			const body = JSON.parse(fetchCall[1].body);
 			expect(body.context).toBeUndefined();
+			expect(body.analyst_id).toBeUndefined();
 			expect(body.settings_override.map.enable_dataset_search).toBe(true);
 
 			expect(result).toEqual({ conversation_id: "session-123" });
@@ -217,6 +222,189 @@ describe("spotter-x-client", () => {
 			expect(init.headers["x-ba-request-origin"]).toBe("mcp");
 			// The origin detail is not this server's to send yet
 			expect(init.headers).not.toHaveProperty("x-ba-request-origin-detail");
+		});
+	});
+
+	describe("createSpotterXAnalystSession", () => {
+		let client: any;
+		const analystId = "11111111-2222-3333-4444-555555555555";
+
+		beforeEach(() => {
+			client = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				...identity,
+			}) as any;
+		});
+
+		const okResponse = (body: unknown) => ({
+			ok: true,
+			json: vi.fn().mockResolvedValue(body),
+		});
+
+		const create = (saved = true) =>
+			client.createSpotterXAnalystSession({ analystId, saved });
+
+		const notFoundBody = (id: string) =>
+			JSON.stringify({
+				code: 5,
+				message: `analyst "${id}" not found`,
+				details: [
+					{
+						"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+						reason: "ANALYST_NOT_FOUND",
+						domain: "agents.thoughtspot.com",
+						metadata: { analyst_id: id },
+					},
+				],
+			});
+
+		const deniedBody = (id: string) =>
+			JSON.stringify({
+				code: 7,
+				message: `access to analyst "${id}" denied`,
+				details: [
+					{
+						"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+						reason: "ANALYST_ACCESS_DENIED",
+						domain: "agents.thoughtspot.com",
+						metadata: { analyst_id: id },
+					},
+				],
+			});
+
+		const failWith = (status: number, body: string) =>
+			(fetch as any).mockResolvedValue({
+				ok: false,
+				status,
+				text: vi.fn().mockResolvedValue(body),
+			});
+
+		it("posts the analyst id to the analyst-sessions endpoint", async () => {
+			(fetch as any).mockResolvedValue(okResponse({ session: { id: "s-1" } }));
+
+			const result = await create();
+
+			expect(fetch).toHaveBeenCalledWith(
+				`${mockInstanceUrl}/agents/v1/sessions/analyst-sessions`,
+				{
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						Accept: "application/json",
+						"user-agent": "ThoughtSpot-ts-client",
+						Authorization: `Bearer ${mockBearerToken}`,
+						"x-request-id": expect.any(String),
+						"x-ba-request-origin": "mcp",
+					},
+					body: expect.any(String),
+				},
+			);
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(JSON.parse(init.body)).toEqual({
+				analyst_id: analystId,
+				saved: true,
+				settings_override: {
+					map: {
+						connector_tool_approvals: false,
+						enable_spotql: false,
+						gen_ui_summary: false,
+					},
+				},
+				labels: { client: "mcp-server" },
+			});
+			// The client's org must not add the org header
+			expect(init.headers).not.toHaveProperty("x-thoughtspot-orgs");
+			expect(result).toEqual({ conversation_id: "s-1" });
+		});
+
+		it("sends saved=false when chat history is disabled", async () => {
+			(fetch as any).mockResolvedValue(okResponse({ session: { id: "s-1" } }));
+
+			await create(false);
+
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(JSON.parse(init.body).saved).toBe(false);
+		});
+
+		it("maps a 404 ANALYST_NOT_FOUND error code to AnalystNotFoundError", async () => {
+			failWith(404, notFoundBody(analystId));
+
+			const error = await create().catch((e: unknown) => e);
+
+			expect(error).toBeInstanceOf(AnalystNotFoundError);
+			expect(error).toBeInstanceOf(ThoughtSpotApiError);
+			expect(error).toMatchObject({
+				status: 404,
+				message: "createSpotterXAnalystSession failed with status 404",
+			});
+		});
+
+		it("maps a 403 ANALYST_ACCESS_DENIED error code to AnalystAccessDeniedError", async () => {
+			failWith(403, deniedBody(analystId));
+
+			await expect(create()).rejects.toBeInstanceOf(AnalystAccessDeniedError);
+		});
+
+		it("maps the error code even when the message differs", async () => {
+			failWith(
+				404,
+				JSON.stringify({
+					code: 5,
+					message: "something else",
+					details: [
+						{
+							"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+							reason: "ANALYST_NOT_FOUND",
+						},
+					],
+				}),
+			);
+
+			await expect(create()).rejects.toBeInstanceOf(AnalystNotFoundError);
+		});
+
+		it("does not map a 404 with only the old not-found message", async () => {
+			failWith(404, `analyst "${analystId}" not found`);
+
+			const error = await create().catch((e: unknown) => e);
+
+			expect(error).toBeInstanceOf(ThoughtSpotApiError);
+			expect(error).not.toBeInstanceOf(AnalystNotFoundError);
+		});
+
+		it("does not map a 403 with only the old denied message", async () => {
+			failWith(403, `access to analyst "${analystId}" denied`);
+
+			const error = await create().catch((e: unknown) => e);
+
+			expect(error).toBeInstanceOf(ThoughtSpotApiError);
+			expect(error).not.toBeInstanceOf(AnalystAccessDeniedError);
+		});
+
+		it.each([
+			[404, "Not Found"],
+			[404, 'analyst "99999999-2222-3333-4444-555555555555" not found'],
+			[403, "Forbidden"],
+			[403, 'access to analyst "99999999-2222-3333-4444-555555555555" denied'],
+			[500, `analyst "${analystId}" not found`],
+			[500, notFoundBody(analystId)],
+			[403, notFoundBody(analystId)],
+			[404, deniedBody(analystId)],
+		])("leaves %s %s as a plain ThoughtSpotApiError", async (status, body) => {
+			failWith(status, body);
+
+			const error = await create().catch((e: unknown) => e);
+
+			expect(error).toBeInstanceOf(ThoughtSpotApiError);
+			expect(error).not.toBeInstanceOf(AnalystNotFoundError);
+			expect(error).not.toBeInstanceOf(AnalystAccessDeniedError);
+		});
+
+		it("falls back to a top-level id in the response", async () => {
+			(fetch as any).mockResolvedValue(okResponse({ id: "s-top" }));
+
+			expect(await create()).toEqual({ conversation_id: "s-top" });
 		});
 	});
 

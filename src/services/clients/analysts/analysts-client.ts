@@ -28,6 +28,22 @@ export function isAnalystId(value: string): boolean {
 	return analystIdSchema.safeParse(value).success;
 }
 
+/** The Analyst bound to a conversation does not exist (or is not visible to the caller). */
+export class AnalystNotFoundError extends ThoughtSpotApiError {
+	constructor(status: number, operation: string, body: string) {
+		super(status, operation, body);
+		this.name = "AnalystNotFoundError";
+	}
+}
+
+/** The caller is not allowed to use the Analyst bound to a conversation. */
+export class AnalystAccessDeniedError extends ThoughtSpotApiError {
+	constructor(status: number, operation: string, body: string) {
+		super(status, operation, body);
+		this.name = "AnalystAccessDeniedError";
+	}
+}
+
 /** Thrown by searchAnalysts when `cursor` is not a `nextCursor` this client handed out. */
 export class InvalidAnalystsCursorError extends Error {
 	constructor(cursor: string) {
