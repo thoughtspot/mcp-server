@@ -48,6 +48,9 @@ export async function createSpotterXConversation(
 			tenant_id: ctx.tenantId,
 			org_id: ctx.orgId,
 			saved: isSpotterChatHistoryEnabled,
+			// Keeps these chats out of the Spotter UI's chat lists, which filter by object
+			// type. They stay persisted and can still be fetched through the API
+			object_type: "mcp",
 			labels: { client: "mcp-server" },
 			settings_override: {
 				map: {
