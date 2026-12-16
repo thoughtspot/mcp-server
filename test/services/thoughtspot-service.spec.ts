@@ -193,12 +193,14 @@ describe("thoughtspot-service", () => {
 				.mockResolvedValue(mockResponse);
 
 			const service = new ThoughtSpotService(mockClient);
-			const result = await service.createSpotter3Conversation(false, false);
+			const result = await service.createSpotter3Conversation({
+				isSpotterDataSourceDiscoveryEnabled: false,
+				isSpotterChatHistoryEnabled: false,
+			});
 
 			expect(mockClient.createSpotter3Conversation).toHaveBeenCalledWith({
 				isSpotterDataSourceDiscoveryEnabled: false,
 				isSpotterChatHistoryEnabled: false,
-				dataSourceId: undefined,
 			});
 			expect(result).toEqual(mockResponse);
 		});
@@ -213,12 +215,35 @@ describe("thoughtspot-service", () => {
 				.mockResolvedValue(mockResponse);
 
 			const service = new ThoughtSpotService(mockClient);
-			await service.createSpotter3Conversation(false, false, "worksheet-123");
+			await service.createSpotter3Conversation({
+				isSpotterDataSourceDiscoveryEnabled: false,
+				isSpotterChatHistoryEnabled: false,
+				dataSourceId: "worksheet-123",
+			});
 
 			expect(mockClient.createSpotter3Conversation).toHaveBeenCalledWith({
 				isSpotterDataSourceDiscoveryEnabled: false,
 				isSpotterChatHistoryEnabled: false,
 				dataSourceId: "worksheet-123",
+			});
+		});
+
+		it("passes the analyst id to the client", async () => {
+			mockClient.createSpotter3Conversation = vi
+				.fn()
+				.mockResolvedValue({ conversation_id: "conv-789" });
+
+			const service = new ThoughtSpotService(mockClient);
+			await service.createSpotter3Conversation({
+				isSpotterDataSourceDiscoveryEnabled: true,
+				isSpotterChatHistoryEnabled: false,
+				analystId: "analyst-1",
+			});
+
+			expect(mockClient.createSpotter3Conversation).toHaveBeenCalledWith({
+				isSpotterDataSourceDiscoveryEnabled: true,
+				isSpotterChatHistoryEnabled: false,
+				analystId: "analyst-1",
 			});
 		});
 
@@ -228,9 +253,12 @@ describe("thoughtspot-service", () => {
 
 			const service = new ThoughtSpotService(mockClient);
 
-			await expect(service.createSpotter3Conversation()).rejects.toThrow(
-				"Conversation API Error",
-			);
+			await expect(
+				service.createSpotter3Conversation({
+					isSpotterDataSourceDiscoveryEnabled: false,
+					isSpotterChatHistoryEnabled: false,
+				}),
+			).rejects.toThrow("Conversation API Error");
 		});
 	});
 

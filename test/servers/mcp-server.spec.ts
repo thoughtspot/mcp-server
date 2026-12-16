@@ -6,6 +6,12 @@ import { ANALYTICS_ENGINE_SCHEMA_VERSION } from "../../src/metrics/runtime/analy
 import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
 import { NOOP_METRICS_RECORDER } from "../../src/metrics/runtime/metrics-recorder";
 import { MCPServer } from "../../src/servers/mcp-server";
+import { VERSION_REGISTRY } from "../../src/servers/version-registry";
+import { InvalidAnalystsCursorError } from "../../src/services/clients/analysts/analysts-client";
+import {
+	AnalystAccessDeniedError,
+	AnalystNotFoundError,
+} from "../../src/services/clients/spotter-3/spotter-3-client";
 import { SpotterXAnswerAccessDeniedError } from "../../src/services/clients/spotter-x/spotter-x-client";
 import * as thoughtspotClient from "../../src/services/clients/thoughtspot-client";
 import { ThoughtSpotService } from "../../src/services/thoughtspot-service";
@@ -260,29 +266,32 @@ describe("MCP Server", () => {
 	});
 
 	describe("List Tools", () => {
+		const LATEST_TOOL_NAMES = [
+			"check_connectivity",
+			"search_objects",
+			"create_analysis_session",
+			"send_session_message",
+			"get_session_updates",
+			"create_dashboard",
+			"create_model_session",
+			"send_model_message",
+			"get_model_updates",
+			"finalize_model",
+			"get_data",
+			"modify_dashboard",
+			"get_dashboard_status",
+			"list_analysts",
+		];
+
 		it("should return all available tools", async () => {
 			await server.init();
 			const { listTools } = connect(server);
 
 			const result = await listTools();
 
-			// Latest version: 13 tools (6 non-OAuth base + 4 model tools + get_data + 2 dashboard tools)
-			expect(result.tools).toHaveLength(13);
-			expect(result.tools?.map((t) => t.name)).toEqual([
-				"check_connectivity",
-				"search_objects",
-				"create_analysis_session",
-				"send_session_message",
-				"get_session_updates",
-				"create_dashboard",
-				"create_model_session",
-				"send_model_message",
-				"get_model_updates",
-				"finalize_model",
-				"get_data",
-				"modify_dashboard",
-				"get_dashboard_status",
-			]);
+			// Latest version: 14 tools (6 non-OAuth base + 4 model tools + get_data + 2 dashboard
+			// tools + list_analysts)
+			expect(result.tools?.map((t) => t.name)).toEqual(LATEST_TOOL_NAMES);
 		});
 
 		it("should include correct tool descriptions", async () => {
@@ -370,7 +379,7 @@ describe("MCP Server", () => {
 			}
 		});
 
-		it("should return 13 tools regardless of enableSpotterDataSourceDiscovery when using latest", async () => {
+		it("should return 14 tools regardless of enableSpotterDataSourceDiscovery when using latest", async () => {
 			// Mock the ThoughtSpotClient constructor with enableSpotterDataSourceDiscovery set to false
 			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
 				getSessionInfo: vi.fn().mockResolvedValue({
@@ -404,22 +413,7 @@ describe("MCP Server", () => {
 			const result = await listTools();
 
 			// No tool in this set is a datasource discovery tool, so filtering has no effect
-			expect(result.tools).toHaveLength(13);
-			expect(result.tools?.map((t) => t.name)).toEqual([
-				"check_connectivity",
-				"search_objects",
-				"create_analysis_session",
-				"send_session_message",
-				"get_session_updates",
-				"create_dashboard",
-				"create_model_session",
-				"send_model_message",
-				"get_model_updates",
-				"finalize_model",
-				"get_data",
-				"modify_dashboard",
-				"get_dashboard_status",
-			]);
+			expect(result.tools?.map((t) => t.name)).toEqual(LATEST_TOOL_NAMES);
 		});
 
 		it.each([
@@ -451,7 +445,11 @@ describe("MCP Server", () => {
 				expect(tools.map((t) => t.name).indexOf("send_session_message")).toBe(
 					3,
 				);
-				expect(tools).toHaveLength(13);
+				// list_analysts is Spotter 3 only: hidden when the SpotterX swap is active
+				expect(tools.some((t) => t.name === "list_analysts")).toBe(
+					!expectSpotterX,
+				);
+				expect(tools).toHaveLength(expectSpotterX ? 13 : 14);
 
 				const [messageTool] = messageTools;
 				const properties = (messageTool.inputSchema as any).properties;
@@ -469,15 +467,33 @@ describe("MCP Server", () => {
 					);
 				}
 
-				// create_analysis_session never takes a dashboard
+				// create_analysis_session never takes a dashboard; analyst_id is Spotter 3 only
 				const sessionTool = tools.find(
 					(t) => t.name === "create_analysis_session",
 				);
-				expect((sessionTool?.inputSchema as any).properties).not.toHaveProperty(
-					"dashboard_id",
-				);
+				const sessionProperties = (sessionTool?.inputSchema as any).properties;
+				expect(sessionProperties).not.toHaveProperty("dashboard_id");
+				expect("analyst_id" in sessionProperties).toBe(!expectSpotterX);
 			},
 		);
+
+		it("leaves an older API version's tool list unchanged, with no Analyst tools", async () => {
+			const testServer = new MCPServer({
+				props: { ...mockProps, apiVersion: "2026-10-02" },
+				env: {} as any,
+			});
+			await testServer.init();
+			const { listTools } = connect(testServer);
+
+			const tools = (await listTools()).tools ?? [];
+			expect(tools.some((t) => t.name === "list_analysts")).toBe(false);
+			const sessionTool = tools.find(
+				(t) => t.name === "create_analysis_session",
+			);
+			expect(sessionTool?.inputSchema.properties).not.toHaveProperty(
+				"analyst_id",
+			);
+		});
 
 		it("hides get_data when the user lacks the data-download privilege", async () => {
 			await server.init();
@@ -517,10 +533,12 @@ describe("MCP Server", () => {
 			"get_session_updates",
 			"create_dashboard",
 		];
-		// The dashboard designer tools are appended after everything else in the latest version.
+		// The dashboard designer tools, then the Analyst tools, are appended after everything else
+		// in the latest version.
 		const DASHBOARD_DESIGNER_TOOLS = [
 			"modify_dashboard",
 			"get_dashboard_status",
+			"list_analysts",
 		];
 		const V2_TOOLS = [...BASE_TOOLS, ...DASHBOARD_DESIGNER_TOOLS];
 		// Base tools plus get_data, i.e. what a user with the data-download privilege
@@ -2089,6 +2107,361 @@ describe("MCP Server", () => {
 		});
 	});
 
+	describe("create_analysis_session with analyst_id", () => {
+		const ANALYST_ID = "550e8400-e29b-41d4-a716-446655440000";
+		const apiError = (status: number, op: string, body = "{}") =>
+			vi.fn().mockRejectedValue(new ThoughtSpotApiError(status, op, body));
+
+		// Calls the handler on the default mocked client, with the conversation calls swapped in
+		async function call(
+			args: Record<string, unknown>,
+			{
+				apiVersion = "latest",
+				isSpotterXEnabled = false,
+				discovery = true,
+				createSpotter3 = vi
+					.fn()
+					.mockResolvedValue({ conversation_id: "conv-analyst-1" }),
+			} = {},
+		) {
+			const createSpotterX = vi
+				.fn()
+				.mockResolvedValue({ conversation_id: "conv-x-1" });
+			Object.assign(new (thoughtspotClient.ThoughtSpotClient as any)(), {
+				createSpotter3Conversation: createSpotter3,
+				createSpotterXConversation: createSpotterX,
+			});
+			const testServer = new MCPServer({
+				props: { ...mockProps, apiVersion },
+				env: {} as any,
+			});
+			await testServer.init();
+			(testServer as any).sessionInfo.configInfo.isSpotterXEnabled =
+				isSpotterXEnabled;
+			(
+				testServer as any
+			).sessionInfo.configInfo.enableSpotterDataSourceDiscovery = discovery;
+			const result = (await testServer.callCreateAnalysisSession(
+				{
+					method: "tools/call",
+					params: { name: "create_analysis_session", arguments: args },
+				},
+				NOOP_METRICS_RECORDER,
+			)) as any;
+			return { result, createSpotter3, createSpotterX };
+		}
+
+		it.each(["latest", "beta"])(
+			"binds the conversation to the Analyst on %s without a lookup",
+			async (apiVersion) => {
+				const { result, createSpotter3 } = await call(
+					{ analyst_id: ANALYST_ID },
+					{ apiVersion },
+				);
+
+				expect(result.structuredContent).toEqual({
+					analytical_session_id: "conv-analyst-1",
+					analyst: { id: ANALYST_ID },
+				});
+				expect(createSpotter3).toHaveBeenCalledTimes(1);
+				expect(createSpotter3).toHaveBeenCalledWith({
+					isSpotterDataSourceDiscoveryEnabled: true,
+					isSpotterChatHistoryEnabled: false,
+					dataSourceId: undefined,
+					analystId: ANALYST_ID,
+				});
+			},
+		);
+
+		it.each([
+			{
+				error: new AnalystNotFoundError(400, "Spot abc not found"),
+				code: "analyst_not_found",
+			},
+			{
+				error: new AnalystAccessDeniedError(403, "{}"),
+				code: "analyst_forbidden",
+			},
+		])(
+			"maps $code from the typed client error without falling back",
+			async ({ error, code }) => {
+				const createSpotter3 = vi.fn().mockRejectedValue(error);
+				const { result } = await call(
+					{ analyst_id: ANALYST_ID },
+					{ createSpotter3 },
+				);
+
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain(code);
+				expect(createSpotter3).toHaveBeenCalledTimes(1);
+			},
+		);
+
+		it.each([400, 401, 403, 500])(
+			"rethrows an untyped %s create failure",
+			async (status) => {
+				await expect(
+					call(
+						{ analyst_id: ANALYST_ID },
+						{
+							createSpotter3: apiError(
+								status,
+								"createSpotter3Conversation",
+								"Spot abc not found",
+							),
+						},
+					),
+				).rejects.toBeInstanceOf(ThoughtSpotApiError);
+			},
+		);
+
+		it.each(["Revenue Analyst", "not-a-uuid", "", "   "])(
+			"rejects analyst_id %j as analyst_not_found without an upstream call",
+			async (analystId) => {
+				const { result, createSpotter3 } = await call({
+					analyst_id: analystId,
+				});
+
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain("analyst_not_found");
+				expect(result.content[0].text).toContain("not an Analyst ID");
+				expect(createSpotter3).not.toHaveBeenCalled();
+			},
+		);
+
+		it("accepts an upper-case UUID analyst_id", async () => {
+			const { result, createSpotter3 } = await call({
+				analyst_id: ANALYST_ID.toUpperCase(),
+			});
+
+			expect(result.isError).toBeUndefined();
+			expect(createSpotter3).toHaveBeenCalledTimes(1);
+		});
+
+		it("creates an Analyst session when data source discovery is disabled", async () => {
+			const { result, createSpotter3 } = await call(
+				{ analyst_id: ANALYST_ID },
+				{ discovery: false },
+			);
+
+			expect(result.isError).toBeUndefined();
+			expect(createSpotter3).toHaveBeenCalledWith(
+				expect.objectContaining({
+					isSpotterDataSourceDiscoveryEnabled: false,
+					analystId: ANALYST_ID,
+				}),
+			);
+		});
+
+		it("still requires a data source without an Analyst when discovery is disabled", async () => {
+			const { result, createSpotter3 } = await call({}, { discovery: false });
+
+			expect(result.isError).toBe(true);
+			expect(result.content[0].text).toContain("data_source_id");
+			expect(createSpotter3).not.toHaveBeenCalled();
+		});
+
+		it("rejects analyst_id combined with data_source_id", async () => {
+			const { result, createSpotter3 } = await call({
+				analyst_id: ANALYST_ID,
+				data_source_id: "ds-123",
+			});
+
+			expect(result.content[0].text).toContain("cannot be combined");
+			expect(createSpotter3).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
+			{ apiVersion: "beta", isSpotterXEnabled: true },
+		])(
+			"rejects analyst_id where Analysts are unavailable (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
+			async (options) => {
+				const { result, createSpotter3, createSpotterX } = await call(
+					{ analyst_id: ANALYST_ID },
+					options,
+				);
+
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain("analysts_not_supported");
+				expect(result.content[0].text).toContain("session was not created");
+				expect(result.content[0].text).not.toMatch(/spotter|thoughtspot/i);
+				expect(createSpotter3).not.toHaveBeenCalled();
+				expect(createSpotterX).not.toHaveBeenCalled();
+			},
+		);
+
+		it("still creates a SpotterX session without analyst_id", async () => {
+			const { result, createSpotterX } = await call(
+				{},
+				{ apiVersion: "beta", isSpotterXEnabled: true },
+			);
+
+			expect(result.isError).toBeUndefined();
+			expect(createSpotterX).toHaveBeenCalledTimes(1);
+		});
+
+		// list_analysts and the analyst_id create schema must ship together: areAnalystsAvailable()
+		// checks only for list_analysts.
+		it("ships list_analysts and analyst_id together in every API version", () => {
+			for (const version of VERSION_REGISTRY) {
+				const tools = version.tools;
+				const create = tools.find((t) => t.name === "create_analysis_session");
+				expect(
+					tools.some((t) => t.name === "list_analysts"),
+					`version ${version.version}`,
+				).toBe("analyst_id" in (create?.inputSchema?.properties ?? {}));
+			}
+		});
+	});
+
+	describe("list_analysts", () => {
+		const analysts = (n: number, start = 0) =>
+			Array.from({ length: n }, (_, i) => ({
+				id: `a-${start + i}`,
+				name: `Analyst ${start + i}`,
+				description: `Desc ${start + i}`,
+			}));
+
+		// Adds searchAnalysts to the shared client mock behind `server` (apiVersion: latest).
+		async function setup(
+			searchAnalysts = vi
+				.fn()
+				.mockResolvedValue({ analysts: [], totalSize: 0 }),
+		) {
+			const client = new (thoughtspotClient.ThoughtSpotClient as any)();
+			client.searchAnalysts = searchAnalysts;
+			await server.init();
+			return searchAnalysts;
+		}
+
+		it("passes the parsed arguments through and returns the client's cursor", async () => {
+			const searchAnalysts = await setup(
+				vi
+					.fn()
+					.mockResolvedValueOnce({
+						analysts: analysts(20),
+						nextCursor: "20",
+						totalSize: 25,
+					})
+					.mockResolvedValueOnce({ analysts: analysts(5, 20), totalSize: 25 }),
+			);
+
+			// mcp-testing-kit resolves only one response per connection, so call the handler directly.
+			const call = (args: Record<string, unknown>) =>
+				server.callListAnalysts(
+					makeRequest("list_analysts", args),
+					NOOP_METRICS_RECORDER,
+				);
+			const first = (await call({ query: "rev" })).structuredContent as any;
+			expect(first.analysts).toHaveLength(20);
+			expect(first.analysts[0]).toEqual({
+				id: "a-0",
+				name: "Analyst 0",
+				description: "Desc 0",
+			});
+			expect(first.total_size).toBe(25);
+			expect(first.next_cursor).toBe("20");
+
+			const second = (
+				await call({
+					cursor: first.next_cursor,
+					page_size: 10,
+					type: "SHARED_TO_ME",
+				})
+			).structuredContent as any;
+			expect(second.analysts).toHaveLength(5);
+			expect(second).not.toHaveProperty("next_cursor");
+			expect(searchAnalysts.mock.calls).toEqual([
+				[{ pageSize: 50, cursor: undefined, query: "rev", type: undefined }],
+				[
+					{
+						pageSize: 10,
+						cursor: "20",
+						query: undefined,
+						type: "SHARED_TO_ME",
+					},
+				],
+			]);
+		});
+
+		it("omits total_size when the client reports none", async () => {
+			await setup(vi.fn().mockResolvedValue({ analysts: analysts(2) }));
+			const result = (
+				await server.callListAnalysts(
+					makeRequest("list_analysts", {}),
+					NOOP_METRICS_RECORDER,
+				)
+			).structuredContent as any;
+
+			expect(result).not.toHaveProperty("total_size");
+			expect(result).not.toHaveProperty("next_cursor");
+		});
+
+		it("maps an invalid cursor from the client to the invalid-cursor error", async () => {
+			await setup(
+				vi.fn().mockRejectedValue(new InvalidAnalystsCursorError("nope")),
+			);
+
+			const result = await connect(server).callTool("list_analysts", {
+				cursor: "nope",
+			});
+
+			expect(result.isError).toBe(true);
+			expect((result.content as any)[0].text).toContain("Invalid `cursor`");
+		});
+
+		it.each([
+			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
+			{ apiVersion: "beta", isSpotterXEnabled: true },
+		])(
+			"rejects list_analysts where Analysts are unavailable (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
+			async ({ apiVersion, isSpotterXEnabled }) => {
+				const searchAnalysts = vi.fn();
+				Object.assign(new (thoughtspotClient.ThoughtSpotClient as any)(), {
+					searchAnalysts,
+				});
+				const testServer = new MCPServer({
+					props: { ...mockProps, apiVersion },
+					env: {} as any,
+				});
+				await testServer.init();
+				(testServer as any).sessionInfo.configInfo.isSpotterXEnabled =
+					isSpotterXEnabled;
+
+				const result = await connect(testServer).callTool("list_analysts", {});
+
+				expect(result.isError).toBe(true);
+				const text = (result.content as any)[0].text;
+				expect(text).toContain("analysts_not_supported");
+				expect(text).toContain("Do not retry; continue without an Analyst.");
+				expect(text).not.toMatch(/spotter|thoughtspot/i);
+				expect(searchAnalysts).not.toHaveBeenCalled();
+			},
+		);
+
+		it.each([
+			{ status: 500, message: "Failed to list Analysts" },
+			{ status: 401, message: "reauthenticate" },
+		])(
+			"maps an upstream $status to an error mentioning '$message'",
+			async ({ status, message }) => {
+				await setup(
+					vi
+						.fn()
+						.mockRejectedValue(
+							new ThoughtSpotApiError(status, "searchAnalysts", "boom"),
+						),
+				);
+
+				const result = await connect(server).callTool("list_analysts", {});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any)[0].text).toContain(message);
+			},
+		);
+	});
+
 	describe("Create Analysis Session Tool", () => {
 		it("should create a session and return analytical_session_id", async () => {
 			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
@@ -2478,10 +2851,11 @@ describe("MCP Server", () => {
 
 			await server.init();
 
-			const result = await server.callCreateAnalysisSession({
-				method: "tools/call",
-				params: { name: "create_analysis_session", arguments: {} },
-			});
+			// Through the callTool wrapper, which owns the 401 handling
+			const result = await connect(server).callTool(
+				"create_analysis_session",
+				{},
+			);
 
 			expect(result.isError).toBe(true);
 			expect((result.content[0] as any).text).toContain(
