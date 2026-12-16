@@ -1,3 +1,7 @@
+import {
+	renderApprovalDialog,
+	renderTokenCallbackResponse,
+} from "@thoughtspot/mcp-auth";
 import { describe, expect, it, vi } from "vitest";
 import {
 	describeRedirectTarget,
@@ -246,6 +250,27 @@ describe("withOAuthClientGuard", () => {
 		expect(html).toContain("&lt;b&gt;Claude&lt;/b&gt;");
 		expect(html).toContain("<strong>attacker.example</strong>");
 		expect(html).not.toContain("<b>Claude</b>");
+	});
+
+	// Frame protection is mcp-auth's job since 3.0.2; fail loudly if a
+	// dependency change drops it.
+	it("relies on mcp-auth for CSP and frame protection on both pages", async () => {
+		const consent = renderApprovalDialog(new Request(`${HOST}/authorize`), {
+			client: null,
+			serverInfo: { name: "s" },
+			stateId: "id",
+		});
+		const callback = await renderTokenCallbackResponse(
+			{ state: "id", instanceUrl: "https://ts.example.com" },
+			{ fetch: async () => new Response("<html></html>") },
+			HOST,
+		);
+		for (const response of [consent, callback]) {
+			const csp = response.headers.get("Content-Security-Policy") ?? "";
+			expect(csp).toMatch(/script-src 'nonce-[0-9a-f]+'/);
+			expect(csp).toContain("frame-ancestors 'none'");
+			expect(response.headers.get("X-Frame-Options")).toBe("DENY");
+		}
 	});
 
 	it("blocks a store-token response that redirects to javascript:", async () => {

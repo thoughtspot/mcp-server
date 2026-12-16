@@ -1,4 +1,5 @@
 import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
+import { escapeHtml, isHtml } from "./html-utils";
 import { PUBLIC_ROUTES } from "./routes";
 
 /**
@@ -26,8 +27,11 @@ const HEAD_SELECTOR = "head";
 const BODY_SELECTOR = "body";
 
 // Keeps the dropdown's tooltip on the selected URL so a value truncated by the
-// box width can still be read in full on hover.
-const INSTANCE_SELECT_TOOLTIP_SCRIPT = `<script>
+// box width can still be read in full on hover. Carries the page's CSP nonce
+// when it has one, or the page's script-src policy blocks it.
+const instanceSelectTooltipScript = (
+	nonce: string | null,
+) => `<script${nonce ? ` nonce="${escapeHtml(nonce)}"` : ""}>
 (function () {
   var select = document.getElementById("${INSTANCE_URL_FIELD}");
   if (!select) return;
@@ -204,15 +208,6 @@ export function checkMcpInstanceAllowed(
 	});
 }
 
-function escapeHtml(value: string): string {
-	return value
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;")
-		.replace(/'/g, "&#39;");
-}
-
 /**
  * A single permitted instance is shown as a pre-filled read-only field (a
  * dropdown with one entry would suggest a choice that doesn't exist); readonly
@@ -240,10 +235,13 @@ function rewriteApprovalDialog(
 	response: Response,
 	allowed: string[],
 ): Response {
-	const contentType = response.headers.get("content-type") ?? "";
-	if (!response.ok || !contentType.includes("text/html")) {
+	if (!response.ok || !isHtml(response)) {
 		return response;
 	}
+	const nonce =
+		response.headers
+			.get("Content-Security-Policy")
+			?.match(/script-src[^;,]*'nonce-([^']+)'/)?.[1] ?? null;
 	return new HTMLRewriter()
 		.on(INSTANCE_URL_INPUT_SELECTOR, {
 			element(element) {
@@ -257,7 +255,7 @@ function rewriteApprovalDialog(
 		})
 		.on(BODY_SELECTOR, {
 			element(element) {
-				element.append(INSTANCE_SELECT_TOOLTIP_SCRIPT, { html: true });
+				element.append(instanceSelectTooltipScript(nonce), { html: true });
 			},
 		})
 		.on(FREE_TRIAL_FOOTER_SELECTOR, {

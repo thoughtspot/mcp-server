@@ -1,9 +1,11 @@
+import { escapeHtml, isHtml } from "./html-utils";
 import { PUBLIC_ROUTES } from "./routes";
 
 // Stops two defects of @thoughtspot/mcp-auth 3.0.0 at this server's boundary:
 // the consent page writes client_uri into an HTML attribute unescaped, and the
 // callback page navigates to redirectTo without checking its scheme. It also
-// names the client and its redirect target on the consent page.
+// names the client and its redirect target on the consent page. CSP and frame
+// protection on the OAuth pages come from mcp-auth itself (3.0.2+).
 
 type FetchHandler = (
 	request: Request,
@@ -50,15 +52,6 @@ export function isSafeClientUri(uri: unknown): boolean {
 		uri === null ||
 		(typeof uri === "string" && !HTML_SPECIAL_CHARS.test(uri))
 	);
-}
-
-function escapeHtml(value: string): string {
-	return value
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;")
-		.replace(/'/g, "&#39;");
 }
 
 export function describeRedirectTarget(uri: string): string {
@@ -240,8 +233,7 @@ async function guardAuthorizePage(
 		return rejectAuthorize();
 	}
 	const response = await next(request, env, ctx);
-	const isHtml = response.headers.get("Content-Type")?.includes("text/html");
-	if (response.ok && isHtml) {
+	if (response.ok && isHtml(response)) {
 		return showClientOnConsentPage(response, client, redirectUri);
 	}
 	return response;

@@ -226,6 +226,30 @@ describe("withInstanceAllowlist", () => {
 		expect(html).not.toContain("<select");
 	});
 
+	it("puts the page's CSP nonce on the tooltip script", async () => {
+		const page = APPROVAL_HTML.replace(
+			"</body>",
+			'<script nonce="abc123">run()</script></body>',
+		);
+		const inner = vi.fn().mockResolvedValue(
+			new Response(page, {
+				headers: {
+					"Content-Type": "TEXT/HTML",
+					"Content-Security-Policy":
+						"default-src 'none'; script-src 'nonce-abc123'",
+				},
+			}),
+		);
+		const response = await withInstanceAllowlist(inner)(
+			new Request(`https://${RESTRICTED_HOST}/authorize?client_id=x`),
+			ENV,
+			ctx,
+		);
+		const html = await response.text();
+		expect(html.match(/<script nonce="abc123">/g)).toHaveLength(2);
+		expect(html).not.toMatch(/<script>/);
+	});
+
 	it("renders a dropdown of only the allowed instances on restricted hosts", async () => {
 		const inner = vi.fn().mockResolvedValue(htmlResponse());
 		const response = await withInstanceAllowlist(inner)(
