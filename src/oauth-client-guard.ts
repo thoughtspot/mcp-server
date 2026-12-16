@@ -1,4 +1,10 @@
 import { escapeHtml, isHtml } from "./html-utils";
+import {
+	type RedirectAllowlist,
+	getRedirectAllowlist,
+	isApprovedRedirect,
+	isLoopbackRedirect,
+} from "./redirect-allowlist";
 import { PUBLIC_ROUTES } from "./routes";
 
 // Stops two defects of @thoughtspot/mcp-auth 3.0.0 at this server's boundary:
@@ -6,6 +12,10 @@ import { PUBLIC_ROUTES } from "./routes";
 // callback page navigates to redirectTo without checking its scheme. It also
 // names the client and its redirect target on the consent page. CSP and frame
 // protection on the OAuth pages come from mcp-auth itself (3.0.2+).
+//
+// Registration is open to anyone, so a client's name and redirect URI prove
+// nothing about who it is. The guard therefore only lets authorization codes go
+// to approved destinations (redirect-allowlist.ts).
 
 type FetchHandler = (
 	request: Request,
@@ -29,6 +39,8 @@ const BLOCKED_REDIRECT_SCHEMES = new Set([
 const HTML_SPECIAL_CHARS = /["'<>`]/;
 const REDIRECT_URIS_UPDATE_PATH = /^\/register\/[^/]+\/redirect-uris$/;
 const CONSENT_SUBTITLE_SELECTOR = ".approval-subtitle";
+const REDIRECT_NOT_APPROVED_MESSAGE =
+	"This redirect host is not approved. Contact ThoughtSpot support to have it added.";
 
 export function isSafeRedirectUri(uri: unknown): boolean {
 	if (typeof uri !== "string") {
@@ -163,13 +175,28 @@ function checkRedirectUris(uris: unknown): string | undefined {
 	return undefined;
 }
 
-async function checkRegistration(request: Request): Promise<Response | null> {
+function logUnapprovedRedirect(step: string, uri: string): void {
+	// Host only: the rest of the URI can carry an authorization code.
+	console.warn(
+		`OAuth redirect not approved at ${step}: ${describeRedirectTarget(uri)}`,
+	);
+}
+
+/**
+ * Returns a rejection, or the request to forward. Clients may register several
+ * redirect URIs at once (an app scheme plus loopback, say), so unapproved ones
+ * are dropped, as RFC 7591 allows, and only a request left with none is refused.
+ */
+async function checkRegistration(
+	request: Request,
+	allowlist: RedirectAllowlist,
+): Promise<Response | Request> {
 	const body = await readJson(request);
 	if (body === TOO_LARGE) {
 		return payloadTooLarge();
 	}
 	if (!body || typeof body !== "object") {
-		return null;
+		return request;
 	}
 	const redirectError = checkRedirectUris(body.redirect_uris);
 	if (redirectError) {
@@ -180,7 +207,26 @@ async function checkRegistration(request: Request): Promise<Response | null> {
 			"client_uri must not contain quotes, angle brackets or backticks",
 		);
 	}
-	return null;
+	const uris: string[] = body.redirect_uris ?? [];
+	const approved = uris.filter((uri) => isApprovedRedirect(uri, allowlist));
+	if (approved.length === uris.length) {
+		return request;
+	}
+	for (const uri of uris) {
+		if (!approved.includes(uri)) {
+			logUnapprovedRedirect("registration", uri);
+		}
+	}
+	if (approved.length === 0) {
+		return rejectMetadata(REDIRECT_NOT_APPROVED_MESSAGE);
+	}
+	const headers = new Headers(request.headers);
+	headers.delete("Content-Length");
+	return new Request(request.url, {
+		method: request.method,
+		headers,
+		body: JSON.stringify({ ...body, redirect_uris: approved }),
+	});
 }
 
 async function loadClient(
@@ -200,7 +246,11 @@ function showClientOnConsentPage(
 	redirectUri: string,
 ): Response {
 	const name = client.clientName?.trim() || "An unnamed application";
-	const notice = `<div class="approval-subtitle">You are granting access to <strong>${escapeHtml(name)}</strong>. After you allow, you will be sent to <strong>${escapeHtml(describeRedirectTarget(redirectUri))}</strong>. Continue only if you started this connection.</div>`;
+	const target = `<strong>${escapeHtml(describeRedirectTarget(redirectUri))}</strong>`;
+	const destination = isLoopbackRedirect(redirectUri)
+		? `an application on this computer (${target})`
+		: target;
+	const notice = `<div class="approval-subtitle">You are granting access to ${destination}. It calls itself <strong>${escapeHtml(name)}</strong>, a name ThoughtSpot has not verified. Continue only if you started this connection.</div>`;
 	return new HTMLRewriter()
 		.on(CONSENT_SUBTITLE_SELECTOR, {
 			element(element) {
@@ -215,6 +265,7 @@ async function guardAuthorizePage(
 	env: any,
 	ctx: ExecutionContext,
 	next: FetchHandler,
+	allowlist: RedirectAllowlist,
 ): Promise<Response> {
 	const url = new URL(request.url);
 	const clientId = url.searchParams.get("client_id");
@@ -232,6 +283,14 @@ async function guardAuthorizePage(
 	) {
 		return rejectAuthorize();
 	}
+	// Covers clients registered before the allowlist existed.
+	if (!isApprovedRedirect(redirectUri, allowlist)) {
+		logUnapprovedRedirect("authorize", redirectUri);
+		return new Response(REDIRECT_NOT_APPROVED_MESSAGE, {
+			status: 400,
+			headers: { "Content-Type": "text/plain; charset=utf-8" },
+		});
+	}
 	const response = await next(request, env, ctx);
 	if (response.ok && isHtml(response)) {
 		return showClientOnConsentPage(response, client, redirectUri);
@@ -239,7 +298,17 @@ async function guardAuthorizePage(
 	return response;
 }
 
-async function guardStoreToken(response: Response): Promise<Response> {
+function rejectStoreToken(error: string): Response {
+	return new Response(JSON.stringify({ error }), {
+		status: 400,
+		headers: { "Content-Type": "application/json; charset=utf-8" },
+	});
+}
+
+async function guardStoreToken(
+	response: Response,
+	allowlist: RedirectAllowlist,
+): Promise<Response> {
 	if (!response.ok) {
 		return response;
 	}
@@ -247,11 +316,16 @@ async function guardStoreToken(response: Response): Promise<Response> {
 	if (body === TOO_LARGE) {
 		return payloadTooLarge();
 	}
-	if (body?.redirectTo !== undefined && !isSafeRedirectUri(body.redirectTo)) {
-		return new Response(JSON.stringify({ error: "invalid_redirect_uri" }), {
-			status: 400,
-			headers: { "Content-Type": "application/json; charset=utf-8" },
-		});
+	if (body?.redirectTo === undefined) {
+		return response;
+	}
+	if (!isSafeRedirectUri(body.redirectTo)) {
+		return rejectStoreToken("invalid_redirect_uri");
+	}
+	// Covers logins already past /authorize when the allowlist changes.
+	if (!isApprovedRedirect(body.redirectTo, allowlist)) {
+		logUnapprovedRedirect("store-token", body.redirectTo);
+		return rejectStoreToken(REDIRECT_NOT_APPROVED_MESSAGE);
 	}
 	return response;
 }
@@ -267,14 +341,30 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 			return new Response("Bad request", { status: 400 });
 		}
 		const method = request.method.toUpperCase();
-
-		if (method === "POST" && pathname === PUBLIC_ROUTES.register) {
-			const rejection = await checkRegistration(request);
-			if (rejection) {
-				return rejection;
-			}
+		const isRegister = method === "POST" && pathname === PUBLIC_ROUTES.register;
+		const isRedirectUpdate =
+			method === "POST" && REDIRECT_URIS_UPDATE_PATH.test(pathname);
+		const isAuthorizePage =
+			method === "GET" && pathname === PUBLIC_ROUTES.authorize;
+		const isStoreToken =
+			method === "POST" && pathname === PUBLIC_ROUTES.storeToken;
+		if (!isRegister && !isRedirectUpdate && !isAuthorizePage && !isStoreToken) {
+			return next(request, env, ctx);
 		}
-		if (method === "POST" && REDIRECT_URIS_UPDATE_PATH.test(pathname)) {
+
+		let allowlist: RedirectAllowlist;
+		try {
+			allowlist = getRedirectAllowlist(env);
+		} catch (error) {
+			console.error("Invalid redirect allowlist configuration", error);
+			return new Response("Internal Server Error", { status: 500 });
+		}
+
+		if (isRegister) {
+			const checked = await checkRegistration(request, allowlist);
+			return checked instanceof Response ? checked : next(checked, env, ctx);
+		}
+		if (isRedirectUpdate) {
 			const body = await readJson(request);
 			if (body === TOO_LARGE) {
 				return payloadTooLarge();
@@ -283,13 +373,18 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 			if (redirectError) {
 				return rejectMetadata(redirectError);
 			}
+			const unapproved = ((body?.redirect_uris ?? []) as string[]).find(
+				(uri) => !isApprovedRedirect(uri, allowlist),
+			);
+			if (unapproved !== undefined) {
+				logUnapprovedRedirect("redirect update", unapproved);
+				return rejectMetadata(REDIRECT_NOT_APPROVED_MESSAGE);
+			}
+			return next(request, env, ctx);
 		}
-		if (method === "GET" && pathname === PUBLIC_ROUTES.authorize) {
-			return guardAuthorizePage(request, env, ctx, next);
+		if (isAuthorizePage) {
+			return guardAuthorizePage(request, env, ctx, next, allowlist);
 		}
-		if (method === "POST" && pathname === PUBLIC_ROUTES.storeToken) {
-			return guardStoreToken(await next(request, env, ctx));
-		}
-		return next(request, env, ctx);
+		return guardStoreToken(await next(request, env, ctx), allowlist);
 	};
 }

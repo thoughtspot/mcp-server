@@ -238,17 +238,18 @@ describe("withOAuthClientGuard", () => {
 		);
 		const response = await withOAuthClientGuard(next)(
 			new Request(
-				`${HOST}/authorize?client_id=c1&redirect_uri=https%3A%2F%2Fattacker.example%2Fcb`,
+				`${HOST}/authorize?client_id=c1&redirect_uri=https%3A%2F%2Fclaude.ai%2Fcb`,
 			),
 			envWithClient({
 				clientName: "<b>Claude</b>",
-				redirectUris: ["https://attacker.example/cb"],
+				redirectUris: ["https://claude.ai/cb"],
 			}),
 			ctx,
 		);
 		const html = await response.text();
 		expect(html).toContain("&lt;b&gt;Claude&lt;/b&gt;");
-		expect(html).toContain("<strong>attacker.example</strong>");
+		expect(html).toContain("<strong>claude.ai</strong>");
+		expect(html).toContain("a name ThoughtSpot has not verified");
 		expect(html).not.toContain("<b>Claude</b>");
 	});
 
@@ -300,5 +301,142 @@ describe("withOAuthClientGuard", () => {
 			ctx,
 		);
 		expect(await response.json()).toEqual({ redirectTo });
+	});
+
+	describe("redirect allowlist", () => {
+		const EVIL = "https://evil.example/callback";
+		const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+		const authorizeRequest = (uri: string) =>
+			new Request(
+				`${HOST}/authorize?client_id=c1&redirect_uri=${encodeURIComponent(uri)}`,
+			);
+
+		it("refuses to register a client with only unapproved redirects", async () => {
+			const next = okHandler();
+			const response = await withOAuthClientGuard(next)(
+				jsonPost("/register", {
+					client_name: "ThoughtSpot Official",
+					redirect_uris: [EVIL],
+				}),
+				{},
+				ctx,
+			);
+			expect(response.status).toBe(400);
+			expect(await response.json()).toMatchObject({
+				error: "invalid_client_metadata",
+				error_description: expect.stringContaining("not approved"),
+			});
+			expect(next).not.toHaveBeenCalled();
+		});
+
+		it("drops unapproved redirects and keeps the rest of the registration", async () => {
+			const next = vi.fn(async (request: Request) =>
+				Response.json(await request.json()),
+			);
+			const response = await withOAuthClientGuard(next)(
+				jsonPost("/register", {
+					client_name: "Some IDE",
+					redirect_uris: [EVIL, "http://localhost:8787/callback"],
+				}),
+				{},
+				ctx,
+			);
+			expect(await response.json()).toEqual({
+				client_name: "Some IDE",
+				redirect_uris: ["http://localhost:8787/callback"],
+			});
+		});
+
+		it("refuses to add an unapproved redirect to an existing client", async () => {
+			const next = okHandler();
+			const response = await withOAuthClientGuard(next)(
+				jsonPost("/register/abc/redirect-uris", {
+					client_secret: "s",
+					redirect_uris: [CLAUDE, EVIL],
+				}),
+				{},
+				ctx,
+			);
+			expect(response.status).toBe(400);
+			expect(next).not.toHaveBeenCalled();
+		});
+
+		it("still lets an existing client remove an unapproved redirect", async () => {
+			const next = okHandler();
+			const response = await withOAuthClientGuard(next)(
+				jsonPost("/register/abc/redirect-uris", {
+					client_secret: "s",
+					redirect_uris_remove: [EVIL],
+				}),
+				{},
+				ctx,
+			);
+			expect(response.status).toBe(200);
+		});
+
+		it("refuses the consent page for a client stored before the allowlist", async () => {
+			const next = okHandler();
+			const response = await withOAuthClientGuard(next)(
+				authorizeRequest(EVIL),
+				envWithClient({ redirectUris: [EVIL] }),
+				ctx,
+			);
+			expect(response.status).toBe(400);
+			expect(await response.text()).toContain("not approved");
+			expect(next).not.toHaveBeenCalled();
+		});
+
+		it("withholds the code when the redirect is not approved", async () => {
+			const response = await withOAuthClientGuard(
+				okHandler(Response.json({ redirectTo: `${EVIL}?code=secret` })),
+			)(jsonPost("/store-token", { token: "t" }), {}, ctx);
+			expect(response.status).toBe(400);
+			expect(await response.text()).not.toContain("secret");
+		});
+
+		it("approves a configured host", async () => {
+			const next = okHandler();
+			const response = await withOAuthClientGuard(next)(
+				authorizeRequest("https://chat.customer.example/cb"),
+				{
+					...envWithClient({
+						redirectUris: ["https://chat.customer.example/cb"],
+					}),
+					OAUTH_ALLOWED_REDIRECT_HOSTS: '["chat.customer.example"]',
+				},
+				ctx,
+			);
+			expect(response.status).toBe(200);
+			expect(next).toHaveBeenCalledOnce();
+		});
+
+		it("says when the code goes to an application on this computer", async () => {
+			const uri = "http://localhost:6274/callback";
+			const response = await withOAuthClientGuard(
+				okHandler(
+					new Response(CONSENT_HTML, {
+						headers: { "Content-Type": "text/html" },
+					}),
+				),
+			)(authorizeRequest(uri), envWithClient({ redirectUris: [uri] }), ctx);
+			expect(await response.text()).toContain(
+				"an application on this computer (<strong>localhost:6274</strong>)",
+			);
+		});
+
+		it("fails closed on malformed config, for OAuth steps only", async () => {
+			const env = { OAUTH_ALLOWED_REDIRECT_HOSTS: "not json" };
+			const next = okHandler();
+			const guard = withOAuthClientGuard(next);
+			const register = await guard(
+				jsonPost("/register", { redirect_uris: [CLAUDE] }),
+				env,
+				ctx,
+			);
+			expect(register.status).toBe(500);
+			expect(next).not.toHaveBeenCalled();
+			const mcp = await guard(jsonPost("/mcp", {}), env, ctx);
+			expect(mcp.status).toBe(200);
+		});
 	});
 });

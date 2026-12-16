@@ -19,6 +19,7 @@ ThoughtSpot Spotter MCP Server provides a set of tools for querying and retrievi
 
 - [Manual client registration](#manual-client-registration)
   - [Associating with a ThoughtSpot instance](#associate-with-a-thoughtspot-instance)
+  - [Approved redirect hosts](#approved-redirect-hosts)
 - [Contributing](#contributing)
   - [Local Development](#local-development)
 
@@ -30,6 +31,21 @@ For MCP hosts which do not(yet) support Dynamic client registration, or they req
 ### Associate with a ThoughtSpot instance
 
 Manual client registration also allows to associate with a specific ThoughtSpot instance, so that your users do not have to enter the Thoughtspot instance URL when doing the authorization flow. While registering the Oauth client add `ThoughtSpot URL` to the appropriate value.
+
+### Approved redirect hosts
+
+Any client can register, but authorization codes are only sent to approved destinations. `localhost`, `127.0.0.1` and the well-known MCP clients listed in `src/redirect-allowlist.ts` are approved by default. To use your own web client on `agent.thoughtspot.app`, contact ThoughtSpot support to have its redirect host added.
+
+When you deploy the Worker yourself, approve more destinations with the `OAUTH_ALLOWED_REDIRECT_HOSTS` environment variable, a JSON array of hosts, exact callback URLs or app destinations:
+
+```json
+["chat.example.com", "https://bot.example.com/oauth/callback", "myapp://oauth"]
+```
+
+- Matching is exact, so `example.com` does not approve `chat.example.com`. Wildcards are not supported.
+- A host on its own approves every path on it. Use the full callback URL when you know it.
+- If a client registers several redirect URIs, the unapproved ones are dropped. Registration fails if none are left.
+- If the value is malformed, registration and authorization fail with a 500 instead of lifting the restriction.
 
 ### Restrict instances per domain
 
