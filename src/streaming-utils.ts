@@ -391,7 +391,8 @@ const AWAITING_USER_INPUT_STATUS = "awaiting_user_input";
 interface SpotterXEventPart {
 	text?: string;
 	thought?: boolean;
-	function_call?: { id?: string; name?: string };
+	// `title` is the display name of the tool, and may be absent
+	function_call?: { id?: string; name?: string; title?: string };
 	function_response?: SpotterXFunctionResponse;
 }
 
@@ -693,7 +694,7 @@ export const processSpotterXEventStream = async (
 					for (const part of parts) {
 						// Tool calls. The same call can appear in several events (e.g. progress
 						// updates reference it by ID), so send a step notification only the first
-						// time we see a call ID with a name, and ignore the rest
+						// time we see a call ID with a title or name, and ignore the rest
 						if (part.function_call) {
 							// Questions to the user are sent as question messages once the tool
 							// responds, so no step notification is needed for them
@@ -703,7 +704,7 @@ export const processSpotterXEventStream = async (
 							}
 							if (
 								!part.function_call.id ||
-								!part.function_call.name ||
+								!(part.function_call.title || part.function_call.name) ||
 								seenToolCallIds.has(part.function_call.id)
 							) {
 								nMessagesIgnored++;
@@ -720,7 +721,7 @@ export const processSpotterXEventStream = async (
 							newMessages.push({
 								is_thinking: true,
 								type: "step_notification",
-								text: part.function_call.name,
+								text: part.function_call.title || part.function_call.name,
 							});
 							continue;
 						}

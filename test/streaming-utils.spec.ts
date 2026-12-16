@@ -1806,6 +1806,40 @@ describe("processSpotterXEventStream", () => {
 				]);
 			});
 
+			it.each([
+				{
+					scenario: "title over name",
+					functionCall: { name: "Web_search_you-search", title: "Web Search" },
+					expected: "Web Search",
+				},
+				{
+					scenario: "title when name is absent",
+					functionCall: { title: "Web Search" },
+					expected: "Web Search",
+				},
+				{
+					scenario: "name when title is empty",
+					functionCall: { name: "Web_search_you-search", title: "" },
+					expected: "Web_search_you-search",
+				},
+			])(
+				"uses the $scenario as the step_notification text",
+				async ({ functionCall, expected }) => {
+					const storage = makeMockStorage();
+
+					await processSimplified(
+						sse(
+							withParts([{ function_call: { id: "call-1", ...functionCall } }]),
+						),
+						storage,
+					);
+
+					expect(storedMessages(storage)).toEqual([
+						{ is_thinking: true, type: "step_notification", text: expected },
+					]);
+				},
+			);
+
 			it("stores one step_notification per tool call ID, ignoring repeats and progress updates", async () => {
 				const storage = makeMockStorage();
 
