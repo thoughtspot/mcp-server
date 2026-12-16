@@ -4,7 +4,10 @@
  * plain result; the handlers turn it into an MCP response.
  */
 
-import { parseAnswerId } from "../services/answer-id-utils";
+import {
+	type ParsedAnswerId,
+	parseAnswerId,
+} from "../services/answer-id-utils";
 import type { Answer } from "../services/types";
 import type { StorageServiceClient } from "../storage-service/storage-service";
 import {
@@ -20,26 +23,51 @@ export type DashboardToolResult =
 	| { ok: true; content: Record<string, unknown>; summary: string }
 	| { ok: false; userMessage: string; logNote: string };
 
+/** A dashboard answer whose `answer_id` parsed, before its latest ids are resolved */
+export interface ParsedDashboardAnswer {
+	title: string;
+	answerId: ParsedAnswerId;
+}
+
 /**
- * Turn the `answer_id` values returned by get_session_updates into the answers TML export needs.
- * Returns undefined if any id is malformed.
+ * Parse the `answer_id` values returned by get_session_updates. Returns undefined if any id is
+ * malformed, so the tool can reject the call before doing any work.
  */
 export function parseAnswerIds(
 	answers: { answer_id: string; title: string }[],
-): Answer[] | undefined {
-	const parsed: Answer[] = [];
+): ParsedDashboardAnswer[] | undefined {
+	const parsed: ParsedDashboardAnswer[] = [];
 	for (const answer of answers) {
 		const answerId = parseAnswerId(answer.answer_id);
 		if (!answerId) {
 			return undefined;
 		}
-		parsed.push({
-			title: answer.title,
-			session_identifier: answerId.sessionIdentifier,
-			generation_number: answerId.generationNumber,
-		});
+		parsed.push({ title: answer.title, answerId });
 	}
 	return parsed;
+}
+
+/**
+ * Turn parsed answers into the answers TML export needs, each named by the ids of its latest
+ * version (see `resolveIds`), so a chart the user edited goes on the dashboard as edited.
+ * The answers resolve in parallel.
+ */
+export function resolveDashboardAnswers(
+	answers: ParsedDashboardAnswer[],
+	resolveIds: (
+		answerId: ParsedAnswerId,
+	) => Promise<{ sessionIdentifier: string; generationNumber: number }>,
+): Promise<Answer[]> {
+	return Promise.all(
+		answers.map(async ({ title, answerId }) => {
+			const ids = await resolveIds(answerId);
+			return {
+				title,
+				session_identifier: ids.sessionIdentifier,
+				generation_number: ids.generationNumber,
+			};
+		}),
+	);
 }
 
 export function invalidAnswerIdResult(

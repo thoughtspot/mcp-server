@@ -5,8 +5,10 @@
  *
  * `session_id` + `gen_no` name the answer for export and dashboards, but expire after about
  * 8 hours. `conversation_id` (plus `message_id` for Spotter 3) stays valid as long as the
- * conversation does and lets the answer be loaded again for fresh ids. SpotterX answers have
- * no message id, so an id with `conversation_id` and no `message_id` is a SpotterX one.
+ * conversation does and lets the answer be loaded again for fresh ids. They also find a
+ * Spotter 3 answer the user edited after it was handed out: the edit is saved as a new
+ * version of its message, and such an answer is read from that version. SpotterX answers
+ * have no message id, so an id with `conversation_id` and no `message_id` is a SpotterX one.
  */
 
 /** How to load an answer again once its session ids expire */
