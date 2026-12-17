@@ -6,6 +6,8 @@ import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryEventStore } from './event-store.js';
 import cors from 'cors';
 import { MCPServer } from '../src/servers/mcp-server';
+import { getSessionInfo as fetchSessionInfo } from '../src/services/clients/thoughtspot-client';
+import type { ClientContext } from '../src/services/types';
 
 /**
  * This example server demonstrates backwards compatibility with:
@@ -15,11 +17,14 @@ import { MCPServer } from '../src/servers/mcp-server';
  * - /mcp: The new Streamable HTTP endpoint (supports GET/POST/DELETE)
  */
 
+// The ThoughtSpot instance this server is bound to; the startup guard below ensures it's set.
+const INSTANCE_URL = process.env.THOUGHTSPOT_INSTANCE_URL as string;
+
 const getServer = async (accessToken: string) => {
     const server = new MCPServer({
         props: {
             accessToken: accessToken,
-            instanceUrl: process.env.THOUGHTSPOT_INSTANCE_URL as string,
+            instanceUrl: INSTANCE_URL,
             clientName: {
                 clientId: 'express-mcp-server',
                 clientName: 'Express MCP Server',
@@ -41,6 +46,29 @@ const getAccessTokenFromAuthorizationHeader = (authorizationHeader: string) => {
         throw new Error("Access token not found in authorization header");
     }
     return accessToken;
+}
+
+/**
+ * True only if the token authenticates against the instance (non-empty userGUID).
+ * MCPServer.init() swallows a failed session-info fetch, so we must validate here —
+ * otherwise any non-empty "Bearer <anything>" token creates a session (the DoS).
+ */
+const isValidAccessToken = async (accessToken: string): Promise<boolean> => {
+    // Only instanceUrl + token matter for the preauth check.
+    const ctx: ClientContext = {
+        instanceUrl: INSTANCE_URL,
+        token: accessToken,
+        tenantId: "",
+        orgId: "",
+        userId: "",
+    };
+    try {
+        const info = await fetchSessionInfo(ctx);
+        return Boolean(info?.userGUID);
+    } catch (error) {
+        console.error("Access token validation failed:", error);
+        return false;
+    }
 }
 
 
@@ -89,6 +117,35 @@ app.all('/mcp', async (req: Request, res: Response) => {
                 return;
             }
         } else if (!sessionId && req.method === 'POST' && isInitializeRequest(req.body)) {
+            // Authenticate before allocating any per-session resources, so an
+            // invalid token can't create or retain a session in `transports`.
+            let accessToken: string;
+            try {
+                accessToken = getAccessTokenFromAuthorizationHeader(req.headers['authorization'] as string);
+            } catch {
+                res.status(401).json({
+                    jsonrpc: '2.0',
+                    error: {
+                        code: -32001,
+                        message: 'Unauthorized: missing access token',
+                    },
+                    id: null,
+                });
+                return;
+            }
+
+            if (!(await isValidAccessToken(accessToken))) {
+                res.status(401).json({
+                    jsonrpc: '2.0',
+                    error: {
+                        code: -32001,
+                        message: 'Unauthorized: invalid or expired access token',
+                    },
+                    id: null,
+                });
+                return;
+            }
+
             const eventStore = new InMemoryEventStore();
             transport = new StreamableHTTPServerTransport({
                 sessionIdGenerator: () => randomUUID(),
@@ -109,8 +166,6 @@ app.all('/mcp', async (req: Request, res: Response) => {
                 }
             };
 
-
-            const accessToken = getAccessTokenFromAuthorizationHeader(req.headers['authorization'] as string);
             // Connect the transport to the MCP server
             const server = await getServer(accessToken);
             await server.connect(transport);
