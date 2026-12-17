@@ -78,14 +78,17 @@ import {
 	GetModelUpdatesInputSchema,
 	GetRelevantQuestionsSchema,
 	GetSessionUpdatesInputSchema,
+	LIVEBOARD_WRITE_TOOL_NAMES,
 	MODEL_TOOL_NAMES,
 	ModifyDashboardInputSchema,
+	SPOTTERVIZ_ONLY_TOOL_NAMES,
 	SearchObjectsInputSchema,
 	SendModelMessageInputSchema,
 	SendSessionMessageInputSchema,
 	SendSessionMessageSpotterXInputSchema,
 	SwitchOrgInputSchema,
 	ToolName,
+	createDashboardLegacyToolDefinition,
 	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
 import { recordGetDataFailure } from "./upstream-error-utils";
@@ -528,6 +531,25 @@ export class MCPServer extends BaseMCPServer {
 			tools = tools.filter((tool) => !MODEL_TOOL_NAMES.includes(tool.name));
 		}
 
+		// With SpotterViz off for the org, drop its tools and fall back to the original
+		// create_dashboard, which only saves existing answers to a Liveboard.
+		if (!this.isSpotterVizEnabled()) {
+			tools = tools
+				.filter((tool) => !SPOTTERVIZ_ONLY_TOOL_NAMES.includes(tool.name))
+				.map((tool) =>
+					tool.name === ToolName.CreateDashboard
+						? createDashboardLegacyToolDefinition
+						: tool,
+				);
+		}
+
+		// Users who cannot create Liveboards get no tools that would create or edit one.
+		if (!this.canCreateLiveboards()) {
+			tools = tools.filter(
+				(tool) => !LIVEBOARD_WRITE_TOOL_NAMES.includes(tool.name),
+			);
+		}
+
 		return { tools };
 	}
 
@@ -646,6 +668,36 @@ export class MCPServer extends BaseMCPServer {
 			}
 		}
 
+		// Same reasoning for the dashboard tools: re-check the SpotterViz setting and the Liveboard
+		// privilege on every call, since a cached tool list can predate either change.
+		if (
+			name === ToolName.CreateDashboard ||
+			SPOTTERVIZ_ONLY_TOOL_NAMES.includes(name)
+		) {
+			await this.ensureSessionInfo();
+			if (
+				LIVEBOARD_WRITE_TOOL_NAMES.includes(name) &&
+				!this.canCreateLiveboards()
+			) {
+				return this.createErrorResponse(
+					"You do not have permission to create or edit Liveboards in ThoughtSpot. This " +
+						'requires the "Can create and edit Liveboards" privilege. Ask a ThoughtSpot ' +
+						"administrator to grant it.",
+					`${name} rejected: missing Liveboard creation privilege`,
+				);
+			}
+			if (
+				SPOTTERVIZ_ONLY_TOOL_NAMES.includes(name) &&
+				!this.isSpotterVizEnabled()
+			) {
+				return this.createErrorResponse(
+					"SpotterViz is turned off for this ThoughtSpot org, so this tool is not available. " +
+						"Use create_dashboard with answer ids to save answers to a dashboard instead.",
+					`${name} rejected: SpotterViz disabled for org`,
+				);
+			}
+		}
+
 		switch (name) {
 			case ToolName.Ping: {
 				if (this.ctx.props.accessToken && this.ctx.props.instanceUrl) {
@@ -720,7 +772,7 @@ export class MCPServer extends BaseMCPServer {
 			}
 
 			case ToolName.CreateDashboard: {
-				return this.hasDashboardDesigner()
+				return this.hasDashboardDesigner() && this.isSpotterVizEnabled()
 					? this.callCreateDashboard(request, recorder)
 					: this.callCreateDashboardLegacy(request, recorder);
 			}

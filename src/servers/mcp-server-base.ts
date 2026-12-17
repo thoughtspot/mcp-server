@@ -85,6 +85,9 @@ const DATA_MODELING_PRIVILEGES = [
 	"ADMINISTRATION",
 ];
 
+/** Privileges that let a user create or edit Liveboards when RBAC v2 is on. */
+const LIVEBOARD_CREATE_PRIVILEGES = ["CAN_CREATE_LIVEBOARD", "ADMINISTRATION"];
+
 export interface Context {
 	props: Props;
 	env: Env;
@@ -188,6 +191,41 @@ export abstract class BaseMCPServer extends Server {
 				isChartSkillsEnabled === "true" || isChartSkillsEnabled === "inherit",
 			isInsightTileEnabled: isInsightTileEnabled === true,
 		};
+	}
+
+	/**
+	 * Whether SpotterViz is on for the current org, read from the same setting the Liveboard UI uses
+	 * (`enableKaiosAgent`). Fails closed like the UI: without session info we treat it as off, so an
+	 * org that turned SpotterViz off is never routed to it.
+	 */
+	protected isSpotterVizEnabled(): boolean {
+		if (!this.sessionInfo) {
+			console.warn("Session info not available when checking SpotterViz flag");
+			return false;
+		}
+		return this.sessionInfo.configInfo?.enableKaiosAgent === true;
+	}
+
+	/**
+	 * Whether the user can create or edit Liveboards, mirroring the Liveboard UI's
+	 * `canCreateLiveboard()`. Only gated when the org has RBAC v2 Liveboard privileges on; then the
+	 * user needs CAN_CREATE_LIVEBOARD or ADMINISTRATION. Open by default otherwise, and while the
+	 * privilege list is not loaded, so only an explicit revocation hides the tools. Callosum enforces
+	 * the same privilege on save, so this gate only spares the user a build that cannot be saved.
+	 */
+	protected canCreateLiveboards(): boolean {
+		if (
+			this.sessionInfo?.configInfo?.liveboardRBACPrivilegesV2Enabled !== true
+		) {
+			return true;
+		}
+		const privileges = this.sessionInfo.privileges;
+		if (!Array.isArray(privileges)) {
+			return true;
+		}
+		return privileges.some((privilege) =>
+			LIVEBOARD_CREATE_PRIVILEGES.includes(String(privilege)),
+		);
 	}
 
 	/**

@@ -76,6 +76,10 @@ export interface SessionInfo {
 		isInsightTileEnabled?: boolean;
 		/** Stored as a string in Callosum; "inherit" follows SpotterViz. */
 		isChartSkillsEnabled?: "true" | "false" | "inherit";
+		/** SpotterViz ("SpotterViz on Liveboard") for the current org. */
+		enableKaiosAgent?: boolean;
+		/** RBAC v2: Liveboard create/edit needs CAN_CREATE_LIVEBOARD. */
+		liveboardRBACPrivilegesV2Enabled?: boolean;
 	};
 }
 
