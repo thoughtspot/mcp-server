@@ -209,9 +209,8 @@ export abstract class BaseMCPServer extends Server {
 	/**
 	 * Whether the user can create or edit Liveboards, mirroring the Liveboard UI's
 	 * `canCreateLiveboard()`. Only gated when the org has RBAC v2 Liveboard privileges on; then the
-	 * user needs CAN_CREATE_LIVEBOARD or ADMINISTRATION. Open by default otherwise, and while the
-	 * privilege list is not loaded, so only an explicit revocation hides the tools. Callosum enforces
-	 * the same privilege on save, so this gate only spares the user a build that cannot be saved.
+	 * user needs CAN_CREATE_LIVEBOARD or ADMINISTRATION. Under RBAC v2 this fails CLOSED when the
+	 * privilege list is unusable, like the other privilege gates here (the UI stays open instead).
 	 */
 	protected canCreateLiveboards(): boolean {
 		if (
@@ -221,7 +220,7 @@ export abstract class BaseMCPServer extends Server {
 		}
 		const privileges = this.sessionInfo.privileges;
 		if (!Array.isArray(privileges)) {
-			return true;
+			return false;
 		}
 		return privileges.some((privilege) =>
 			LIVEBOARD_CREATE_PRIVILEGES.includes(String(privilege)),

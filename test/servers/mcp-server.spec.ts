@@ -775,7 +775,7 @@ describe("MCP Server", () => {
 			expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
 		});
 
-		it("stays open under RBAC v2 while the privilege list is not loaded", async () => {
+		it("fails closed under RBAC v2 when the privilege list is not loaded", async () => {
 			const tools = await dashboardTools(
 				await serverWith(
 					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
@@ -783,7 +783,7 @@ describe("MCP Server", () => {
 				),
 			);
 
-			expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+			expect(tools.map((t) => t.name)).toEqual(["get_dashboard_status"]);
 		});
 
 		it.each([
