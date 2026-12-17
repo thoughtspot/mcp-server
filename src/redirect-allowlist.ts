@@ -21,6 +21,7 @@ const DEFAULT_ALLOWED_REDIRECTS: readonly string[] = [
 	"teams.microsoft.com",
 	"oauth.thoughtspot.app",
 	"chat.thoughtspot.app",
+	"agent.thoughtspot.app",
 ];
 
 // A code sent here stays on the user's own computer.

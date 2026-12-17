@@ -17,6 +17,7 @@ describe("isApprovedRedirect", () => {
 		"https://CLAUDE.ai/cb",
 		"https://claude.ai:443/cb",
 		"claude://claude.ai/oauth",
+		"https://agent.thoughtspot.app/callback",
 		"http://localhost:6274/callback",
 		"https://localhost/callback",
 		"http://127.0.0.1:33418/",
