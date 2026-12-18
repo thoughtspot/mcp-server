@@ -21,6 +21,19 @@
         window.location.href = target.href;
     }
 
+    // Whether a new sign-in would give a better token than this one. Clusters
+    // before 27.1 can answer 200 with an expired token. Without a refresh token
+    // the grant dies with the access token, so one about to expire is not worth
+    // keeping. tokenExpiryDuration is an absolute epoch-ms expiry.
+    function needsNewSignIn(tokenData) {
+        const expiresAt = tokenData?.tokenExpiryDuration;
+        if (typeof expiresAt !== 'number') {
+            return false;
+        }
+        const minValidityMs = tokenData.refreshToken ? 0 : 12 * 60 * 60 * 1000;
+        return expiresAt - Date.now() <= minValidityMs;
+    }
+
     let oauthFlow;
 
     // Ensure manual section is hidden initially
@@ -58,12 +71,21 @@
             }
         }
 
-        // No usable session on the instance yet (401/403, or the request was
-        // blocked): sign in through SSO, like the embed SDK does. The page
-        // reached on the way back carries no ssoUrl, so this happens at most once.
-        if (oauthFlow.ssoUrl && (!response || response.status === 401 || response.status === 403)) {
+        // gettoken returns the access token + refreshToken + timestamps.
+        let src;
+        if (response?.ok) {
+            const raw = await response.json();
+            src = (raw && raw.data) ? raw.data : raw;
+        }
+
+        // No usable session on the instance yet: sign in through SSO, like the
+        // embed SDK does. That is a 401/403, a blocked request, a 500 (clusters
+        // before 27.1, for a session without an OIDC token) or a dying token.
+        // The page reached on the way back carries no ssoUrl, so this happens at
+        // most once, and whatever token SSO gives is then accepted.
+        if (oauthFlow.ssoUrl && (!response || [401, 403, 500].includes(response.status) || needsNewSignIn(src))) {
             document.getElementById('status').textContent = 'Redirecting you to sign in...';
-            window.location.assign(oauthFlow.ssoUrl);
+            navigateToClient(oauthFlow.ssoUrl);
             return;
         }
         
@@ -166,10 +188,7 @@
             }
         }
         
-        const raw = await response.json();
-        // gettoken returns the access token + refreshToken + timestamps. Normalize
-        // to the { data: { token, ... } } shape /store-token expects.
-        const src = (raw && raw.data) ? raw.data : raw;
+        // Normalize to the { data: { token, ... } } shape /store-token expects.
         if (!src || !src.token) {
             // Fail loudly at login rather than storing an undefined token and
             // failing opaquely on the first tool call.
