@@ -672,9 +672,7 @@ export class MCPServer extends BaseMCPServer {
 			await this.ensureSessionInfo();
 			if (!this.canCreateLiveboards()) {
 				return this.createErrorResponse(
-					"You do not have permission to create or edit Liveboards in ThoughtSpot. This " +
-						'requires the "Can create and edit Liveboards" privilege. Ask a ThoughtSpot ' +
-						"administrator to grant it.",
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
 					`${name} rejected: missing Liveboard creation privilege`,
 				);
 			}

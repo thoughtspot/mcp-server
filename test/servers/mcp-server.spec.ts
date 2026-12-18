@@ -805,7 +805,7 @@ describe("MCP Server", () => {
 
 				expect(result.isError).toBe(true);
 				expect((result.content as any[])[0].text).toContain(
-					"do not have permission to create or edit Liveboards",
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
 				);
 			},
 		);
