@@ -46,10 +46,26 @@
         
         document.getElementById('status').textContent = 'Retrieving authentication token...';
         
-        const response = await fetch(tokenUrl.toString(), {
-            method: 'GET',
-            credentials: 'include'
-        });
+        let response;
+        try {
+            response = await fetch(tokenUrl.toString(), {
+                method: 'GET',
+                credentials: 'include'
+            });
+        } catch (error) {
+            if (!oauthFlow.ssoUrl) {
+                throw error;
+            }
+        }
+
+        // No usable session on the instance yet (401/403, or the request was
+        // blocked): sign in through SSO, like the embed SDK does. The page
+        // reached on the way back carries no ssoUrl, so this happens at most once.
+        if (oauthFlow.ssoUrl && (!response || response.status === 401 || response.status === 403)) {
+            document.getElementById('status').textContent = 'Redirecting you to sign in...';
+            navigateToClient(oauthFlow.ssoUrl);
+            return;
+        }
         
         if (!response.ok) {
             if (response.status === 401) {

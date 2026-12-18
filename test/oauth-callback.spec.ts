@@ -144,6 +144,79 @@ describe("OAuth callback page", () => {
 		expect(location.replace).not.toHaveBeenCalled();
 	});
 
+	describe("with an SSO fallback", () => {
+		const SSO_URL = `${INSTANCE_URL}/callosum/v1/saml/login?targetURLPath=x`;
+		const withSso = JSON.stringify({
+			state: STATE_ID,
+			instanceUrl: INSTANCE_URL,
+			ssoUrl: SSO_URL,
+		});
+
+		it("uses the existing cluster session without going to SSO", async () => {
+			const { location, storeTokenCalls } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => json(TOKEN),
+			});
+
+			expect(storeTokenCalls).toHaveLength(1);
+			expect(location.href).toBe("https://client.example.com/oauth?code=1");
+		});
+
+		it("goes to SSO on a 401 instead of the manual token screen", async () => {
+			const { location, storeTokenCalls, elements } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => new Response("", { status: 401 }),
+			});
+
+			expect(location.href).toBe(SSO_URL);
+			expect(storeTokenCalls).toHaveLength(0);
+			expect(elements["manual-token-section"].style.display).toBe("none");
+		});
+
+		it("goes to SSO on a 403 (session without an OIDC token)", async () => {
+			const { location } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => new Response("", { status: 403 }),
+			});
+
+			expect(location.href).toBe(SSO_URL);
+		});
+
+		it("shows a server error instead of going to SSO", async () => {
+			const { location, elements } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => new Response("boom", { status: 500 }),
+			});
+
+			expect(location.href).not.toBe(SSO_URL);
+			expect(elements.status.textContent).toContain("Status: 500");
+		});
+
+		it("refuses an SSO URL with an unsafe scheme", async () => {
+			const { location } = await runCallbackPage({
+				oauthFlowJson: JSON.stringify({
+					state: STATE_ID,
+					instanceUrl: INSTANCE_URL,
+					ssoUrl: "javascript:alert(1)",
+				}),
+				gettoken: () => new Response("", { status: 401 }),
+			});
+
+			expect(location.href).not.toContain("javascript:");
+		});
+
+		it("goes to SSO when the token request fails", async () => {
+			const { location } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => {
+					throw new TypeError("Failed to fetch");
+				},
+			});
+
+			expect(location.href).toBe(SSO_URL);
+		});
+	});
+
 	it("shows the manual token screen on a 401", async () => {
 		const { location, storeTokenCalls, elements } = await runCallbackPage({
 			gettoken: () => new Response("", { status: 401 }),
