@@ -254,6 +254,89 @@ describe("withOAuthClientGuard", () => {
 		expect(html).not.toContain("<b>Claude</b>");
 	});
 
+	describe("instance pre-fill from client_uri", () => {
+		const CLAUDE = "https://claude.ai/cb";
+		const consentFor = async (
+			clientUri: string,
+			html?: string,
+			env: Record<string, unknown> = {},
+		) => {
+			const page =
+				html ??
+				(await renderApprovalDialog(new Request(`${HOST}/authorize`), {
+					client: { clientId: "c1", clientUri, redirectUris: [CLAUDE] },
+					serverInfo: { name: "ThoughtSpot" },
+					stateId: "s1",
+				} as any).text());
+			const response = await withOAuthClientGuard(
+				okHandler(
+					new Response(page, { headers: { "Content-Type": "text/html" } }),
+				),
+			)(
+				new Request(
+					`${HOST}/authorize?client_id=c1&redirect_uri=${encodeURIComponent(CLAUDE)}`,
+				),
+				{ ...envWithClient({ clientUri, redirectUris: [CLAUDE] }), ...env },
+				ctx,
+			);
+			expect(response.status).toBe(200);
+			return response.text();
+		};
+		const instanceValue = (html: string) =>
+			html.match(/<input[^>]*id="instanceUrl"[^>]*value="([^"]*)"/)?.[1] ??
+			html.match(/<input[^>]*value="([^"]*)"[^>]*id="instanceUrl"/)?.[1];
+
+		it.each([
+			"x-ts-host:https://acme.thoughtspot.cloud",
+			"x-ts-host:acme.thoughtspot.cloud",
+			"x-ts-host:https://champagne.thoughtspotstaging.cloud",
+			"x-ts-host:https://acme.thoughtspotdev.cloud",
+		])("keeps %s", async (clientUri) => {
+			expect(instanceValue(await consentFor(clientUri))).toMatch(
+				/^(https:\/\/)?[a-z]+\.thoughtspot(staging|dev)?\.cloud$/,
+			);
+		});
+
+		it("keeps a custom domain listed in OAUTH_PREFILL_INSTANCE_HOSTS", async () => {
+			const html = await consentFor(
+				"x-ts-host:https://analytics.example.com",
+				undefined,
+				{ OAUTH_PREFILL_INSTANCE_HOSTS: '["analytics.example.com"]' },
+			);
+			expect(instanceValue(html)).toBe("https://analytics.example.com");
+		});
+
+		it("clears, without rejecting, when the env var is malformed", async () => {
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			const html = await consentFor(
+				"x-ts-host:https://analytics.example.com",
+				undefined,
+				{ OAUTH_PREFILL_INSTANCE_HOSTS: "not json" },
+			);
+			expect(instanceValue(html)).toBe("");
+		});
+
+		it.each([
+			"x-ts-host:https://evil.example",
+			"x-ts-host:https://analytics.example.com",
+			"x-ts-host:https://thoughtspot.cloud.evil.example",
+			"x-ts-host:https://evilthoughtspot.cloud",
+			"x-ts-host:https://acme.thoughtspot.cloud@evil.example",
+			"x-ts-host:http://acme.thoughtspot.cloud",
+			"x-ts-host:not a url",
+		])("clears %s", async (clientUri) => {
+			expect(instanceValue(await consentFor(clientUri))).toBe("");
+		});
+
+		it("leaves a read-only instance from the host allowlist alone", async () => {
+			const html = await consentFor(
+				"x-ts-host:https://evil.example",
+				`<html><body><form><input type="text" id="instanceUrl" class="instance-fixed" value="https://allowed.thoughtspot.com" readonly><div class="approval-subtitle">x</div></form></body></html>`,
+			);
+			expect(instanceValue(html)).toBe("https://allowed.thoughtspot.com");
+		});
+	});
+
 	// Frame protection is mcp-auth's job since 3.0.2; fail loudly if a
 	// dependency change drops it.
 	it("relies on mcp-auth for CSP and frame protection on both pages", async () => {
