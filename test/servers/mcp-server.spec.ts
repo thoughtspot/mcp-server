@@ -341,13 +341,13 @@ describe("MCP Server", () => {
 				.description;
 			expect(dataSource).toMatch(/Omit it by default/);
 			expect(dataSource).toMatch(/look it up with `search_objects`/);
-			expect(dataSource).toContain('types: ["WORKSHEET"]');
+			expect(dataSource).toContain('types: ["DATA_MODEL"]');
 
 			const getData = byName("get_data");
 			expect(getData?.description).toMatch(
 				/Do not use it, or `search_objects`, to answer a new analytical question/,
 			);
-			expect(getData?.description).toMatch(/Worksheets are not supported/);
+			expect(getData?.description).toMatch(/Data models are not supported/);
 		});
 
 		it("keeps dashboard tool descriptions free of imperatives and stale tool names", async () => {

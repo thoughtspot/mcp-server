@@ -110,6 +110,8 @@ export interface AnswerMessage extends BaseMessage {
 	answer_data_source_id: string;
 	answer_query: string;
 	iframe_url: string;
+	// Set when the agent picked the data source itself (auto mode)
+	answer_data_source_name?: string;
 }
 
 export type Message = TextMessage | QuestionMessage | AnswerMessage;

@@ -105,6 +105,8 @@ export const processSpotter3EventStream = async (
 		span.setAttribute("conversation_id", conversationId);
 		let nTextMessagesParsed = 0;
 		let nAnswerMessagesParsed = 0;
+		// Auto mode: data source id -> name, from search_datasets candidates
+		const dataSourceNames = new Map<string, string>();
 		let nMessagesIgnored = 0;
 		let spanHasError = false;
 
@@ -236,6 +238,11 @@ export const processSpotter3EventStream = async (
 								answer_id: buildAnswerId(conversationId, item),
 								answer_title: item.metadata?.title,
 								answer_data_source_id: item.metadata?.worksheet_id,
+								...(dataSourceNames.has(item.metadata?.worksheet_id) && {
+									answer_data_source_name: dataSourceNames.get(
+										item.metadata.worksheet_id,
+									),
+								}),
 								answer_query: item.metadata?.sage_query,
 								// An answer without metadata has no session to embed
 								...(!suppressIframes &&
@@ -272,9 +279,15 @@ export const processSpotter3EventStream = async (
 								type: "step_notification",
 								text: item.metadata.tool_title,
 							});
+						} else if (item.type === "search_datasets") {
+							for (const ds of item.metadata?.data_sources ?? []) {
+								if (ds?.worksheet_id && ds?.worksheet_name) {
+									dataSourceNames.set(ds.worksheet_id, ds.worksheet_name);
+								}
+							}
+							nMessagesIgnored++;
 						} else if (
 							item.type === "ack" ||
-							item.type === "search_datasets" ||
 							item.type === "file" ||
 							item.type === "conv_title"
 						) {
@@ -401,6 +414,8 @@ interface SpotterXEvent {
 	content?: { parts?: SpotterXEventPart[] };
 	error_code?: string;
 	error_message?: string;
+	// Agent state changes. `worksheet_names` maps data source id -> name
+	actions?: { state_delta?: { worksheet_names?: Record<string, string> } };
 	custom_metadata?: {
 		__ba_error?: { display_message?: string };
 		// Marks where the agent presents a tool call's result (e.g. an answer) in its
@@ -525,6 +540,8 @@ export const processSpotterXEventStream = async (
 		const seenThinkingAnswers = new Map<string, RawMessage>();
 		// Keep track of tool call IDs we already sent a step notification for
 		const seenToolCallIds = new Set<string>();
+		// Data source id -> name, from the agent's state as it searches data sources
+		const dataSourceNames = new Map<string, string>();
 
 		try {
 			const decoder = new TextDecoder();
@@ -609,6 +626,14 @@ export const processSpotterXEventStream = async (
 
 					// Handle errors: either a stream-level error or an agent error on the event
 					const event = item?.result?.event ?? item?.result?.raw_event;
+					const worksheetNames =
+						event?.actions?.state_delta?.worksheet_names ??
+						item?.result?.raw_event?.actions?.state_delta?.worksheet_names;
+					for (const [id, name] of Object.entries(worksheetNames ?? {})) {
+						if (typeof name === "string" && name) {
+							dataSourceNames.set(id, name);
+						}
+					}
 					if (
 						item?.result?.error ||
 						event?.error_code ||
@@ -758,6 +783,12 @@ export const processSpotterXEventStream = async (
 								}),
 								answer_title: nlsAnswer.title,
 								answer_data_source_id: nlsAnswer.worksheet_id,
+								...(nlsAnswer.worksheet_id &&
+									dataSourceNames.has(nlsAnswer.worksheet_id) && {
+										answer_data_source_name: dataSourceNames.get(
+											nlsAnswer.worksheet_id,
+										),
+									}),
 								answer_query: nlsAnswer.sage_query,
 								...(!suppressIframes && {
 									iframe_url: buildAnswerIframeUrl(instanceUrl, nlsAnswer, {

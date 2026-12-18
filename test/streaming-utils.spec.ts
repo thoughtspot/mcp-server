@@ -1241,6 +1241,69 @@ describe("suppress-iframes", () => {
 	});
 });
 
+describe("processSpotter3EventStream — data source names", () => {
+	beforeEach(() => {
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	async function run(items: unknown[]) {
+		const storage = makeMockStorage();
+		await processSpotter3EventStream(
+			INSTANCE_URL,
+			SpotterResponseFormat.SIMPLIFIED,
+			CONV_ID,
+			makeReader([`data: ${JSON.stringify(items)}\n`]),
+			storage.appendMessages,
+		);
+		return storage.appendMessages.mock.calls.flatMap(
+			(call: any) => call[1],
+		) as any[];
+	}
+
+	it("names the data source of an answer from earlier search_datasets candidates", async () => {
+		const messages = await run([
+			{
+				type: "search_datasets",
+				metadata: {
+					data_sources: [
+						{ worksheet_id: "ws-1", worksheet_name: "Sales" },
+						{ worksheet_id: "ws-2" },
+						null,
+					],
+				},
+			},
+			{
+				id: "msg-1",
+				type: "answer",
+				metadata: { session_id: "s1", gen_no: 1, worksheet_id: "ws-1" },
+			},
+			{
+				id: "msg-2",
+				type: "answer",
+				metadata: { session_id: "s2", gen_no: 1, worksheet_id: "ws-2" },
+			},
+		]);
+
+		expect(messages).toHaveLength(2);
+		expect(messages[0]).toMatchObject({
+			answer_data_source_id: "ws-1",
+			answer_data_source_name: "Sales",
+		});
+		expect(messages[1].answer_data_source_id).toBe("ws-2");
+		expect(messages[1]).not.toHaveProperty("answer_data_source_name");
+	});
+
+	it("handles a search_datasets event with no candidates", async () => {
+		const messages = await run([{ type: "search_datasets" }]);
+
+		expect(messages).toEqual([]);
+	});
+});
+
 describe("processSpotterXEventStream", () => {
 	let consoleWarnSpy: ReturnType<typeof vi.spyOn>;
 	let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
@@ -1908,6 +1971,78 @@ describe("processSpotterXEventStream", () => {
 		});
 
 		describe("answers", () => {
+			// Event whose agent state carries data source names, as on search_datasets
+			const withWorksheetNames = (names: Record<string, string>) =>
+				withEvent({
+					author: "spotterx__spotter",
+					actions: { state_delta: { worksheet_names: names } },
+				});
+
+			it("adds the data source name from the agent state to answers", async () => {
+				const storage = makeMockStorage();
+
+				await processSimplified(
+					sse(
+						withWorksheetNames({
+							"worksheet-1": "Retail",
+							"worksheet-2": "GTM",
+						}),
+						withParts([nlsResponsePart("call-1", JSON.stringify(NLS_ANSWER))]),
+						inlineRefMarker("call-1"),
+					),
+					storage,
+				);
+
+				const withName = {
+					...EXPECTED_ANSWER,
+					answer_data_source_name: "Retail",
+				};
+				expect(storedMessages(storage)).toEqual([
+					{ is_thinking: true, ...withName },
+					{ is_thinking: false, ...withName },
+				]);
+			});
+
+			it("reads data source names from a raw_event-only event", async () => {
+				const storage = makeMockStorage();
+
+				await processSimplified(
+					sse(
+						withRawEventOnly({
+							actions: {
+								state_delta: { worksheet_names: { "worksheet-1": "Retail" } },
+							},
+						}),
+						withParts([nlsResponsePart("call-1", JSON.stringify(NLS_ANSWER))]),
+					),
+					storage,
+				);
+
+				expect(storedMessages(storage)).toEqual([
+					{
+						is_thinking: true,
+						...EXPECTED_ANSWER,
+						answer_data_source_name: "Retail",
+					},
+				]);
+			});
+
+			it("omits the name when the answer's data source is not in the agent state", async () => {
+				const storage = makeMockStorage();
+
+				await processSimplified(
+					sse(
+						withWorksheetNames({ "worksheet-2": "GTM" }),
+						withParts([nlsResponsePart("call-1", JSON.stringify(NLS_ANSWER))]),
+					),
+					storage,
+				);
+
+				expect(storedMessages(storage)).toEqual([
+					{ is_thinking: true, ...EXPECTED_ANSWER },
+				]);
+			});
+
 			it("stores a thinking answer from a tool response's nls_answer resource", async () => {
 				const storage = makeMockStorage();
 
