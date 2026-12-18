@@ -2,77 +2,64 @@ import { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { EventStore } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { randomUUID } from 'node:crypto';
 
+type StoredEvent = { streamId: string; message: JSONRPCMessage; size: number; storedAt: number };
+
 /**
- * Simple in-memory implementation of the EventStore interface for resumability
- * This is primarily intended for examples and testing, not for production use
- * where a persistent storage solution would be more appropriate.
+ * In-memory EventStore for resuming after a dropped connection. Keeps at most
+ * `maxBytes` of messages, none older than `maxAgeMs`; the oldest go first.
  */
 export class InMemoryEventStore implements EventStore {
-    private events: Map<string, { streamId: string, message: JSONRPCMessage }> = new Map();
+    // A Map keeps insertion order, so iterating it is oldest-first.
+    private events = new Map<string, StoredEvent>();
+    private totalBytes = 0;
 
-    /**
-     * Generates a unique event ID for a given stream ID
-     */
-    private generateEventId(streamId: string): string {
-        return `${streamId}_${randomUUID()}`;
-    }
+    constructor(private readonly limits: { maxBytes: number; maxAgeMs: number }) {}
 
-    /**
-     * Extracts the stream ID from an event ID
-     */
-    private getStreamIdFromEventId(eventId: string): string {
-        const parts = eventId.split('_');
-        return parts.length > 0 ? parts[0] : '';
-    }
-
-    /**
-     * Stores an event with a generated event ID
-     * Implements EventStore.storeEvent
-     */
     async storeEvent(streamId: string, message: JSONRPCMessage): Promise<string> {
-        const eventId = this.generateEventId(streamId);
-        this.events.set(eventId, { streamId, message });
+        const eventId = `${streamId}_${randomUUID()}`;
+        const size = Buffer.byteLength(JSON.stringify(message));
+        // Too big to keep: still delivered, just not replayable.
+        if (size <= this.limits.maxBytes) {
+            this.events.set(eventId, { streamId, message, size, storedAt: Date.now() });
+            this.totalBytes += size;
+        }
+        this.prune();
         return eventId;
     }
 
-    /**
-     * Replays events that occurred after a specific event ID
-     * Implements EventStore.replayEventsAfter
-     */
     async replayEventsAfter(lastEventId: string,
         { send }: { send: (eventId: string, message: JSONRPCMessage) => Promise<void> }
     ): Promise<string> {
-        if (!lastEventId || !this.events.has(lastEventId)) {
+        this.prune();
+        const last = this.events.get(lastEventId);
+        if (!last) {
             return '';
         }
 
-        // Extract the stream ID from the event ID
-        const streamId = this.getStreamIdFromEventId(lastEventId);
-        if (!streamId) {
-            return '';
-        }
-
-        let foundLastEvent = false;
-
-        // Sort events by eventId for chronological ordering
-        const sortedEvents = [...this.events.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-
-        for (const [eventId, { streamId: eventStreamId, message }] of sortedEvents) {
-            // Only include events from the same stream
-            if (eventStreamId !== streamId) {
+        // Send this stream's events that came after lastEventId, in order.
+        let found = false;
+        for (const [eventId, { streamId, message }] of this.events) {
+            if (streamId !== last.streamId) {
                 continue;
             }
-
-            // Start sending events after we find the lastEventId
-            if (eventId === lastEventId) {
-                foundLastEvent = true;
-                continue;
-            }
-
-            if (foundLastEvent) {
+            if (found) {
                 await send(eventId, message);
+            } else if (eventId === lastEventId) {
+                found = true;
             }
         }
-        return streamId;
+        return last.streamId;
+    }
+
+    // Drop the oldest events until under both limits.
+    private prune(): void {
+        const cutoff = Date.now() - this.limits.maxAgeMs;
+        for (const [eventId, event] of this.events) {
+            if (this.totalBytes <= this.limits.maxBytes && event.storedAt >= cutoff) {
+                break;
+            }
+            this.events.delete(eventId);
+            this.totalBytes -= event.size;
+        }
     }
 }
