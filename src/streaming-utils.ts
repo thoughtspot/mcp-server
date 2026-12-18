@@ -413,6 +413,8 @@ interface SpotterXEvent {
 	content?: { parts?: SpotterXEventPart[] };
 	error_code?: string;
 	error_message?: string;
+	// Agent state changes. `worksheet_names` maps data source id -> name
+	actions?: { state_delta?: { worksheet_names?: Record<string, string> } };
 	custom_metadata?: {
 		__ba_error?: { display_message?: string };
 		// Marks where the agent presents a tool call's result (e.g. an answer) in its
@@ -537,6 +539,8 @@ export const processSpotterXEventStream = async (
 		const seenThinkingAnswers = new Map<string, RawMessage>();
 		// Keep track of tool call IDs we already sent a step notification for
 		const seenToolCallIds = new Set<string>();
+		// Data source id -> name, from the agent's state as it searches data sources
+		const dataSourceNames = new Map<string, string>();
 
 		try {
 			const decoder = new TextDecoder();
@@ -621,6 +625,14 @@ export const processSpotterXEventStream = async (
 
 					// Handle errors: either a stream-level error or an agent error on the event
 					const event = item?.result?.event ?? item?.result?.raw_event;
+					const worksheetNames =
+						event?.actions?.state_delta?.worksheet_names ??
+						item?.result?.raw_event?.actions?.state_delta?.worksheet_names;
+					for (const [id, name] of Object.entries(worksheetNames ?? {})) {
+						if (typeof name === "string" && name) {
+							dataSourceNames.set(id, name);
+						}
+					}
 					if (
 						item?.result?.error ||
 						event?.error_code ||
@@ -770,6 +782,12 @@ export const processSpotterXEventStream = async (
 								}),
 								answer_title: nlsAnswer.title,
 								answer_data_source_id: nlsAnswer.worksheet_id,
+								...(nlsAnswer.worksheet_id &&
+									dataSourceNames.has(nlsAnswer.worksheet_id) && {
+										answer_data_source_name: dataSourceNames.get(
+											nlsAnswer.worksheet_id,
+										),
+									}),
 								answer_query: nlsAnswer.sage_query,
 								...(!suppressIframes && {
 									iframe_url: buildAnswerIframeUrl(instanceUrl, nlsAnswer, {

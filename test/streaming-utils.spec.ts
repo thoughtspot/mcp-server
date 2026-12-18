@@ -1937,6 +1937,78 @@ describe("processSpotterXEventStream", () => {
 		});
 
 		describe("answers", () => {
+			// Event whose agent state carries data source names, as on search_datasets
+			const withWorksheetNames = (names: Record<string, string>) =>
+				withEvent({
+					author: "spotterx__spotter",
+					actions: { state_delta: { worksheet_names: names } },
+				});
+
+			it("adds the data source name from the agent state to answers", async () => {
+				const storage = makeMockStorage();
+
+				await processSimplified(
+					sse(
+						withWorksheetNames({
+							"worksheet-1": "Retail",
+							"worksheet-2": "GTM",
+						}),
+						withParts([nlsResponsePart("call-1", JSON.stringify(NLS_ANSWER))]),
+						inlineRefMarker("call-1"),
+					),
+					storage,
+				);
+
+				const withName = {
+					...EXPECTED_ANSWER,
+					answer_data_source_name: "Retail",
+				};
+				expect(storedMessages(storage)).toEqual([
+					{ is_thinking: true, ...withName },
+					{ is_thinking: false, ...withName },
+				]);
+			});
+
+			it("reads data source names from a raw_event-only event", async () => {
+				const storage = makeMockStorage();
+
+				await processSimplified(
+					sse(
+						withRawEventOnly({
+							actions: {
+								state_delta: { worksheet_names: { "worksheet-1": "Retail" } },
+							},
+						}),
+						withParts([nlsResponsePart("call-1", JSON.stringify(NLS_ANSWER))]),
+					),
+					storage,
+				);
+
+				expect(storedMessages(storage)).toEqual([
+					{
+						is_thinking: true,
+						...EXPECTED_ANSWER,
+						answer_data_source_name: "Retail",
+					},
+				]);
+			});
+
+			it("omits the name when the answer's data source is not in the agent state", async () => {
+				const storage = makeMockStorage();
+
+				await processSimplified(
+					sse(
+						withWorksheetNames({ "worksheet-2": "GTM" }),
+						withParts([nlsResponsePart("call-1", JSON.stringify(NLS_ANSWER))]),
+					),
+					storage,
+				);
+
+				expect(storedMessages(storage)).toEqual([
+					{ is_thinking: true, ...EXPECTED_ANSWER },
+				]);
+			});
+
 			it("stores a thinking answer from a tool response's nls_answer resource", async () => {
 				const storage = makeMockStorage();
 
