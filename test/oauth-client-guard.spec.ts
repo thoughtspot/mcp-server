@@ -35,6 +35,7 @@ describe("isSafeRedirectUri", () => {
 		"https://claude.ai/api/mcp/auth_callback",
 		"http://127.0.0.1:33418/callback",
 		"http://localhost:6274/callback",
+		"http://[::1]:6274/callback",
 		"cursor://anysphere.cursor-retrieval/oauth/callback",
 	])("accepts %s", (uri) => {
 		expect(isSafeRedirectUri(uri)).toBe(true);

@@ -21,6 +21,7 @@ describe("isApprovedRedirect", () => {
 		"http://localhost:6274/callback",
 		"https://localhost/callback",
 		"http://127.0.0.1:33418/",
+		"http://[::1]:33418/",
 	])("approves %s", (uri) => {
 		expect(isApprovedRedirect(uri, allowlist)).toBe(true);
 	});
@@ -41,6 +42,9 @@ describe("isApprovedRedirect", () => {
 		"ftp://localhost/cb",
 		"claude://evil/cb",
 		"unknownapp://claude.ai/cb",
+		"https://claude.ai/cb#frag",
+		"https://claude.ai/cb#",
+		"http://localhost:6274/callback#x",
 	])("refuses %s", (uri) => {
 		expect(isApprovedRedirect(uri, allowlist)).toBe(false);
 	});

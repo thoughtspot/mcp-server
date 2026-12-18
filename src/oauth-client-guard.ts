@@ -3,6 +3,7 @@ import {
 	type RedirectAllowlist,
 	getRedirectAllowlist,
 	isApprovedRedirect,
+	isLoopbackHost,
 	isLoopbackRedirect,
 } from "./redirect-allowlist";
 import { PUBLIC_ROUTES } from "./routes";
@@ -53,7 +54,7 @@ export function isSafeRedirectUri(uri: unknown): boolean {
 		return false;
 	}
 	if (parsed.protocol === "http:") {
-		return parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+		return isLoopbackHost(parsed.hostname);
 	}
 	return !BLOCKED_REDIRECT_SCHEMES.has(parsed.protocol);
 }

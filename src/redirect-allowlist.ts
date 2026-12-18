@@ -24,8 +24,9 @@ const DEFAULT_ALLOWED_REDIRECTS: readonly string[] = [
 	"agent.thoughtspot.app",
 ];
 
-// A code sent here stays on the user's own computer.
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
+// A code sent here stays on the user's own computer. URL.hostname keeps the
+// brackets around an IPv6 address.
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 const BARE_HOST = /^[a-z0-9.-]+(:\d+)?$/i;
 
@@ -108,11 +109,15 @@ export function getRedirectAllowlist(
 	return [...DEFAULT_ALLOWLIST, ...parsed.map(parseEntry)];
 }
 
+export function isLoopbackHost(hostname: string): boolean {
+	return LOOPBACK_HOSTS.has(hostname);
+}
+
 export function isLoopbackRedirect(uri: string): boolean {
 	const url = new URL(uri);
 	return (
 		(url.protocol === "http:" || url.protocol === "https:") &&
-		LOOPBACK_HOSTS.has(url.hostname)
+		isLoopbackHost(url.hostname)
 	);
 }
 
@@ -121,6 +126,11 @@ export function isApprovedRedirect(
 	uri: string,
 	allowlist: RedirectAllowlist,
 ): boolean {
+	// RFC 6749 section 3.1.2: a redirection endpoint must not include a
+	// fragment. URL.hash is empty for a bare "#", so test the raw string.
+	if (uri.includes("#")) {
+		return false;
+	}
 	if (isLoopbackRedirect(uri)) {
 		return true;
 	}
