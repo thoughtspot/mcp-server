@@ -28,6 +28,7 @@ const SESSION_IDLE_TTL_MS = envInt("MCP_SESSION_IDLE_TTL_MS", 60 * 60 * 1000); /
 const SESSION_SWEEP_INTERVAL_MS = envInt("MCP_SESSION_SWEEP_INTERVAL_MS", 60 * 1000); // 1 minute
 const EVENT_STORE_MAX_BYTES = envInt("MCP_EVENT_STORE_MAX_BYTES", 256 * 1024); // 256 KB per session
 const EVENT_REPLAY_WINDOW_MS = envInt("MCP_EVENT_REPLAY_WINDOW_MS", 5 * 60 * 1000); // 5 minutes
+const MAX_PENDING_TOKEN_CHECKS = envInt("MCP_MAX_PENDING_TOKEN_CHECKS", 100); // waiting on ThoughtSpot at once
 
 // Give up on a token check after this and answer 503.
 const TOKEN_CHECK_TIMEOUT_MS = 10 * 1000; // 10 seconds
@@ -62,10 +63,22 @@ const getAccessTokenFromAuthorizationHeader = (authorizationHeader: string) => {
 
 type TokenCheck =
     | { ok: true; userId: string }
-    | { ok: false; reason: "rejected" | "unavailable" };
+    | { ok: false; reason: "rejected" | "unavailable" | "busy" };
+
+const TOKEN_CHECK_FAILURES = {
+    rejected: [401, 'Unauthorized: invalid or expired access token'],
+    unavailable: [503, 'Could not validate the access token with ThoughtSpot, try again later'],
+    busy: [503, 'Too many access tokens being validated, try again shortly'],
+} as const;
+
+// Token checks waiting on ThoughtSpot
+let pendingTokenChecks = 0;
 
 // Asks ThoughtSpot who owns the token. Needed because MCPServer.init() doesn't fail on a bad one.
 const checkToken = async (accessToken: string): Promise<TokenCheck> => {
+    if (pendingTokenChecks >= MAX_PENDING_TOKEN_CHECKS) {
+        return { ok: false, reason: "busy" };
+    }
     // Only instanceUrl + token matter for the preauth check.
     const ctx: ClientContext = {
         instanceUrl: INSTANCE_URL,
@@ -74,6 +87,7 @@ const checkToken = async (accessToken: string): Promise<TokenCheck> => {
         orgId: "",
         userId: "",
     };
+    pendingTokenChecks++;
     try {
         const info = await fetchSessionInfo(ctx, { signal: AbortSignal.timeout(TOKEN_CHECK_TIMEOUT_MS) });
         return info?.userGUID ? { ok: true, userId: info.userGUID } : { ok: false, reason: "rejected" };
@@ -88,6 +102,8 @@ const checkToken = async (accessToken: string): Promise<TokenCheck> => {
             console.error("Token check failed: no usable reply from ThoughtSpot:", error);
         }
         return { ok: false, reason: "unavailable" };
+    } finally {
+        pendingTokenChecks--;
     }
 }
 
@@ -218,10 +234,7 @@ app.all('/mcp', async (req: Request, res: Response) => {
 
             const tokenCheck = await checkToken(accessToken);
             if (!tokenCheck.ok) {
-                // A 401 makes clients sign in again, so only send it when ThoughtSpot refused the token.
-                const [status, message] = tokenCheck.reason === "rejected"
-                    ? [401, 'Unauthorized: invalid or expired access token']
-                    : [503, 'Could not validate the access token with ThoughtSpot, try again later'];
+                const [status, message] = TOKEN_CHECK_FAILURES[tokenCheck.reason];
                 res.status(status).json({
                     jsonrpc: '2.0',
                     error: { code: -32000, message },
