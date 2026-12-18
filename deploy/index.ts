@@ -7,30 +7,30 @@ import { InMemoryEventStore } from './event-store.js';
 import cors from 'cors';
 import { MCPServer } from '../src/servers/mcp-server';
 import { getSessionInfo as fetchSessionInfo } from '../src/services/clients/thoughtspot-client';
-import type { ClientContext } from '../src/services/types';
+import { type ClientContext, ThoughtSpotApiError } from '../src/services/types';
 
 /**
- * This example server demonstrates backwards compatibility with:
- * 2. The Streamable HTTP transport (protocol version 2025-03-26)
- *
- * It maintains a single MCP server instance but exposes two transport options:
- * - /mcp: The new Streamable HTTP endpoint (supports GET/POST/DELETE)
+ * Self-hosted MCP server on /mcp (Streamable HTTP). One MCPServer per session, tied to the
+ * token it started with. Sessions are capped and closed when idle (limits below).
  */
 
-// The ThoughtSpot instance this server is bound to; the startup guard below ensures it's set.
+// URL of the ThoughtSpot instance to connect to. Required: the server won't start without it
 const INSTANCE_URL = process.env.THOUGHTSPOT_INSTANCE_URL as string;
 
-// Limits that keep memory bounded, each overridable via env.
+// Limits, overridable via env. Missing, non-numeric or non-positive values use the default.
 const envInt = (name: string, fallback: number): number => {
     const n = Number(process.env[name]);
     return Number.isFinite(n) && n > 0 ? n : fallback;
 };
 const MAX_SESSIONS = envInt("MCP_MAX_SESSIONS", 1000);
 const MAX_SESSIONS_PER_USER = envInt("MCP_MAX_SESSIONS_PER_USER", 20);
-const SESSION_IDLE_TTL_MS = envInt("MCP_SESSION_IDLE_TTL_MS", 4 * 60 * 60 * 1000); // 4 hours
+const SESSION_IDLE_TTL_MS = envInt("MCP_SESSION_IDLE_TTL_MS", 60 * 60 * 1000); // 1 hour
 const SESSION_SWEEP_INTERVAL_MS = envInt("MCP_SESSION_SWEEP_INTERVAL_MS", 60 * 1000); // 1 minute
 const EVENT_STORE_MAX_BYTES = envInt("MCP_EVENT_STORE_MAX_BYTES", 256 * 1024); // 256 KB per session
 const EVENT_REPLAY_WINDOW_MS = envInt("MCP_EVENT_REPLAY_WINDOW_MS", 5 * 60 * 1000); // 5 minutes
+
+// Give up on a token check after this and answer 503.
+const TOKEN_CHECK_TIMEOUT_MS = 10 * 1000; // 10 seconds
 
 const getServer = async (accessToken: string) => {
     const server = new MCPServer({
@@ -60,9 +60,12 @@ const getAccessTokenFromAuthorizationHeader = (authorizationHeader: string) => {
     return accessToken;
 }
 
-// The token's user ID, or undefined if the token is invalid. Check this before creating
-// a session: MCPServer.init() ignores auth failures.
-const getTokenUserId = async (accessToken: string): Promise<string | undefined> => {
+type TokenCheck =
+    | { ok: true; userId: string }
+    | { ok: false; reason: "rejected" | "unavailable" };
+
+// Asks ThoughtSpot who owns the token. Needed because MCPServer.init() doesn't fail on a bad one.
+const checkToken = async (accessToken: string): Promise<TokenCheck> => {
     // Only instanceUrl + token matter for the preauth check.
     const ctx: ClientContext = {
         instanceUrl: INSTANCE_URL,
@@ -72,11 +75,19 @@ const getTokenUserId = async (accessToken: string): Promise<string | undefined> 
         userId: "",
     };
     try {
-        const info = await fetchSessionInfo(ctx);
-        return info?.userGUID || undefined;
+        const info = await fetchSessionInfo(ctx, { signal: AbortSignal.timeout(TOKEN_CHECK_TIMEOUT_MS) });
+        return info?.userGUID ? { ok: true, userId: info.userGUID } : { ok: false, reason: "rejected" };
     } catch (error) {
-        console.error("Access token validation failed:", error);
-        return undefined;
+        if (error instanceof ThoughtSpotApiError) {
+            if (error.status === 401 || error.status === 403) {
+                return { ok: false, reason: "rejected" };
+            }
+            // Status only: the error also holds ThoughtSpot's response body.
+            console.error(`Token check failed: ThoughtSpot returned status ${error.status}`);
+        } else {
+            console.error("Token check failed: no usable reply from ThoughtSpot:", error);
+        }
+        return { ok: false, reason: "unavailable" };
     }
 }
 
@@ -91,10 +102,11 @@ app.use(cors({
     exposedHeaders: ['Mcp-Session-Id']
 }));
 
-// Store transports by session ID
+// Each session's MCP connection (its transport), keyed by session ID. A session is added
+// only once its initialize request succeeds; `sessions` below also has ones still starting.
 const transports: Record<string, StreamableHTTPServerTransport | SSEServerTransport> = {};
 
-// Owner, token hash and last-seen time of every session, including ones still starting up.
+// Every session, including ones still starting: owner, token hash, last request time.
 const sessions = new Map<string, { userId: string; tokenHash: Buffer; lastSeen: number }>();
 const touchSession = (sessionId: string): void => {
     const session = sessions.get(sessionId);
@@ -110,10 +122,10 @@ const tokenMatchesSession = (sessionId: string, authorizationHeader: string | un
     return Boolean(session && token && timingSafeEqual(session.tokenHash, hashToken(token)));
 };
 
-// Log only a prefix of a session ID, never the full value.
+// Short session ID for logs.
 const sessionPrefix = (sessionId: string): string => `${sessionId.slice(0, 8)}…`;
 
-// A user's session count, and their least recently used session that has finished starting.
+// Counts a user's sessions and picks the longest-idle one to close if they're at the limit.
 const getUserSessions = (userId: string): { count: number; leastRecentlyUsed?: string } => {
     let count = 0;
     let leastRecentlyUsed: string | undefined;
@@ -129,7 +141,7 @@ const getUserSessions = (userId: string): { count: number; leastRecentlyUsed?: s
     return { count, leastRecentlyUsed };
 };
 
-// Close and forget a session. It leaves both maps right away, before the close finishes.
+// Removes the session from both maps immediately, then closes it.
 const dropSession = async (sessionId: string): Promise<void> => {
     const transport = transports[sessionId];
     delete transports[sessionId];
@@ -160,15 +172,14 @@ setInterval(() => {
 app.all('/mcp', async (req: Request, res: Response) => {
     console.log(`Received ${req.method} request to /mcp`);
 
-    // Slot reserved for a new session; released in `finally` if setup fails.
+    // A new session's reserved slot; the finally block frees it if the session never starts.
     let reservedSessionId: string | undefined;
     try {
         // Check for existing session ID
         const sessionId = req.headers['mcp-session-id'] as string | undefined;
         let transport: StreamableHTTPServerTransport;
 
-        // Every request must carry the token its session was created with; a missing or
-        // different token is treated like an unknown session (404 below).
+        // Requests must carry the session's original token; otherwise 404 below.
         if (sessionId && transports[sessionId] && tokenMatchesSession(sessionId, req.headers['authorization'])) {
             // Check if the transport is of the correct type
             const existingTransport = transports[sessionId];
@@ -205,26 +216,27 @@ app.all('/mcp', async (req: Request, res: Response) => {
                 return;
             }
 
-            const userId = await getTokenUserId(accessToken);
-            if (!userId) {
-                res.status(401).json({
+            const tokenCheck = await checkToken(accessToken);
+            if (!tokenCheck.ok) {
+                // A 401 makes clients sign in again, so only send it when ThoughtSpot refused the token.
+                const [status, message] = tokenCheck.reason === "rejected"
+                    ? [401, 'Unauthorized: invalid or expired access token']
+                    : [503, 'Could not validate the access token with ThoughtSpot, try again later'];
+                res.status(status).json({
                     jsonrpc: '2.0',
-                    error: {
-                        code: -32000,
-                        message: 'Unauthorized: invalid or expired access token',
-                    },
+                    error: { code: -32000, message },
                     id: null,
                 });
                 return;
             }
+            const { userId } = tokenCheck;
 
-            // No await between checking the limits and reserving a slot, so concurrent
-            // requests can't all get past the checks at once.
+            // No await from here to sessions.set(), so concurrent requests can't all pass the limits.
             const { count, leastRecentlyUsed } = getUserSessions(userId);
             if (count >= MAX_SESSIONS_PER_USER) {
-                // At the per-user limit: make room by closing the user's least recently used session.
+                // At the per-user limit: close their least recently used session.
                 if (!leastRecentlyUsed) {
-                    // All of the user's sessions are still starting; nothing to close yet.
+                    // All still starting, so none to close yet.
                     res.status(429).json({
                         jsonrpc: '2.0',
                         error: {
@@ -267,7 +279,7 @@ app.all('/mcp', async (req: Request, res: Response) => {
                 }
             });
 
-            // Set up onclose handler to clean up transport when closed
+            // When the transport closes, forget the session in both maps.
             transport.onclose = () => {
                 const sid = transport.sessionId;
                 if (sid && transports[sid]) {
@@ -281,8 +293,7 @@ app.all('/mcp', async (req: Request, res: Response) => {
             const server = await getServer(accessToken);
             await server.connect(transport);
         } else if (sessionId) {
-            // Unknown or expired session, or the wrong token for it. Per the MCP spec, 404 tells
-            // the client to start a new one.
+            // Unknown, closed or evicted session, or wrong token. A 404 tells the client to start over.
             res.status(404).json({
                 jsonrpc: '2.0',
                 error: {
@@ -293,7 +304,7 @@ app.all('/mcp', async (req: Request, res: Response) => {
             });
             return;
         } else {
-            // Invalid request - no session ID or not initialization request
+            // No session and not an initialize. The Dockerfile HEALTHCHECK relies on this 400.
             res.status(400).json({
                 jsonrpc: '2.0',
                 error: {
