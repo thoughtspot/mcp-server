@@ -741,7 +741,7 @@ describe("MCP Server", () => {
 			},
 		);
 
-		it("hides create and modify from a user without CAN_CREATE_LIVEBOARD under RBAC v2", async () => {
+		it("hides all dashboard tools from a user without CAN_CREATE_LIVEBOARD under RBAC v2", async () => {
 			const tools = await dashboardTools(
 				await serverWith(
 					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
@@ -749,8 +749,7 @@ describe("MCP Server", () => {
 				),
 			);
 
-			// Reading a task's status creates nothing, so it stays.
-			expect(tools.map((t) => t.name)).toEqual(["get_dashboard_status"]);
+			expect(tools).toEqual([]);
 		});
 
 		it.each(["CAN_CREATE_LIVEBOARD", "ADMINISTRATION"])(
@@ -783,7 +782,7 @@ describe("MCP Server", () => {
 				),
 			);
 
-			expect(tools.map((t) => t.name)).toEqual(["get_dashboard_status"]);
+			expect(tools).toEqual([]);
 		});
 
 		it.each([
@@ -792,6 +791,7 @@ describe("MCP Server", () => {
 				"modify_dashboard",
 				{ dashboard_id: "lb-1", instructions: "add a chart" },
 			],
+			["get_dashboard_status", { task_id: "task-1" }],
 		])(
 			"rejects a %s call from a user without CAN_CREATE_LIVEBOARD",
 			async (toolName, args) => {

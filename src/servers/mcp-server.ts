@@ -78,7 +78,7 @@ import {
 	GetModelUpdatesInputSchema,
 	GetRelevantQuestionsSchema,
 	GetSessionUpdatesInputSchema,
-	LIVEBOARD_WRITE_TOOL_NAMES,
+	LIVEBOARD_TOOL_NAMES,
 	MODEL_TOOL_NAMES,
 	ModifyDashboardInputSchema,
 	SPOTTERVIZ_ONLY_TOOL_NAMES,
@@ -543,11 +543,9 @@ export class MCPServer extends BaseMCPServer {
 				);
 		}
 
-		// Users who cannot create Liveboards get no tools that would create or edit one.
+		// Users who cannot create Liveboards get none of the dashboard tools.
 		if (!this.canCreateLiveboards()) {
-			tools = tools.filter(
-				(tool) => !LIVEBOARD_WRITE_TOOL_NAMES.includes(tool.name),
-			);
+			tools = tools.filter((tool) => !LIVEBOARD_TOOL_NAMES.includes(tool.name));
 		}
 
 		return { tools };
@@ -670,15 +668,9 @@ export class MCPServer extends BaseMCPServer {
 
 		// Same reasoning for the dashboard tools: re-check the SpotterViz setting and the Liveboard
 		// privilege on every call, since a cached tool list can predate either change.
-		if (
-			name === ToolName.CreateDashboard ||
-			SPOTTERVIZ_ONLY_TOOL_NAMES.includes(name)
-		) {
+		if (LIVEBOARD_TOOL_NAMES.includes(name)) {
 			await this.ensureSessionInfo();
-			if (
-				LIVEBOARD_WRITE_TOOL_NAMES.includes(name) &&
-				!this.canCreateLiveboards()
-			) {
+			if (!this.canCreateLiveboards()) {
 				return this.createErrorResponse(
 					"You do not have permission to create or edit Liveboards in ThoughtSpot. This " +
 						'requires the "Can create and edit Liveboards" privilege. Ask a ThoughtSpot ' +

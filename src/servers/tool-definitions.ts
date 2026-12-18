@@ -711,10 +711,14 @@ export enum ToolName {
  * The Spotter Model tools. They all create or edit data models, so they are offered and accepted
  * as a group, gated on the user's data-modeling privileges.
  */
-/** Tools that create or edit a Liveboard, gated by the Liveboard creation privilege. */
-export const LIVEBOARD_WRITE_TOOL_NAMES: string[] = [
+/**
+ * The dashboard tools, gated by the Liveboard creation privilege. get_dashboard_status only reads,
+ * but it exists to follow create_dashboard and modify_dashboard, so it goes with them.
+ */
+export const LIVEBOARD_TOOL_NAMES: string[] = [
 	ToolName.CreateDashboard,
 	ToolName.ModifyDashboard,
+	ToolName.GetDashboardStatus,
 ];
 
 /** Tools that only exist with SpotterViz; hidden when the org has it turned off. */
