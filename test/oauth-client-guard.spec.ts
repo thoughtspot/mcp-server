@@ -256,7 +256,11 @@ describe("withOAuthClientGuard", () => {
 
 	describe("instance pre-fill from client_uri", () => {
 		const CLAUDE = "https://claude.ai/cb";
-		const consentFor = async (clientUri: string, html?: string) => {
+		const consentFor = async (
+			clientUri: string,
+			html?: string,
+			env: Record<string, unknown> = {},
+		) => {
 			const page =
 				html ??
 				(await renderApprovalDialog(new Request(`${HOST}/authorize`), {
@@ -272,9 +276,10 @@ describe("withOAuthClientGuard", () => {
 				new Request(
 					`${HOST}/authorize?client_id=c1&redirect_uri=${encodeURIComponent(CLAUDE)}`,
 				),
-				envWithClient({ clientUri, redirectUris: [CLAUDE] }),
+				{ ...envWithClient({ clientUri, redirectUris: [CLAUDE] }), ...env },
 				ctx,
 			);
+			expect(response.status).toBe(200);
 			return response.text();
 		};
 		const instanceValue = (html: string) =>
@@ -285,14 +290,35 @@ describe("withOAuthClientGuard", () => {
 			"x-ts-host:https://acme.thoughtspot.cloud",
 			"x-ts-host:acme.thoughtspot.cloud",
 			"x-ts-host:https://champagne.thoughtspotstaging.cloud",
+			"x-ts-host:https://acme.thoughtspotdev.cloud",
 		])("keeps %s", async (clientUri) => {
 			expect(instanceValue(await consentFor(clientUri))).toMatch(
-				/acme\.thoughtspot\.cloud|champagne\.thoughtspotstaging\.cloud/,
+				/^(https:\/\/)?[a-z]+\.thoughtspot(staging|dev)?\.cloud$/,
 			);
+		});
+
+		it("keeps a custom domain listed in OAUTH_PREFILL_INSTANCE_HOSTS", async () => {
+			const html = await consentFor(
+				"x-ts-host:https://analytics.example.com",
+				undefined,
+				{ OAUTH_PREFILL_INSTANCE_HOSTS: '["analytics.example.com"]' },
+			);
+			expect(instanceValue(html)).toBe("https://analytics.example.com");
+		});
+
+		it("clears, without rejecting, when the env var is malformed", async () => {
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			const html = await consentFor(
+				"x-ts-host:https://analytics.example.com",
+				undefined,
+				{ OAUTH_PREFILL_INSTANCE_HOSTS: "not json" },
+			);
+			expect(instanceValue(html)).toBe("");
 		});
 
 		it.each([
 			"x-ts-host:https://evil.example",
+			"x-ts-host:https://analytics.example.com",
 			"x-ts-host:https://thoughtspot.cloud.evil.example",
 			"x-ts-host:https://evilthoughtspot.cloud",
 			"x-ts-host:https://acme.thoughtspot.cloud@evil.example",

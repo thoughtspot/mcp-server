@@ -1,5 +1,5 @@
-import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
 import { escapeHtml, isHtml } from "./html-utils";
+import { isTrustedInstancePrefill } from "./instance-prefill";
 import {
 	type RedirectDenylist,
 	getRedirectDenylist,
@@ -45,13 +45,6 @@ const CONSENT_SUBTITLE_SELECTOR = ".approval-subtitle";
 // allowlist and holds an approved value, so it is left alone.
 const INSTANCE_INPUT_SELECTOR = "input#instanceUrl:not([readonly])";
 
-// Any client can register a client_uri of "x-ts-host:<url>", which mcp-auth
-// pre-fills as the instance the user signs in to. Only ThoughtSpot-run domains
-// are pre-filled; for any other instance the user types it.
-const PREFILL_INSTANCE_DOMAINS = [
-	"thoughtspot.cloud",
-	"thoughtspotstaging.cloud",
-] as const;
 const REDIRECT_BLOCKED_MESSAGE = "This redirect URI is not allowed.";
 
 export function isSafeRedirectUri(uri: unknown): boolean {
@@ -258,28 +251,11 @@ async function loadClient(
 	return kv.get<StoredClient>(`client:${clientId}`, "json");
 }
 
-export function isTrustedInstancePrefill(
-	clientUri: string | undefined,
-): boolean {
-	const match = clientUri?.match(/x-ts-host:(.*)/);
-	if (!match) {
-		return true;
-	}
-	let hostname: string;
-	try {
-		hostname = new URL(validateAndSanitizeUrl(match[1].trim())).hostname;
-	} catch {
-		return false;
-	}
-	return PREFILL_INSTANCE_DOMAINS.some((domain) =>
-		hostname.endsWith(`.${domain}`),
-	);
-}
-
 function showClientOnConsentPage(
 	response: Response,
 	client: StoredClient,
 	redirectUri: string,
+	env: any,
 ): Response {
 	const name = client.clientName?.trim() || "An unnamed application";
 	const target = `<strong>${escapeHtml(describeRedirectTarget(redirectUri))}</strong>`;
@@ -287,7 +263,7 @@ function showClientOnConsentPage(
 		? `an application on this computer (${target})`
 		: target;
 	const notice = `<div class="approval-subtitle">You are granting access to ${destination}. It calls itself <strong>${escapeHtml(name)}</strong>, a name ThoughtSpot has not verified. Continue only if you started this connection.</div>`;
-	const clearPrefill = !isTrustedInstancePrefill(client.clientUri);
+	const clearPrefill = !isTrustedInstancePrefill(client.clientUri, env);
 	return new HTMLRewriter()
 		.on(INSTANCE_INPUT_SELECTOR, {
 			element(element) {
@@ -337,7 +313,7 @@ async function guardAuthorizePage(
 	}
 	const response = await next(request, env, ctx);
 	if (response.ok && isHtml(response)) {
-		return showClientOnConsentPage(response, client, redirectUri);
+		return showClientOnConsentPage(response, client, redirectUri, env);
 	}
 	return response;
 }
