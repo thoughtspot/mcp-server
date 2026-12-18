@@ -97,7 +97,7 @@ async function runCallbackPage({
 			throw new Error(`Unexpected fetch: ${input}`);
 		},
 	);
-	const location = { href, replace: vi.fn(), assign: vi.fn() };
+	const location = { href, replace: vi.fn() };
 	const window = { location, history: {} };
 	const document = {
 		getElementById: element,
@@ -158,7 +158,6 @@ describe("OAuth callback page", () => {
 				gettoken: () => json(TOKEN),
 			});
 
-			expect(location.assign).not.toHaveBeenCalled();
 			expect(storeTokenCalls).toHaveLength(1);
 			expect(location.href).toBe("https://client.example.com/oauth?code=1");
 		});
@@ -169,7 +168,7 @@ describe("OAuth callback page", () => {
 				gettoken: () => new Response("", { status: 401 }),
 			});
 
-			expect(location.assign).toHaveBeenCalledWith(SSO_URL);
+			expect(location.href).toBe(SSO_URL);
 			expect(storeTokenCalls).toHaveLength(0);
 			expect(elements["manual-token-section"].style.display).toBe("none");
 		});
@@ -180,7 +179,7 @@ describe("OAuth callback page", () => {
 				gettoken: () => new Response("", { status: 403 }),
 			});
 
-			expect(location.assign).toHaveBeenCalledWith(SSO_URL);
+			expect(location.href).toBe(SSO_URL);
 		});
 
 		it("shows a server error instead of going to SSO", async () => {
@@ -189,8 +188,21 @@ describe("OAuth callback page", () => {
 				gettoken: () => new Response("boom", { status: 500 }),
 			});
 
-			expect(location.assign).not.toHaveBeenCalled();
+			expect(location.href).not.toBe(SSO_URL);
 			expect(elements.status.textContent).toContain("Status: 500");
+		});
+
+		it("refuses an SSO URL with an unsafe scheme", async () => {
+			const { location } = await runCallbackPage({
+				oauthFlowJson: JSON.stringify({
+					state: STATE_ID,
+					instanceUrl: INSTANCE_URL,
+					ssoUrl: "javascript:alert(1)",
+				}),
+				gettoken: () => new Response("", { status: 401 }),
+			});
+
+			expect(location.href).not.toContain("javascript:");
 		});
 
 		it("goes to SSO when the token request fails", async () => {
@@ -201,7 +213,7 @@ describe("OAuth callback page", () => {
 				},
 			});
 
-			expect(location.assign).toHaveBeenCalledWith(SSO_URL);
+			expect(location.href).toBe(SSO_URL);
 		});
 	});
 

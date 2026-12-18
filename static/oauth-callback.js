@@ -63,7 +63,7 @@
         // reached on the way back carries no ssoUrl, so this happens at most once.
         if (oauthFlow.ssoUrl && (!response || response.status === 401 || response.status === 403)) {
             document.getElementById('status').textContent = 'Redirecting you to sign in...';
-            window.location.assign(oauthFlow.ssoUrl);
+            navigateToClient(oauthFlow.ssoUrl);
             return;
         }
         
