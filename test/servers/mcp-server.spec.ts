@@ -47,6 +47,7 @@ describe("MCP Server", () => {
 					},
 					selfClusterName: "test-cluster",
 					selfClusterId: "test-cluster-123",
+					enableKaiosAgent: true,
 					enableSpotterDataSourceDiscovery: true,
 				},
 				userName: "test-user",
@@ -213,6 +214,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 				}),
@@ -386,6 +388,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: false,
 					},
 					userName: "test-user",
@@ -553,6 +556,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -641,6 +645,171 @@ describe("MCP Server", () => {
 				"should ask the user which",
 			);
 		});
+	});
+
+	describe("Dashboard tool gates (SpotterViz setting, Liveboard privilege)", () => {
+		const DASHBOARD_TOOLS = [
+			"create_dashboard",
+			"modify_dashboard",
+			"get_dashboard_status",
+		];
+
+		// A server whose session reports these org settings and privileges.
+		async function serverWith(
+			configInfo: Record<string, unknown>,
+			privileges: unknown = ["DATADOWNLOADING"],
+		) {
+			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+				getSessionInfo: vi.fn().mockResolvedValue({
+					clusterId: "test-cluster-123",
+					clusterName: "test-cluster",
+					releaseVersion: "10.13.0.cl-110",
+					userGUID: "test-user-123",
+					configInfo: {
+						mixpanelConfig: {
+							devSdkKey: "test-dev-token",
+							prodSdkKey: "test-prod-token",
+							production: false,
+						},
+						selfClusterName: "test-cluster",
+						selfClusterId: "test-cluster-123",
+						...configInfo,
+					},
+					userName: "test-user",
+					currentOrgId: "test-org",
+					privileges,
+				}),
+				searchMetadata: vi.fn().mockResolvedValue([]),
+				instanceUrl: "https://test.thoughtspot.cloud",
+			} as any);
+
+			const testServer = new MCPServer({ props: mockProps, env: {} as any });
+			await testServer.init();
+			return testServer;
+		}
+
+		async function dashboardTools(testServer: MCPServer) {
+			const { listTools } = connect(testServer);
+			const tools = (await listTools()).tools ?? [];
+			return tools.filter((t) => DASHBOARD_TOOLS.includes(t.name));
+		}
+
+		it("offers the SpotterViz dashboard tools when SpotterViz is on", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+			const create = tools.find((t) => t.name === "create_dashboard");
+			expect((create?.inputSchema as any).properties).toHaveProperty(
+				"instructions",
+			);
+		});
+
+		it.each([
+			["off", { enableKaiosAgent: false }],
+			["missing", {}],
+		])(
+			"falls back to the answers-only create_dashboard when SpotterViz is %s",
+			async (_label, configInfo) => {
+				const tools = await dashboardTools(await serverWith(configInfo));
+
+				expect(tools.map((t) => t.name)).toEqual(["create_dashboard"]);
+				const props = (tools[0].inputSchema as any).properties;
+				expect(props).toHaveProperty("answers");
+				expect(props).not.toHaveProperty("instructions");
+				expect(props).not.toHaveProperty("task_id");
+			},
+		);
+
+		it.each(["modify_dashboard", "get_dashboard_status"])(
+			"rejects a %s call when SpotterViz is off",
+			async (toolName) => {
+				const testServer = await serverWith({ enableKaiosAgent: false });
+				const { callTool } = connect(testServer);
+
+				const result = await callTool(toolName, {
+					task_id: "task-1",
+					dashboard_id: "lb-1",
+					instructions: "add a chart",
+				});
+
+				expect(result.isError).toBe(true);
+				const text = (result.content as any[])[0].text;
+				expect(text).toContain("This tool is not available.");
+				// With SpotterViz off it is simply not a path; don't mention it.
+				expect(text).not.toMatch(/spotterviz/i);
+			},
+		);
+
+		it("hides all dashboard tools from a user without CAN_CREATE_LIVEBOARD under RBAC v2", async () => {
+			const tools = await dashboardTools(
+				await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					["DATADOWNLOADING"],
+				),
+			);
+
+			expect(tools).toEqual([]);
+		});
+
+		it.each(["CAN_CREATE_LIVEBOARD", "ADMINISTRATION"])(
+			"offers the dashboard tools under RBAC v2 to a user with %s",
+			async (privilege) => {
+				const tools = await dashboardTools(
+					await serverWith(
+						{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+						[privilege],
+					),
+				);
+
+				expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+			},
+		);
+
+		it("does not gate on the privilege when RBAC v2 is off", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }, []),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+		});
+
+		it("fails closed under RBAC v2 when the privilege list is not loaded", async () => {
+			const tools = await dashboardTools(
+				await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					null,
+				),
+			);
+
+			expect(tools).toEqual([]);
+		});
+
+		it.each([
+			["create_dashboard", { title: "Sales", answers: [] }],
+			[
+				"modify_dashboard",
+				{ dashboard_id: "lb-1", instructions: "add a chart" },
+			],
+			["get_dashboard_status", { task_id: "task-1" }],
+		])(
+			"rejects a %s call from a user without CAN_CREATE_LIVEBOARD",
+			async (toolName, args) => {
+				const testServer = await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					[],
+				);
+				const { callTool } = connect(testServer);
+
+				const result = await callTool(toolName, args);
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toContain(
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
+				);
+			},
+		);
 	});
 
 	describe("Ping Tool", () => {
@@ -1363,6 +1532,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1407,6 +1577,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1455,6 +1626,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1499,6 +1671,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1593,6 +1766,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1672,6 +1846,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1930,6 +2105,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -2010,6 +2186,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -2051,6 +2228,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -2105,6 +2283,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -2149,6 +2328,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -2196,6 +2376,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: discovery,
 					},
 					userName: "test-user",
@@ -2294,6 +2475,7 @@ describe("MCP Server", () => {
 							},
 							selfClusterName: "test-cluster",
 							selfClusterId: "test-cluster-123",
+							enableKaiosAgent: true,
 							enableSpotterDataSourceDiscovery: discovery,
 							isSpotterXEnabled,
 						},
@@ -2425,6 +2607,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -2462,6 +2645,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -2699,6 +2883,7 @@ describe("MCP Server", () => {
 							},
 							selfClusterName: "test-cluster",
 							selfClusterId: "test-cluster-123",
+							enableKaiosAgent: true,
 							enableSpotterDataSourceDiscovery: true,
 							isSpotterXEnabled,
 						},
