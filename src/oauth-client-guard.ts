@@ -1,3 +1,4 @@
+import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
 import { misconfiguredResponse } from "./env-config";
 import { escapeHtml, isHtml } from "./html-utils";
 import {
@@ -38,6 +39,17 @@ interface StoredClient {
 const HTML_SPECIAL_CHARS = /["'<>`]/;
 const REDIRECT_URIS_UPDATE_PATH = /^\/register\/[^/]+\/redirect-uris$/;
 const CONSENT_SUBTITLE_SELECTOR = ".approval-subtitle";
+// The free-text instance field. A read-only one comes from a host's instance
+// allowlist and holds an approved value, so it is left alone.
+const INSTANCE_INPUT_SELECTOR = "input#instanceUrl:not([readonly])";
+
+// Any client can register a client_uri of "x-ts-host:<url>", which mcp-auth
+// pre-fills as the instance the user signs in to. Only ThoughtSpot-run domains
+// are pre-filled; for any other instance the user types it.
+const PREFILL_INSTANCE_DOMAINS = [
+	"thoughtspot.cloud",
+	"thoughtspotstaging.cloud",
+] as const;
 const REDIRECT_BLOCKED_MESSAGE = "This redirect URI is not allowed.";
 // Enough to recognise the URI in an error, without echoing a huge body back.
 const MAX_QUOTED_URI_LENGTH = 200;
@@ -243,6 +255,24 @@ async function loadClient(
 	return kv.get<StoredClient>(`client:${clientId}`, "json");
 }
 
+export function isTrustedInstancePrefill(
+	clientUri: string | undefined,
+): boolean {
+	const match = clientUri?.match(/x-ts-host:(.*)/);
+	if (!match) {
+		return true;
+	}
+	let hostname: string;
+	try {
+		hostname = new URL(validateAndSanitizeUrl(match[1].trim())).hostname;
+	} catch {
+		return false;
+	}
+	return PREFILL_INSTANCE_DOMAINS.some((domain) =>
+		hostname.endsWith(`.${domain}`),
+	);
+}
+
 function showClientOnConsentPage(
 	response: Response,
 	client: StoredClient,
@@ -254,7 +284,15 @@ function showClientOnConsentPage(
 		? `an application on this computer (${target})`
 		: target;
 	const notice = `<div class="approval-subtitle">You are granting access to ${destination}. It calls itself <strong>${escapeHtml(name)}</strong>, a name ThoughtSpot has not verified. Continue only if you started this connection.</div>`;
+	const clearPrefill = !isTrustedInstancePrefill(client.clientUri);
 	return new HTMLRewriter()
+		.on(INSTANCE_INPUT_SELECTOR, {
+			element(element) {
+				if (clearPrefill) {
+					element.setAttribute("value", "");
+				}
+			},
+		})
 		.on(CONSENT_SUBTITLE_SELECTOR, {
 			element(element) {
 				element.before(notice, { html: true });
