@@ -1,11 +1,11 @@
 import { escapeHtml, isHtml } from "./html-utils";
 import {
-	type RedirectAllowlist,
-	getRedirectAllowlist,
-	isApprovedRedirect,
+	type RedirectDenylist,
+	getRedirectDenylist,
 	isLoopbackHost,
 	isLoopbackRedirect,
-} from "./redirect-allowlist";
+	isPermittedRedirect,
+} from "./redirect-denylist";
 import { PUBLIC_ROUTES } from "./routes";
 
 // Stops two defects of @thoughtspot/mcp-auth 3.0.0 at this server's boundary:
@@ -15,8 +15,8 @@ import { PUBLIC_ROUTES } from "./routes";
 // protection on the OAuth pages come from mcp-auth itself (3.0.2+).
 //
 // Registration is open to anyone, so a client's name and redirect URI prove
-// nothing about who it is. The guard therefore only lets authorization codes go
-// to approved destinations (redirect-allowlist.ts).
+// nothing about who it is. The guard therefore never lets an authorization code
+// go to a destination on the deny list (redirect-denylist.ts).
 
 type FetchHandler = (
 	request: Request,
@@ -40,8 +40,7 @@ const BLOCKED_REDIRECT_SCHEMES = new Set([
 const HTML_SPECIAL_CHARS = /["'<>`]/;
 const REDIRECT_URIS_UPDATE_PATH = /^\/register\/[^/]+\/redirect-uris$/;
 const CONSENT_SUBTITLE_SELECTOR = ".approval-subtitle";
-const REDIRECT_NOT_APPROVED_MESSAGE =
-	"This redirect host is not approved. Contact ThoughtSpot support to have it added.";
+const REDIRECT_BLOCKED_MESSAGE = "This redirect URI is not allowed.";
 
 export function isSafeRedirectUri(uri: unknown): boolean {
 	if (typeof uri !== "string") {
@@ -176,28 +175,38 @@ function checkRedirectUris(uris: unknown): string | undefined {
 	return undefined;
 }
 
-function logUnapprovedRedirect(step: string, uri: string): void {
+function logBlockedRedirect(step: string, uri: string): void {
 	// Host only: the rest of the URI can carry an authorization code.
 	console.warn(
-		`OAuth redirect not approved at ${step}: ${describeRedirectTarget(uri)}`,
+		`OAuth redirect blocked at ${step}: ${describeRedirectTarget(uri)}`,
 	);
 }
 
+/** Returns the URIs that must not receive a code. */
+function findBlockedRedirects(
+	uris: unknown,
+	denylist: RedirectDenylist,
+): string[] {
+	if (!Array.isArray(uris)) {
+		return [];
+	}
+	return uris.filter((uri) => !isPermittedRedirect(uri, denylist));
+}
+
 /**
- * Returns a rejection, or the request to forward. Clients may register several
- * redirect URIs at once (an app scheme plus loopback, say), so unapproved ones
- * are dropped, as RFC 7591 allows, and only a request left with none is refused.
+ * Returns a rejection, or null to forward the request. A registration with any
+ * blocked redirect URI is refused as a whole.
  */
 async function checkRegistration(
 	request: Request,
-	allowlist: RedirectAllowlist,
-): Promise<Response | Request> {
+	denylist: RedirectDenylist,
+): Promise<Response | null> {
 	const body = await readJson(request);
 	if (body === TOO_LARGE) {
 		return payloadTooLarge();
 	}
 	if (!body || typeof body !== "object") {
-		return request;
+		return null;
 	}
 	const redirectError = checkRedirectUris(body.redirect_uris);
 	if (redirectError) {
@@ -208,26 +217,22 @@ async function checkRegistration(
 			"client_uri must not contain quotes, angle brackets or backticks",
 		);
 	}
-	const uris: string[] = body.redirect_uris ?? [];
-	const approved = uris.filter((uri) => isApprovedRedirect(uri, allowlist));
-	if (approved.length === uris.length) {
-		return request;
+	return rejectBlockedRedirects("registration", body.redirect_uris, denylist);
+}
+
+function rejectBlockedRedirects(
+	step: string,
+	uris: unknown,
+	denylist: RedirectDenylist,
+): Response | null {
+	const blocked = findBlockedRedirects(uris, denylist);
+	if (blocked.length === 0) {
+		return null;
 	}
-	for (const uri of uris) {
-		if (!approved.includes(uri)) {
-			logUnapprovedRedirect("registration", uri);
-		}
+	for (const uri of blocked) {
+		logBlockedRedirect(step, uri);
 	}
-	if (approved.length === 0) {
-		return rejectMetadata(REDIRECT_NOT_APPROVED_MESSAGE);
-	}
-	const headers = new Headers(request.headers);
-	headers.delete("Content-Length");
-	return new Request(request.url, {
-		method: request.method,
-		headers,
-		body: JSON.stringify({ ...body, redirect_uris: approved }),
-	});
+	return rejectMetadata(REDIRECT_BLOCKED_MESSAGE);
 }
 
 async function loadClient(
@@ -266,7 +271,7 @@ async function guardAuthorizePage(
 	env: any,
 	ctx: ExecutionContext,
 	next: FetchHandler,
-	allowlist: RedirectAllowlist,
+	denylist: RedirectDenylist,
 ): Promise<Response> {
 	const url = new URL(request.url);
 	const clientId = url.searchParams.get("client_id");
@@ -284,10 +289,10 @@ async function guardAuthorizePage(
 	) {
 		return rejectAuthorize();
 	}
-	// Covers clients registered before the allowlist existed.
-	if (!isApprovedRedirect(redirectUri, allowlist)) {
-		logUnapprovedRedirect("authorize", redirectUri);
-		return new Response(REDIRECT_NOT_APPROVED_MESSAGE, {
+	// Covers clients registered before their host was put on the deny list.
+	if (!isPermittedRedirect(redirectUri, denylist)) {
+		logBlockedRedirect("authorize", redirectUri);
+		return new Response(REDIRECT_BLOCKED_MESSAGE, {
 			status: 400,
 			headers: { "Content-Type": "text/plain; charset=utf-8" },
 		});
@@ -308,7 +313,7 @@ function rejectStoreToken(error: string): Response {
 
 async function guardStoreToken(
 	response: Response,
-	allowlist: RedirectAllowlist,
+	denylist: RedirectDenylist,
 ): Promise<Response> {
 	if (!response.ok) {
 		return response;
@@ -323,10 +328,10 @@ async function guardStoreToken(
 	if (!isSafeRedirectUri(body.redirectTo)) {
 		return rejectStoreToken("invalid_redirect_uri");
 	}
-	// Covers logins already past /authorize when the allowlist changes.
-	if (!isApprovedRedirect(body.redirectTo, allowlist)) {
-		logUnapprovedRedirect("store-token", body.redirectTo);
-		return rejectStoreToken(REDIRECT_NOT_APPROVED_MESSAGE);
+	// Covers logins already past /authorize when the deny list changes.
+	if (!isPermittedRedirect(body.redirectTo, denylist)) {
+		logBlockedRedirect("store-token", body.redirectTo);
+		return rejectStoreToken(REDIRECT_BLOCKED_MESSAGE);
 	}
 	return response;
 }
@@ -353,17 +358,19 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 			return next(request, env, ctx);
 		}
 
-		let allowlist: RedirectAllowlist;
+		// Fail closed: a broken deny list must not let blocked hosts through.
+		let denylist: RedirectDenylist;
 		try {
-			allowlist = getRedirectAllowlist(env);
+			denylist = getRedirectDenylist(env);
 		} catch (error) {
-			console.error("Invalid redirect allowlist configuration", error);
+			console.error("Invalid redirect deny list configuration", error);
 			return new Response("Internal Server Error", { status: 500 });
 		}
 
 		if (isRegister) {
-			const checked = await checkRegistration(request, allowlist);
-			return checked instanceof Response ? checked : next(checked, env, ctx);
+			return (
+				(await checkRegistration(request, denylist)) ?? next(request, env, ctx)
+			);
 		}
 		if (isRedirectUpdate) {
 			const body = await readJson(request);
@@ -374,18 +381,17 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 			if (redirectError) {
 				return rejectMetadata(redirectError);
 			}
-			const unapproved = ((body?.redirect_uris ?? []) as string[]).find(
-				(uri) => !isApprovedRedirect(uri, allowlist),
+			return (
+				rejectBlockedRedirects(
+					"redirect update",
+					body?.redirect_uris,
+					denylist,
+				) ?? next(request, env, ctx)
 			);
-			if (unapproved !== undefined) {
-				logUnapprovedRedirect("redirect update", unapproved);
-				return rejectMetadata(REDIRECT_NOT_APPROVED_MESSAGE);
-			}
-			return next(request, env, ctx);
 		}
 		if (isAuthorizePage) {
-			return guardAuthorizePage(request, env, ctx, next, allowlist);
+			return guardAuthorizePage(request, env, ctx, next, denylist);
 		}
-		return guardStoreToken(await next(request, env, ctx), allowlist);
+		return guardStoreToken(await next(request, env, ctx), denylist);
 	};
 }

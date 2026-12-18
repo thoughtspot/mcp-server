@@ -19,7 +19,7 @@ ThoughtSpot Spotter MCP Server provides a set of tools for querying and retrievi
 
 - [Manual client registration](#manual-client-registration)
   - [Associating with a ThoughtSpot instance](#associate-with-a-thoughtspot-instance)
-  - [Approved redirect hosts](#approved-redirect-hosts)
+  - [Blocked redirect hosts](#blocked-redirect-hosts)
 - [Contributing](#contributing)
   - [Local Development](#local-development)
 
@@ -32,20 +32,22 @@ For MCP hosts which do not(yet) support Dynamic client registration, or they req
 
 Manual client registration also allows to associate with a specific ThoughtSpot instance, so that your users do not have to enter the Thoughtspot instance URL when doing the authorization flow. While registering the Oauth client add `ThoughtSpot URL` to the appropriate value.
 
-### Approved redirect hosts
+### Blocked redirect hosts
 
-Any client can register, but authorization codes are only sent to approved destinations. `localhost`, `127.0.0.1` and the well-known MCP clients listed in `src/redirect-allowlist.ts` are approved by default. To use your own web client on `agent.thoughtspot.app`, contact ThoughtSpot support to have its redirect host added.
+Any client can register with any redirect URI that uses `https`, an app scheme, or `http` on `localhost`, `127.0.0.1` or `[::1]`. Redirect URIs that contain a fragment (`#`) or credentials (`user@host`) are refused.
 
-When you deploy the Worker yourself, approve more destinations with the `OAUTH_ALLOWED_REDIRECT_HOSTS` environment variable, a JSON array of hosts, exact callback URLs or app destinations:
+To make sure authorization codes are never sent to certain destinations, list them in the `OAUTH_DENIED_REDIRECT_HOSTS` environment variable, a JSON array:
 
 ```json
-["chat.example.com", "https://bot.example.com/oauth/callback", "myapp://oauth"]
+["evil.example.com", "https://bad.example.org/oauth/callback", "badapp:", "otherapp://blocked"]
 ```
 
-- Matching is exact, so `example.com` does not approve `chat.example.com`. Wildcards are not supported.
-- A host on its own approves every path on it. Use the full callback URL when you know it.
-- If a client registers several redirect URIs, the unapproved ones are dropped. Registration fails if none are left.
-- If the value is malformed, registration and authorization fail with a 500 instead of lifting the restriction.
+- A host blocks that host and all its subdomains, on every scheme and port. `evil.example.com` also blocks `login.evil.example.com`.
+- An `http` or `https` URL blocks its whole host the same way. Its path is ignored.
+- An app URL such as `otherapp://blocked` blocks that host on that scheme only. `badapp:` blocks the whole scheme.
+- Wildcards are not supported and not needed.
+- A registration, or a redirect URI update, that includes a blocked URI is refused as a whole. Clients registered before a host was blocked can no longer authorize to it, and logins already in progress are stopped before the code is sent.
+- If the value is malformed, registration and authorization fail with a 500 instead of letting blocked hosts through.
 
 ### Restrict instances per domain
 

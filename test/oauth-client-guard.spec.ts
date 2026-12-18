@@ -304,111 +304,121 @@ describe("withOAuthClientGuard", () => {
 		expect(await response.json()).toEqual({ redirectTo });
 	});
 
-	describe("redirect allowlist", () => {
+	describe("redirect deny list", () => {
 		const EVIL = "https://evil.example/callback";
 		const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+		const DENY = { OAUTH_DENIED_REDIRECT_HOSTS: '["evil.example"]' };
 		const authorizeRequest = (uri: string) =>
 			new Request(
 				`${HOST}/authorize?client_id=c1&redirect_uri=${encodeURIComponent(uri)}`,
 			);
 
-		it("refuses to register a client with only unapproved redirects", async () => {
+		it("registers any safe redirect when nothing is denied", async () => {
+			const next = okHandler();
+			const response = await withOAuthClientGuard(next)(
+				jsonPost("/register", { redirect_uris: [EVIL] }),
+				{},
+				ctx,
+			);
+			expect(response.status).toBe(200);
+			expect(next).toHaveBeenCalledOnce();
+		});
+
+		it("refuses a registration with any denied redirect", async () => {
 			const next = okHandler();
 			const response = await withOAuthClientGuard(next)(
 				jsonPost("/register", {
-					client_name: "ThoughtSpot Official",
-					redirect_uris: [EVIL],
+					client_name: "Some IDE",
+					redirect_uris: ["http://localhost:8787/callback", EVIL],
 				}),
-				{},
+				DENY,
 				ctx,
 			);
 			expect(response.status).toBe(400);
 			expect(await response.json()).toMatchObject({
 				error: "invalid_client_metadata",
-				error_description: expect.stringContaining("not approved"),
+				error_description: expect.stringContaining("not allowed"),
 			});
 			expect(next).not.toHaveBeenCalled();
 		});
 
-		it("drops unapproved redirects and keeps the rest of the registration", async () => {
-			const next = vi.fn(async (request: Request) =>
-				Response.json(await request.json()),
-			);
+		it("refuses a subdomain of a denied host", async () => {
+			const next = okHandler();
 			const response = await withOAuthClientGuard(next)(
 				jsonPost("/register", {
-					client_name: "Some IDE",
-					redirect_uris: [EVIL, "http://localhost:8787/callback"],
+					redirect_uris: ["https://login.evil.example/cb"],
 				}),
-				{},
+				DENY,
 				ctx,
 			);
-			expect(await response.json()).toEqual({
-				client_name: "Some IDE",
-				redirect_uris: ["http://localhost:8787/callback"],
-			});
+			expect(response.status).toBe(400);
+			expect(next).not.toHaveBeenCalled();
 		});
 
-		it("refuses to add an unapproved redirect to an existing client", async () => {
+		it("refuses to add a denied redirect to an existing client", async () => {
 			const next = okHandler();
 			const response = await withOAuthClientGuard(next)(
 				jsonPost("/register/abc/redirect-uris", {
 					client_secret: "s",
 					redirect_uris: [CLAUDE, EVIL],
 				}),
-				{},
+				DENY,
 				ctx,
 			);
 			expect(response.status).toBe(400);
 			expect(next).not.toHaveBeenCalled();
 		});
 
-		it("still lets an existing client remove an unapproved redirect", async () => {
+		it("still lets an existing client remove a denied redirect", async () => {
 			const next = okHandler();
 			const response = await withOAuthClientGuard(next)(
 				jsonPost("/register/abc/redirect-uris", {
 					client_secret: "s",
 					redirect_uris_remove: [EVIL],
 				}),
-				{},
+				DENY,
 				ctx,
 			);
 			expect(response.status).toBe(200);
 		});
 
-		it("refuses the consent page for a client stored before the allowlist", async () => {
+		it("refuses the consent page for a client stored before its host was denied", async () => {
 			const next = okHandler();
 			const response = await withOAuthClientGuard(next)(
 				authorizeRequest(EVIL),
-				envWithClient({ redirectUris: [EVIL] }),
+				{ ...envWithClient({ redirectUris: [EVIL] }), ...DENY },
 				ctx,
 			);
 			expect(response.status).toBe(400);
-			expect(await response.text()).toContain("not approved");
+			expect(await response.text()).toContain("not allowed");
 			expect(next).not.toHaveBeenCalled();
 		});
 
-		it("withholds the code when the redirect is not approved", async () => {
-			const response = await withOAuthClientGuard(
-				okHandler(Response.json({ redirectTo: `${EVIL}?code=secret` })),
-			)(jsonPost("/store-token", { token: "t" }), {}, ctx);
-			expect(response.status).toBe(400);
-			expect(await response.text()).not.toContain("secret");
-		});
-
-		it("approves a configured host", async () => {
+		it("shows the consent page for a redirect that is not denied", async () => {
 			const next = okHandler();
 			const response = await withOAuthClientGuard(next)(
-				authorizeRequest("https://chat.customer.example/cb"),
-				{
-					...envWithClient({
-						redirectUris: ["https://chat.customer.example/cb"],
-					}),
-					OAUTH_ALLOWED_REDIRECT_HOSTS: '["chat.customer.example"]',
-				},
+				authorizeRequest(CLAUDE),
+				{ ...envWithClient({ redirectUris: [CLAUDE] }), ...DENY },
 				ctx,
 			);
 			expect(response.status).toBe(200);
 			expect(next).toHaveBeenCalledOnce();
+		});
+
+		it("withholds the code when the redirect is denied", async () => {
+			const response = await withOAuthClientGuard(
+				okHandler(Response.json({ redirectTo: `${EVIL}?code=secret` })),
+			)(jsonPost("/store-token", { token: "t" }), DENY, ctx);
+			expect(response.status).toBe(400);
+			expect(await response.text()).not.toContain("secret");
+		});
+
+		it("withholds the code for a redirect with a fragment", async () => {
+			const response = await withOAuthClientGuard(
+				okHandler(Response.json({ redirectTo: `${CLAUDE}?code=secret#x` })),
+			)(jsonPost("/store-token", { token: "t" }), {}, ctx);
+			expect(response.status).toBe(400);
+			expect(await response.text()).not.toContain("secret");
 		});
 
 		it("says when the code goes to an application on this computer", async () => {
@@ -426,7 +436,7 @@ describe("withOAuthClientGuard", () => {
 		});
 
 		it("fails closed on malformed config, for OAuth steps only", async () => {
-			const env = { OAUTH_ALLOWED_REDIRECT_HOSTS: "not json" };
+			const env = { OAUTH_DENIED_REDIRECT_HOSTS: "not json" };
 			const next = okHandler();
 			const guard = withOAuthClientGuard(next);
 			const register = await guard(
