@@ -681,8 +681,8 @@ export class MCPServer extends BaseMCPServer {
 				!this.isSpotterVizEnabled()
 			) {
 				return this.createErrorResponse(
-					"SpotterViz is turned off for this ThoughtSpot org, so this tool is not available. " +
-						"Use create_dashboard with answer ids to save answers to a dashboard instead.",
+					"This tool is not available. Use create_dashboard with answer ids to save answers " +
+						"to a dashboard instead.",
 					`${name} rejected: SpotterViz disabled for org`,
 				);
 			}

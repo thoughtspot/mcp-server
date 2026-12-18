@@ -735,9 +735,10 @@ describe("MCP Server", () => {
 				});
 
 				expect(result.isError).toBe(true);
-				expect((result.content as any[])[0].text).toContain(
-					"SpotterViz is turned off",
-				);
+				const text = (result.content as any[])[0].text;
+				expect(text).toContain("This tool is not available.");
+				// With SpotterViz off it is simply not a path; don't mention it.
+				expect(text).not.toMatch(/spotterviz/i);
 			},
 		);
 
