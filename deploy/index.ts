@@ -1,13 +1,12 @@
 import express, { Request, Response } from 'express';
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 import { InMemoryEventStore } from './event-store.js';
 import cors from 'cors';
 import { MCPServer } from '../src/servers/mcp-server';
 import { getSessionInfo as fetchSessionInfo } from '../src/services/clients/thoughtspot-client';
-import { type ClientContext, ThoughtSpotApiError } from '../src/services/types';
+import { type ClientContext, type SessionInfo, ThoughtSpotApiError } from '../src/services/types';
 
 /**
  * Self-hosted MCP server on /mcp (Streamable HTTP). One MCPServer per session, tied to the
@@ -33,7 +32,8 @@ const MAX_PENDING_TOKEN_CHECKS = envInt("MCP_MAX_PENDING_TOKEN_CHECKS", 100); //
 // Give up on a token check after this and answer 503.
 const TOKEN_CHECK_TIMEOUT_MS = 10 * 1000; // 10 seconds
 
-const getServer = async (accessToken: string) => {
+// sessionInfo comes from checkToken(), so init() doesn't fetch it again.
+const getServer = async (accessToken: string, sessionInfo: SessionInfo) => {
     const server = new MCPServer({
         props: {
             accessToken: accessToken,
@@ -45,7 +45,7 @@ const getServer = async (accessToken: string) => {
             }
         }
     });
-    await server.init();
+    await server.init({ sessionInfo });
     return server;
 }
 
@@ -62,7 +62,7 @@ const getAccessTokenFromAuthorizationHeader = (authorizationHeader: string) => {
 }
 
 type TokenCheck =
-    | { ok: true; userId: string }
+    | { ok: true; sessionInfo: SessionInfo }
     | { ok: false; reason: "rejected" | "unavailable" | "busy" };
 
 const TOKEN_CHECK_FAILURES = {
@@ -75,6 +75,7 @@ const TOKEN_CHECK_FAILURES = {
 let pendingTokenChecks = 0;
 
 // Asks ThoughtSpot who owns the token. Needed because MCPServer.init() doesn't fail on a bad one.
+// On success, returns the session info so the new session can reuse it.
 const checkToken = async (accessToken: string): Promise<TokenCheck> => {
     if (pendingTokenChecks >= MAX_PENDING_TOKEN_CHECKS) {
         return { ok: false, reason: "busy" };
@@ -90,7 +91,7 @@ const checkToken = async (accessToken: string): Promise<TokenCheck> => {
     pendingTokenChecks++;
     try {
         const info = await fetchSessionInfo(ctx, { signal: AbortSignal.timeout(TOKEN_CHECK_TIMEOUT_MS) });
-        return info?.userGUID ? { ok: true, userId: info.userGUID } : { ok: false, reason: "rejected" };
+        return info?.userGUID ? { ok: true, sessionInfo: info } : { ok: false, reason: "rejected" };
     } catch (error) {
         if (error instanceof ThoughtSpotApiError) {
             if (error.status === 401 || error.status === 403) {
@@ -118,24 +119,22 @@ app.use(cors({
     exposedHeaders: ['Mcp-Session-Id']
 }));
 
-// Each session's MCP connection (its transport), keyed by session ID. A session is added
-// only once its initialize request succeeds; `sessions` below also has ones still starting.
-const transports: Record<string, StreamableHTTPServerTransport | SSEServerTransport> = {};
-
-// Every session, including ones still starting: owner, token hash, last request time.
-const sessions = new Map<string, { userId: string; tokenHash: Buffer; lastSeen: number }>();
-const touchSession = (sessionId: string): void => {
-    const session = sessions.get(sessionId);
-    if (session) session.lastSeen = Date.now();
+type Session = {
+    // The session's MCP connection. Unset while the session is still starting.
+    transport?: StreamableHTTPServerTransport;
+    userId: string;
+    tokenHash: Buffer;
+    lastSeen: number; // time of the last request
 };
+
+const sessions = new Map<string, Session>();
 
 const hashToken = (token: string): Buffer => createHash("sha256").update(token).digest();
 
 // True if the request carries the token the session was created with.
-const tokenMatchesSession = (sessionId: string, authorizationHeader: string | undefined): boolean => {
-    const session = sessions.get(sessionId);
+const tokenMatchesSession = (session: Session, authorizationHeader: string | undefined): boolean => {
     const token = authorizationHeader?.split(" ")[1];
-    return Boolean(session && token && timingSafeEqual(session.tokenHash, hashToken(token)));
+    return Boolean(token && timingSafeEqual(session.tokenHash, hashToken(token)));
 };
 
 // Short session ID for logs.
@@ -149,7 +148,7 @@ const getUserSessions = (userId: string): { count: number; leastRecentlyUsed?: s
     for (const [sessionId, session] of sessions) {
         if (session.userId !== userId) continue;
         count++;
-        if (transports[sessionId] && session.lastSeen < oldestSeen) {
+        if (session.transport && session.lastSeen < oldestSeen) {
             leastRecentlyUsed = sessionId;
             oldestSeen = session.lastSeen;
         }
@@ -157,10 +156,9 @@ const getUserSessions = (userId: string): { count: number; leastRecentlyUsed?: s
     return { count, leastRecentlyUsed };
 };
 
-// Removes the session from both maps immediately, then closes it.
+// Forgets the session immediately, then closes its transport.
 const dropSession = async (sessionId: string): Promise<void> => {
-    const transport = transports[sessionId];
-    delete transports[sessionId];
+    const transport = sessions.get(sessionId)?.transport;
     sessions.delete(sessionId);
     try {
         await transport?.close();
@@ -193,28 +191,14 @@ app.all('/mcp', async (req: Request, res: Response) => {
     try {
         // Check for existing session ID
         const sessionId = req.headers['mcp-session-id'] as string | undefined;
+        const session = sessionId ? sessions.get(sessionId) : undefined;
         let transport: StreamableHTTPServerTransport;
 
         // Requests must carry the session's original token; otherwise 404 below.
-        if (sessionId && transports[sessionId] && tokenMatchesSession(sessionId, req.headers['authorization'])) {
-            // Check if the transport is of the correct type
-            const existingTransport = transports[sessionId];
-            if (existingTransport instanceof StreamableHTTPServerTransport) {
-                // Reuse existing transport
-                transport = existingTransport;
-                touchSession(sessionId);
-            } else {
-                // Transport exists but is not a StreamableHTTPServerTransport (could be SSEServerTransport)
-                res.status(400).json({
-                    jsonrpc: '2.0',
-                    error: {
-                        code: -32000,
-                        message: 'Bad Request: Session exists but uses a different transport protocol',
-                    },
-                    id: null,
-                });
-                return;
-            }
+        if (session?.transport && tokenMatchesSession(session, req.headers['authorization'])) {
+            // Reuse existing transport
+            transport = session.transport;
+            session.lastSeen = Date.now();
         } else if (!sessionId && req.method === 'POST' && isInitializeRequest(req.body)) {
             // Authenticate before allocating anything for the session.
             let accessToken: string;
@@ -242,7 +226,8 @@ app.all('/mcp', async (req: Request, res: Response) => {
                 });
                 return;
             }
-            const { userId } = tokenCheck;
+            const { sessionInfo } = tokenCheck;
+            const userId = sessionInfo.userGUID;
 
             // No await from here to sessions.set(), so concurrent requests can't all pass the limits.
             const { count, leastRecentlyUsed } = getUserSessions(userId);
@@ -286,24 +271,25 @@ app.all('/mcp', async (req: Request, res: Response) => {
                 sessionIdGenerator: () => newSessionId,
                 eventStore, // Enable resumability
                 onsessioninitialized: (sessionId) => {
-                    // Store the transport by session ID when session is initialized
+                    // The session has started: store its transport. If it was dropped while starting, don't.
                     console.log(`StreamableHTTP session initialized with ID: ${sessionId}`);
-                    transports[sessionId] = transport;
+                    const startedSession = sessions.get(sessionId);
+                    if (startedSession) startedSession.transport = transport;
                 }
             });
 
-            // When the transport closes, forget the session in both maps.
+            // When the transport closes, forget the session. Doesn't call dropSession(): that
+            // would close the transport again.
             transport.onclose = () => {
                 const sid = transport.sessionId;
-                if (sid && transports[sid]) {
-                    console.log(`Transport closed for session ${sid}, removing from transports map`);
-                    delete transports[sid];
+                if (sid && sessions.get(sid)?.transport === transport) {
+                    console.log(`Transport closed for session ${sid}, removing it`);
                     sessions.delete(sid);
                 }
             };
 
             // Connect the transport to the MCP server
-            const server = await getServer(accessToken);
+            const server = await getServer(accessToken, sessionInfo);
             await server.connect(transport);
         } else if (sessionId) {
             // Unknown, closed or evicted session, or wrong token. A 404 tells the client to start over.
@@ -345,7 +331,7 @@ app.all('/mcp', async (req: Request, res: Response) => {
         }
     } finally {
         // Release the reserved slot if the session never finished starting.
-        if (reservedSessionId && !transports[reservedSessionId]) {
+        if (reservedSessionId && !sessions.get(reservedSessionId)?.transport) {
             sessions.delete(reservedSessionId);
         }
     }
@@ -394,11 +380,12 @@ process.on('SIGINT', async () => {
     console.log('Shutting down server...');
 
     // Close all active transports to properly clean up resources
-    for (const sessionId in transports) {
+    for (const [sessionId, { transport }] of sessions) {
+        if (!transport) continue;
         try {
             console.log(`Closing transport for session ${sessionId}`);
-            await transports[sessionId].close();
-            delete transports[sessionId];
+            await transport.close();
+            sessions.delete(sessionId);
         } catch (error) {
             console.error(`Error closing transport for session ${sessionId}:`, error);
         }

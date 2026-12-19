@@ -238,6 +238,15 @@ describe("deploy server sessions and tokens", () => {
 		});
 	});
 
+	it("asks ThoughtSpot for the session info once per new session", async () => {
+		const url = await startServer();
+
+		const { status, sessionId } = await initialize(url, "token-alice");
+		expect(status).toBe(200);
+		expect(await listTools(url, sessionId!, "token-alice")).toBe(200);
+		expect(tokenChecksReceived).toBe(1);
+	});
+
 	it("answers 503, not 401, when ThoughtSpot can't be reached", async () => {
 		const url = await startServer({}, `http://127.0.0.1:${await freePort()}`);
 
