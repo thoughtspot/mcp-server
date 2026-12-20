@@ -30,6 +30,18 @@ jobs:
       - name: Run tests with coverage
         run: npm run test -- --coverage
 
+      - name: Boot the Node entry points
+        # The self-hosted image and the stdio CLI run under Node, not Workers.
+        # A Workers-only import (cloudflare:*) crashes them at load time.
+        run: |
+          node --import tsx src/stdio.ts 2>&1 | grep -q "TS_INSTANCE and TS_AUTH_TOKEN"
+          PORT=3000 THOUGHTSPOT_INSTANCE_URL=https://example.thoughtspot.cloud npx tsx deploy/index.ts &
+          for i in $(seq 1 30); do
+            [ "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3000/mcp)" = 400 ] && exit 0
+            sleep 1
+          done
+          exit 1
+
       - name: Upload coverage to Coveralls
         uses: coverallsapp/github-action@v2
         with:

@@ -2,7 +2,7 @@ import { type Span, SpanStatusCode } from "@opentelemetry/api";
 import {
 	type BaseProps,
 	McpServerError as PkgMcpServerError,
-} from "@thoughtspot/mcp-auth";
+} from "@thoughtspot/mcp-auth/core";
 import type { ApiVersionMode, AuthMode } from "./metrics/runtime/metric-types";
 import { getActiveSpan } from "./metrics/tracing/tracing-utils";
 

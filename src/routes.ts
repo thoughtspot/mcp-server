@@ -1,7 +1,7 @@
 import {
 	PUBLIC_ROUTES as PKG_PUBLIC_ROUTES,
 	PUBLIC_ROUTE_PREFIXES as PKG_PUBLIC_ROUTE_PREFIXES,
-} from "@thoughtspot/mcp-auth";
+} from "@thoughtspot/mcp-auth/core";
 
 // mcp-server-specific public routes layered on top of pkg-provided OAuth routes.
 export const PUBLIC_ROUTES = {
