@@ -1,4 +1,4 @@
-import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
+import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth/core";
 import {
 	EnvConfigError,
 	misconfiguredResponse,
