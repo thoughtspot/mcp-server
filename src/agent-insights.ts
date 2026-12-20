@@ -4,7 +4,7 @@ import type {
 	Principal,
 	SupportedServer,
 } from "@goodtiming/baton-sdk";
-import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
+import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth/core";
 import { resolveApiVersion } from "./servers/version-registry";
 import type { SessionInfo } from "./services/types";
 
