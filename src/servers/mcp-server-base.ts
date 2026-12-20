@@ -556,9 +556,11 @@ export abstract class BaseMCPServer extends Server {
 		}
 	}
 
-	protected async initializeService(): Promise<void> {
+	// Uses sessionInfo when given (see init()); otherwise fetches it.
+	protected async initializeService(sessionInfo?: SessionInfo): Promise<void> {
 		try {
-			this.sessionInfo = await this.getThoughtSpotService().getSessionInfo();
+			this.sessionInfo =
+				sessionInfo ?? (await this.getThoughtSpotService().getSessionInfo());
 			const mixpanel = new MixpanelTracker(
 				this.sessionInfo,
 				this.ctx.props.clientName,
@@ -624,7 +626,12 @@ export abstract class BaseMCPServer extends Server {
 		recorder: MetricsRecorder,
 	): Promise<any>;
 
-	async init() {
+	/**
+	 * @param opts.sessionInfo Session info the caller already fetched with this
+	 *   server's token, to skip fetching it again. The self-hosted server passes it
+	 *   after validating the token.
+	 */
+	async init(opts: { sessionInfo?: SessionInfo } = {}) {
 		// Runs before initializeService() so a subclass can load the token that
 		// getSessionInfo authenticates with (else the init fetch uses the frozen
 		// props token and fails after it expires). Best-effort.
@@ -635,7 +642,7 @@ export abstract class BaseMCPServer extends Server {
 		}
 
 		// Initialize the service-specific functionality
-		await this.initializeService();
+		await this.initializeService(opts.sessionInfo);
 
 		// Track initialization
 		this.trackers.track(TrackEvent.Init);
