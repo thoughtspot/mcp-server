@@ -1,4 +1,4 @@
-import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
+import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth/core";
 import { escapeHtml, isHtml } from "./html-utils";
 import { PUBLIC_ROUTES } from "./routes";
 
