@@ -1,6 +1,11 @@
 import { type ResolveConfigFn, instrumentDO } from "@microlabs/otel-cf-workers";
 import { McpAgent } from "agents/mcp";
 import { checkMcpInstanceAllowed } from "./instance-allowlist";
+import {
+	isModernMcpEnabled,
+	isModernRequest,
+	routeModernRequest,
+} from "./modern-mcp";
 import type { BaseMCPServer, Context } from "./servers/mcp-server-base";
 import type { Props } from "./utils";
 
@@ -76,6 +81,11 @@ function guardMcpServer<T extends McpServeHandler>(server: T): T {
 			request.headers.get("user-agent")?.includes("openai-mcp")
 		) {
 			return new Response(null, { status: 403 });
+		}
+
+		// Protocol 2026-07-28 requests carry no session id, which McpAgent rejects.
+		if (isModernMcpEnabled(env) && (await isModernRequest(request))) {
+			return routeModernRequest(request, env, ctx.props as Props);
 		}
 
 		return serverFetch(request, env, ctx);
