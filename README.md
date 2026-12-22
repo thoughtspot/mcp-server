@@ -32,6 +32,8 @@ For MCP hosts which do not(yet) support Dynamic client registration, or they req
 
 Manual client registration also allows to associate with a specific ThoughtSpot instance, so that your users do not have to enter the Thoughtspot instance URL when doing the authorization flow. While registering the Oauth client add `ThoughtSpot URL` to the appropriate value.
 
+The instance is pre-filled only when it is on `*.thoughtspot.cloud`, `*.thoughtspotstaging.cloud` or `*.thoughtspotdev.cloud`, on the default port. For any other instance the field starts empty and users type their instance URL; sign-in still works. To pre-fill a custom domain, contact ThoughtSpot support to have it added. When you deploy the Worker yourself, list custom instances in the `OAUTH_PREFILL_INSTANCE_HOSTS` environment variable, a JSON array of hostnames or https URLs such as `["analytics.example.com", "https://ts.example.org:8443"]`. Matching is on the exact origin, port included. An entry that isn't a hostname or https URL is logged and skipped; the others still work.
+
 ### Blocked redirect hosts
 
 Any client can register with any redirect URI that uses `https`, an app scheme, or `http` on `localhost`, `127.0.0.1` or `[::1]`. Redirect URIs that contain a fragment (`#`) or credentials (`user@host`) are refused.
