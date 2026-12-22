@@ -47,7 +47,7 @@ async function closeStreamOnFatalError(
 
 /*
  * Build the embeddable URL for an answer. The hash carries the answer's session ids, which
- * expire 8 hours after the answer is created. The `tsmcp*` query params let the Visual Embed
+ * expire 8 hours after the answer is created. The `tsmcp*` params let the Visual Embed
  * SDK regenerate the answer once they have expired, so the host can store this URL and render
  * it as-is later:
  * - `tsmcpConvId`: the conversation that produced the answer
@@ -69,6 +69,7 @@ function buildAnswerIframeUrl(
 		createdAt: number;
 	},
 ): string {
+	// Query params (before the hash)
 	const queryParams = new URLSearchParams({
 		tsmcp: "true",
 		tsmcpConvId: answerReloadMetadata.conversationId,
@@ -77,7 +78,20 @@ function buildAnswerIframeUrl(
 		queryParams.set("tsmcpMessageId", answerReloadMetadata.messageId);
 	}
 	queryParams.set("tsmcpCreatedAt", String(answerReloadMetadata.createdAt));
-	return `${instanceUrl}/?${queryParams}#/embed/conv-assist-answer?sessionId=${shortLivedAnswerMetadata.session_id}&genNo=${shortLivedAnswerMetadata.gen_no}&acSessionId=${shortLivedAnswerMetadata.transaction_id}&acGenNo=${shortLivedAnswerMetadata.generation_number}`;
+
+	// Hash params (after the hash, at the end of the URL)
+	const hashParams = new URLSearchParams(queryParams);
+	hashParams.set("sessionId", String(shortLivedAnswerMetadata.session_id));
+	hashParams.set("genNo", String(shortLivedAnswerMetadata.gen_no));
+	hashParams.set(
+		"acSessionId",
+		String(shortLivedAnswerMetadata.transaction_id),
+	);
+	hashParams.set("acGenNo", String(shortLivedAnswerMetadata.generation_number));
+
+	// All params should be read from after the hash. The pre-hash params are copies kept only for
+	// backwards compatibility, and will be removed in the future.
+	return `${instanceUrl}/?${queryParams}#/embed/conv-assist-answer?${hashParams}`;
 }
 
 /*
