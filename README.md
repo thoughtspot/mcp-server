@@ -74,6 +74,7 @@ ThoughtSpot admins list the domains their own apps redirect to under **Admin > T
     - `oauth.instance_host`: the instance the user signed in to.
     - `oauth.redirect_allowlist.decision`: `default`, `instance_allowed`, `not_allowed` or `unreadable_state`.
     - `oauth.redirect_allowlist.blocked`: whether the login was refused.
+    - `oauth.redirect_allowlist.instance_answer`, when the instance was asked: `allowed` or `denied` by its admin, `unsupported` (a release without the setting), `error` or `timeout`.
 
 ### Restrict instances per domain
 

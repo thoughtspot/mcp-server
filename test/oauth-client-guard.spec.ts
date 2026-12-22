@@ -572,6 +572,10 @@ describe("withOAuthClientGuard", () => {
 			);
 			expect(response.status).toBe(403);
 			expect(next).not.toHaveBeenCalled();
+			expect(spanAttributes()).toMatchObject({
+				"oauth.redirect_allowlist.decision": "not_allowed",
+				"oauth.redirect_allowlist.instance_answer": "unsupported",
+			});
 		});
 
 		it("names no admin setting for an app that is not on the web", async () => {
@@ -623,7 +627,9 @@ describe("withOAuthClientGuard", () => {
 			expect(response.status).toBe(200);
 			expect(next).toHaveBeenCalledOnce();
 			expect(warn).toHaveBeenCalledWith(
-				expect.stringContaining("not on the allowlist (warn)"),
+				expect.stringContaining(
+					"not on the allowlist (warn, instance answer: denied)",
+				),
 			);
 		});
 
@@ -707,6 +713,7 @@ describe("withOAuthClientGuard", () => {
 				"oauth.instance_host": "acme.thoughtspot.cloud",
 				"oauth.redirect_allowlist.decision": "not_allowed",
 				"oauth.redirect_allowlist.blocked": true,
+				"oauth.redirect_allowlist.instance_answer": "denied",
 			});
 			expect(JSON.stringify(attributes)).not.toContain("user-token");
 		});
@@ -735,6 +742,9 @@ describe("withOAuthClientGuard", () => {
 					"oauth.redirect_allowlist.decision": decision,
 					"oauth.redirect_allowlist.blocked": false,
 				});
+				expect(
+					spanAttributes()["oauth.redirect_allowlist.instance_answer"],
+				).toBe(decision === "default" ? undefined : "allowed");
 				expect(JSON.stringify(spanAttributes())).not.toContain("secret");
 			}
 		});

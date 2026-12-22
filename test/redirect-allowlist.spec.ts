@@ -4,8 +4,8 @@ import {
 	DEFAULT_ALLOWED_REDIRECTS_ENV_VAR,
 	INSTANCE_REDIRECT_CHECK_PATH,
 	REDIRECT_ALLOWLIST_MODE_ENV_VAR,
+	askInstance,
 	getRedirectAllowlistConfig,
-	isAllowedByInstance,
 	isDefaultAllowedRedirect,
 } from "../src/redirect-allowlist";
 
@@ -103,7 +103,7 @@ describe("isDefaultAllowedRedirect", () => {
 	});
 });
 
-describe("isAllowedByInstance", () => {
+describe("askInstance", () => {
 	afterEach(() => {
 		vi.unstubAllGlobals();
 		vi.restoreAllMocks();
@@ -124,12 +124,12 @@ describe("isAllowedByInstance", () => {
 	it("asks the instance as the signed-in user", async () => {
 		const fetchMock = stubFetch(Response.json({ allowed: true }));
 		await expect(
-			isAllowedByInstance(
+			askInstance(
 				"https://acme.thoughtspot.cloud/",
 				"tok",
 				"https://chat.acme.com/cb?x=1",
 			),
-		).resolves.toBe(true);
+		).resolves.toBe("allowed");
 		const [url, init] = fetchMock.mock.calls[0] as unknown as [
 			string,
 			RequestInit,
@@ -144,22 +144,26 @@ describe("isAllowedByInstance", () => {
 		);
 	});
 
+	const timeout = Object.assign(new Error("timed out"), {
+		name: "TimeoutError",
+	});
 	it.each([
-		["a refusal", Response.json({ allowed: false })],
-		["a non-boolean answer", Response.json({ allowed: "true" })],
-		["an empty answer", Response.json(null)],
-		["an older instance", new Response("Not found", { status: 404 })],
-		["an error", new Response("oops", { status: 500 })],
-		["a non-JSON body", new Response("<html>", { status: 200 })],
-		["a network failure", new Error("timeout")],
-	])("counts %s as not allowed", async (_name, response) => {
+		["a refusal", Response.json({ allowed: false }), "denied"],
+		["a non-boolean answer", Response.json({ allowed: "true" }), "error"],
+		["an empty answer", Response.json(null), "error"],
+		[
+			"an older instance",
+			new Response("Not found", { status: 404 }),
+			"unsupported",
+		],
+		["an error", new Response("oops", { status: 500 }), "error"],
+		["a non-JSON body", new Response("<html>", { status: 200 }), "error"],
+		["a network failure", new Error("connection reset"), "error"],
+		["a timeout", timeout, "timeout"],
+	])("answers %s with %s", async (_name, response, answer) => {
 		stubFetch(response);
 		await expect(
-			isAllowedByInstance(
-				"https://acme.thoughtspot.cloud",
-				"tok",
-				"https://x/cb",
-			),
-		).resolves.toBe(false);
+			askInstance("https://acme.thoughtspot.cloud", "tok", "https://x/cb"),
+		).resolves.toBe(answer);
 	});
 });

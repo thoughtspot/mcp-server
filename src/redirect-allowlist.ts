@@ -114,15 +114,23 @@ export function isDefaultAllowedRedirect(
 }
 
 /**
- * Asks the instance whether its admin allowed the redirect, as the user who
- * just signed in. Any failure (an older instance without the endpoint, an
- * error, a timeout) counts as not allowed.
+ * How the instance answered: "allowed" or "denied" by its admin, or no usable
+ * answer: "unsupported" (an older release without the endpoint), "error" or
+ * "timeout". Only "allowed" lets a redirect through.
  */
-export async function isAllowedByInstance(
+export type InstanceAnswer =
+	| "allowed"
+	| "denied"
+	| "unsupported"
+	| "error"
+	| "timeout";
+
+/** Asks the instance whether its admin allowed the redirect, as the user who just signed in. */
+export async function askInstance(
 	instanceUrl: string,
 	accessToken: string,
 	redirectUri: string,
-): Promise<boolean> {
+): Promise<InstanceAnswer> {
 	try {
 		const response = await fetch(
 			`${instanceUrl.replace(/\/+$/, "")}${INSTANCE_REDIRECT_CHECK_PATH}`,
@@ -140,16 +148,31 @@ export async function isAllowedByInstance(
 				signal: AbortSignal.timeout(INSTANCE_CHECK_TIMEOUT_MS),
 			},
 		);
+		if (response.status === 404) {
+			return "unsupported";
+		}
 		if (!response.ok) {
 			console.warn(
 				`Redirect allowlist check failed on the instance: status ${response.status}`,
 			);
-			return false;
+			return "error";
 		}
 		const body = (await response.json()) as { allowed?: unknown } | null;
-		return body?.allowed === true;
+		if (body?.allowed === true) {
+			return "allowed";
+		}
+		if (body?.allowed === false) {
+			return "denied";
+		}
+		console.warn(
+			"Redirect allowlist check: unexpected answer from the instance",
+		);
+		return "error";
 	} catch (error) {
+		if ((error as Error)?.name === "TimeoutError") {
+			return "timeout";
+		}
 		console.warn("Redirect allowlist check failed on the instance", error);
-		return false;
+		return "error";
 	}
 }

@@ -3,8 +3,8 @@ import { escapeHtml, isHtml } from "./html-utils";
 import { getActiveSpan } from "./metrics/tracing/tracing-utils";
 import {
 	type RedirectAllowlistConfig,
+	askInstance,
 	getRedirectAllowlistConfig,
-	isAllowedByInstance,
 	isDefaultAllowedRedirect,
 } from "./redirect-allowlist";
 import {
@@ -476,9 +476,13 @@ async function checkRedirectAllowlist(
 	} catch {
 		// Log it as stored.
 	}
-	const decision = isDefaultAllowedRedirect(redirectUri, config.defaults)
+	const isDefault = isDefaultAllowedRedirect(redirectUri, config.defaults);
+	const instanceAnswer = isDefault
+		? undefined
+		: await askInstance(instanceUrl, accessToken, redirectUri);
+	const decision = isDefault
 		? "default"
-		: (await isAllowedByInstance(instanceUrl, accessToken, redirectUri))
+		: instanceAnswer === "allowed"
 			? "instance_allowed"
 			: "not_allowed";
 	const blocked = decision === "not_allowed" && config.mode === "enforce";
@@ -486,12 +490,15 @@ async function checkRedirectAllowlist(
 		"oauth.instance_host": instanceHost,
 		"oauth.redirect_allowlist.decision": decision,
 		"oauth.redirect_allowlist.blocked": blocked,
+		...(instanceAnswer && {
+			"oauth.redirect_allowlist.instance_answer": instanceAnswer,
+		}),
 	});
 	if (decision !== "not_allowed") {
 		return null;
 	}
 	console.warn(
-		`OAuth redirect not on the allowlist (${config.mode}): ${describeRedirectTarget(redirectUri)} for instance ${instanceHost}`,
+		`OAuth redirect not on the allowlist (${config.mode}, instance answer: ${instanceAnswer}): ${describeRedirectTarget(redirectUri)} for instance ${instanceHost}`,
 	);
 	return blocked ? rejectNotAllowlisted(redirectUri) : null;
 }
