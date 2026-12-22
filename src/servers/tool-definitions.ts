@@ -711,22 +711,6 @@ export enum ToolName {
  * The Spotter Model tools. They all create or edit data models, so they are offered and accepted
  * as a group, gated on the user's data-modeling privileges.
  */
-/**
- * The dashboard tools, gated by the Liveboard creation privilege. get_dashboard_status only reads,
- * but it exists to follow create_dashboard and modify_dashboard, so it goes with them.
- */
-export const LIVEBOARD_TOOL_NAMES: string[] = [
-	ToolName.CreateDashboard,
-	ToolName.ModifyDashboard,
-	ToolName.GetDashboardStatus,
-];
-
-/** Tools that only exist with SpotterViz; hidden when the org has it turned off. */
-export const SPOTTERVIZ_ONLY_TOOL_NAMES: string[] = [
-	ToolName.ModifyDashboard,
-	ToolName.GetDashboardStatus,
-];
-
 export const MODEL_TOOL_NAMES: string[] = [
 	ToolName.CreateModelSession,
 	ToolName.SendModelMessage,
@@ -1334,6 +1318,27 @@ export const toolDefinitionsV5 = [
 	modifyDashboardToolDefinition,
 	getDashboardStatusToolDefinition,
 ];
+
+/**
+ * What the dashboard tools can do for this caller: `designer` builds and edits with SpotterViz,
+ * `legacy` only saves existing answers to a new Liveboard, `none` offers nothing.
+ */
+export type DashboardToolMode = "designer" | "legacy" | "none";
+
+/** The dashboard tools each mode offers. */
+export const DASHBOARD_TOOLS_BY_MODE = {
+	designer: [
+		createDashboardToolDefinition,
+		modifyDashboardToolDefinition,
+		getDashboardStatusToolDefinition,
+	],
+	legacy: [createDashboardLegacyToolDefinition],
+	none: [],
+} satisfies Record<DashboardToolMode, { name: ToolName }[]>;
+
+/** Every dashboard tool, whatever the mode. */
+export const DASHBOARD_TOOL_NAMES: string[] =
+	DASHBOARD_TOOLS_BY_MODE.designer.map((tool) => tool.name);
 
 // SendSessionMessage has a slightly different contract for SpotterX
 export const sendSessionMessageToolDefinitionSpotterX = {

@@ -68,6 +68,9 @@ import {
 	CreateDashboardLegacyInputSchema,
 	CreateLiveboardSchema,
 	CreateModelSessionInputSchema,
+	DASHBOARD_TOOLS_BY_MODE,
+	DASHBOARD_TOOL_NAMES,
+	type DashboardToolMode,
 	FinalizeModelInputSchema,
 	GET_DATA_ANALYTICS_AGENT_ANSWER_DESCRIPTION,
 	GET_DATA_ANALYTICS_AGENT_ANSWER_SUPPRESSED_IFRAMES_DESCRIPTION,
@@ -78,17 +81,14 @@ import {
 	GetModelUpdatesInputSchema,
 	GetRelevantQuestionsSchema,
 	GetSessionUpdatesInputSchema,
-	LIVEBOARD_TOOL_NAMES,
 	MODEL_TOOL_NAMES,
 	ModifyDashboardInputSchema,
-	SPOTTERVIZ_ONLY_TOOL_NAMES,
 	SearchObjectsInputSchema,
 	SendModelMessageInputSchema,
 	SendSessionMessageInputSchema,
 	SendSessionMessageSpotterXInputSchema,
 	SwitchOrgInputSchema,
 	ToolName,
-	createDashboardLegacyToolDefinition,
 	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
 import { recordGetDataFailure } from "./upstream-error-utils";
@@ -531,22 +531,14 @@ export class MCPServer extends BaseMCPServer {
 			tools = tools.filter((tool) => !MODEL_TOOL_NAMES.includes(tool.name));
 		}
 
-		// With SpotterViz off for the org, drop its tools and fall back to the original
-		// create_dashboard, which only saves existing answers to a Liveboard.
-		if (!this.isSpotterVizEnabled()) {
-			tools = tools
-				.filter((tool) => !SPOTTERVIZ_ONLY_TOOL_NAMES.includes(tool.name))
-				.map((tool) =>
-					tool.name === ToolName.CreateDashboard
-						? createDashboardLegacyToolDefinition
-						: tool,
-				);
-		}
-
-		// Users who cannot create Liveboards get none of the dashboard tools.
-		if (!this.canCreateLiveboards()) {
-			tools = tools.filter((tool) => !LIVEBOARD_TOOL_NAMES.includes(tool.name));
-		}
+		// Offer only the dashboard tools this caller's mode has, in that mode's version.
+		const dashboardTools: typeof tools =
+			DASHBOARD_TOOLS_BY_MODE[this.dashboardToolMode()];
+		tools = tools.flatMap((tool) =>
+			DASHBOARD_TOOL_NAMES.includes(tool.name)
+				? dashboardTools.filter(({ name }) => name === tool.name)
+				: [tool],
+		);
 
 		return { tools };
 	}
@@ -666,24 +658,22 @@ export class MCPServer extends BaseMCPServer {
 			}
 		}
 
-		// Same reasoning for the dashboard tools: re-check the SpotterViz setting and the Liveboard
-		// privilege on every call, since a cached tool list can predate either change.
-		if (LIVEBOARD_TOOL_NAMES.includes(name)) {
+		// Same reasoning for the dashboard tools: a cached tool list can predate a change to the
+		// SpotterViz setting or the Liveboard privilege.
+		if (DASHBOARD_TOOL_NAMES.includes(name)) {
 			await this.ensureSessionInfo();
-			if (!this.canCreateLiveboards()) {
+			const mode = this.dashboardToolMode();
+			if (mode === "none") {
 				return this.createErrorResponse(
 					"You do not have access to create or edit Liveboards in ThoughtSpot.",
 					`${name} rejected: missing Liveboard creation privilege`,
 				);
 			}
-			if (
-				SPOTTERVIZ_ONLY_TOOL_NAMES.includes(name) &&
-				!this.isSpotterVizEnabled()
-			) {
+			if (!DASHBOARD_TOOLS_BY_MODE[mode].some((tool) => tool.name === name)) {
 				return this.createErrorResponse(
 					"This tool is not available. Use create_dashboard with answer ids to save answers " +
 						"to a dashboard instead.",
-					`${name} rejected: SpotterViz disabled for org`,
+					`${name} rejected: not available in ${mode} dashboard mode`,
 				);
 			}
 		}
@@ -762,7 +752,7 @@ export class MCPServer extends BaseMCPServer {
 			}
 
 			case ToolName.CreateDashboard: {
-				return this.hasDashboardDesigner() && this.isSpotterVizEnabled()
+				return this.dashboardToolMode() === "designer"
 					? this.callCreateDashboard(request, recorder)
 					: this.callCreateDashboardLegacy(request, recorder);
 			}
@@ -1296,6 +1286,19 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 	}
 
+	/**
+	 * The single source for which dashboard tools this caller gets: listTools offers them and
+	 * dispatchTool gates and routes on it. Needs session info, so call ensureSessionInfo() first.
+	 */
+	private dashboardToolMode(): DashboardToolMode {
+		if (!this.canCreateLiveboards()) {
+			return "none";
+		}
+		return this.hasDashboardDesigner() && this.isSpotterVizEnabled()
+			? "designer"
+			: "legacy";
+	}
+
 	private toolResponse(result: DashboardToolResult) {
 		if (!result.ok) {
 			return this.createErrorResponse(result.userMessage, result.logNote);
@@ -1318,8 +1321,18 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		recorder: MetricsRecorder,
 	) {
 		const span = trace.getSpan(context.active());
+		// A client that cached the designer's schema sends no note_tile, and often no answers. Tell it
+		// what to send rather than failing on schema parsing.
+		const args = request.params.arguments;
+		if (args?.answers === undefined || args?.note_tile === undefined) {
+			return this.createErrorResponse(
+				"create_dashboard needs a `title`, the `answers` to save from a prior analysis, and a " +
+					"`note_tile` with an HTML summary of the dashboard.",
+				"create_dashboard rejected: missing answers or note_tile",
+			);
+		}
 		const { title, answers, note_tile } =
-			CreateDashboardLegacyInputSchema.parse(request.params.arguments);
+			CreateDashboardLegacyInputSchema.parse(args);
 		span?.setAttribute("total_answers", answers.length);
 
 		const transformedAnswers = parseAnswerIds(answers);

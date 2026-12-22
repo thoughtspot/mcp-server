@@ -191,6 +191,44 @@ describe("MCP Server", () => {
 		});
 	});
 
+	// A server whose session reports these org settings and privileges.
+	async function serverWith(
+		configInfo: Record<string, unknown>,
+		privileges?: unknown,
+		props: Record<string, unknown> = {},
+	) {
+		vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+			getSessionInfo: vi.fn().mockResolvedValue({
+				clusterId: "test-cluster-123",
+				clusterName: "test-cluster",
+				releaseVersion: "10.13.0.cl-110",
+				userGUID: "test-user-123",
+				configInfo: {
+					mixpanelConfig: {
+						devSdkKey: "test-dev-token",
+						prodSdkKey: "test-prod-token",
+						production: false,
+					},
+					selfClusterName: "test-cluster",
+					selfClusterId: "test-cluster-123",
+					...configInfo,
+				},
+				userName: "test-user",
+				currentOrgId: "test-org",
+				privileges,
+			}),
+			searchMetadata: vi.fn().mockResolvedValue([]),
+			instanceUrl: "https://test.thoughtspot.cloud",
+		} as any);
+
+		const testServer = new MCPServer({
+			props: { ...mockProps, ...props },
+			env: {} as any,
+		});
+		await testServer.init();
+		return testServer;
+	}
+
 	describe("Initialization", () => {
 		it("should initialize successfully with valid props", async () => {
 			await expect(server.init()).resolves.not.toThrow();
@@ -373,35 +411,10 @@ describe("MCP Server", () => {
 		});
 
 		it("should return 13 tools regardless of enableSpotterDataSourceDiscovery when using latest", async () => {
-			// Mock the ThoughtSpotClient constructor with enableSpotterDataSourceDiscovery set to false
-			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
-				getSessionInfo: vi.fn().mockResolvedValue({
-					clusterId: "test-cluster-123",
-					clusterName: "test-cluster",
-					releaseVersion: "10.13.0.cl-110",
-					userGUID: "test-user-123",
-					configInfo: {
-						mixpanelConfig: {
-							devSdkKey: "test-dev-token",
-							prodSdkKey: "test-prod-token",
-							production: false,
-						},
-						selfClusterName: "test-cluster",
-						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
-						enableSpotterDataSourceDiscovery: false,
-					},
-					userName: "test-user",
-					currentOrgId: "test-org",
-					privileges: ["DATADOWNLOADING", "DATAMANAGEMENT"],
-				}),
-				searchMetadata: vi.fn().mockResolvedValue([]),
-				instanceUrl: "https://test.thoughtspot.cloud",
-			} as any);
-
-			// Create a new server instance to pick up the new mock
-			const testServer = new MCPServer({ props: mockProps, env: {} as any });
-			await testServer.init();
+			const testServer = await serverWith(
+				{ enableKaiosAgent: true, enableSpotterDataSourceDiscovery: false },
+				["DATADOWNLOADING", "DATAMANAGEMENT"],
+			);
 			const { listTools } = connect(testServer);
 
 			const result = await listTools();
@@ -540,37 +553,11 @@ describe("MCP Server", () => {
 			"finalize_model",
 		];
 
-		// A server whose session info reports exactly these privileges.
-		async function serverWithPrivileges(privileges: unknown) {
-			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
-				getSessionInfo: vi.fn().mockResolvedValue({
-					clusterId: "test-cluster-123",
-					clusterName: "test-cluster",
-					releaseVersion: "10.13.0.cl-110",
-					userGUID: "test-user-123",
-					configInfo: {
-						mixpanelConfig: {
-							devSdkKey: "test-dev-token",
-							prodSdkKey: "test-prod-token",
-							production: false,
-						},
-						selfClusterName: "test-cluster",
-						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
-						enableSpotterDataSourceDiscovery: true,
-					},
-					userName: "test-user",
-					currentOrgId: "test-org",
-					privileges,
-				}),
-				searchMetadata: vi.fn().mockResolvedValue([]),
-				instanceUrl: "https://test.thoughtspot.cloud",
-			} as any);
-
-			const testServer = new MCPServer({ props: mockProps, env: {} as any });
-			await testServer.init();
-			return testServer;
-		}
+		const serverWithPrivileges = (privileges: unknown) =>
+			serverWith(
+				{ enableKaiosAgent: true, enableSpotterDataSourceDiscovery: true },
+				privileges,
+			);
 
 		it("hides the model tools from a user who cannot manage data models", async () => {
 			const testServer = await serverWithPrivileges(["DATADOWNLOADING"]);
@@ -653,40 +640,6 @@ describe("MCP Server", () => {
 			"modify_dashboard",
 			"get_dashboard_status",
 		];
-
-		// A server whose session reports these org settings and privileges.
-		async function serverWith(
-			configInfo: Record<string, unknown>,
-			privileges: unknown = ["DATADOWNLOADING"],
-		) {
-			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
-				getSessionInfo: vi.fn().mockResolvedValue({
-					clusterId: "test-cluster-123",
-					clusterName: "test-cluster",
-					releaseVersion: "10.13.0.cl-110",
-					userGUID: "test-user-123",
-					configInfo: {
-						mixpanelConfig: {
-							devSdkKey: "test-dev-token",
-							prodSdkKey: "test-prod-token",
-							production: false,
-						},
-						selfClusterName: "test-cluster",
-						selfClusterId: "test-cluster-123",
-						...configInfo,
-					},
-					userName: "test-user",
-					currentOrgId: "test-org",
-					privileges,
-				}),
-				searchMetadata: vi.fn().mockResolvedValue([]),
-				instanceUrl: "https://test.thoughtspot.cloud",
-			} as any);
-
-			const testServer = new MCPServer({ props: mockProps, env: {} as any });
-			await testServer.init();
-			return testServer;
-		}
 
 		async function dashboardTools(testServer: MCPServer) {
 			const { listTools } = connect(testServer);
@@ -810,6 +763,72 @@ describe("MCP Server", () => {
 				);
 			},
 		);
+
+		describe("when session info is unavailable", () => {
+			async function serverWithoutSession() {
+				vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+					getSessionInfo: vi.fn().mockRejectedValue(new Error("unauthorized")),
+					instanceUrl: "https://test.thoughtspot.cloud",
+				} as any);
+				const testServer = new MCPServer({ props: mockProps, env: {} as any });
+				await testServer.init();
+				return testServer;
+			}
+
+			it("offers no dashboard tools", async () => {
+				expect(await dashboardTools(await serverWithoutSession())).toEqual([]);
+			});
+
+			it("rejects a create_dashboard call", async () => {
+				const { callTool } = connect(await serverWithoutSession());
+
+				const result = await callTool("create_dashboard", {
+					title: "Sales",
+					answers: [],
+					note_tile: "<p>Sales</p>",
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toContain(
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
+				);
+			});
+		});
+
+		it.each([
+			[
+				"instructions only",
+				{ title: "Sales", instructions: "Sales by region" },
+			],
+			["a task_id", { task_id: "task-1", instructions: "go ahead" }],
+			["answers but no note_tile", { title: "Sales", answers: [] }],
+		])(
+			"tells a client with a cached designer schema what to send when SpotterViz is off (%s)",
+			async (_label, args) => {
+				const testServer = await serverWith({ enableKaiosAgent: false });
+				const { callTool } = connect(testServer);
+
+				const result = await callTool("create_dashboard", args);
+
+				expect(result.isError).toBe(true);
+				const text = (result.content as any[])[0].text;
+				expect(text).toContain("create_dashboard needs a `title`");
+				expect(text).not.toMatch(/spotterviz/i);
+			},
+		);
+
+		it("keeps the original create_dashboard on versions before the designer, with SpotterViz on", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }, [], {
+					apiVersion: "2026-10-02",
+				}),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(["create_dashboard"]);
+			expect((tools[0].inputSchema as any).properties).not.toHaveProperty(
+				"instructions",
+			);
+		});
 	});
 
 	describe("Ping Tool", () => {
@@ -1532,7 +1551,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1577,7 +1595,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1626,7 +1643,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1671,7 +1687,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1766,7 +1781,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -1846,7 +1860,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -2105,7 +2118,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -2186,7 +2198,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -2228,7 +2239,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 					},
 					userName: "test-user",
 					currentOrgId: "test-org",
@@ -2283,7 +2293,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -2328,7 +2337,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -2376,7 +2384,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: discovery,
 					},
 					userName: "test-user",
@@ -2475,7 +2482,6 @@ describe("MCP Server", () => {
 							},
 							selfClusterName: "test-cluster",
 							selfClusterId: "test-cluster-123",
-							enableKaiosAgent: true,
 							enableSpotterDataSourceDiscovery: discovery,
 							isSpotterXEnabled,
 						},
@@ -2607,7 +2613,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -2645,7 +2650,6 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
-						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 					userName: "test-user",
@@ -2883,7 +2887,6 @@ describe("MCP Server", () => {
 							},
 							selfClusterName: "test-cluster",
 							selfClusterId: "test-cluster-123",
-							enableKaiosAgent: true,
 							enableSpotterDataSourceDiscovery: true,
 							isSpotterXEnabled,
 						},
