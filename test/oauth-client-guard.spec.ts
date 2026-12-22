@@ -2,11 +2,31 @@ import {
 	renderApprovalDialog,
 	renderTokenCallbackResponse,
 } from "@thoughtspot/mcp-auth";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	isSafeClientUri,
 	withOAuthClientGuard,
 } from "../src/oauth-client-guard";
+
+const span = vi.hoisted(() => ({
+	setAttribute: vi.fn(),
+	setAttributes: vi.fn(),
+}));
+vi.mock("../src/metrics/tracing/tracing-utils", () => ({
+	getActiveSpan: () => span,
+}));
+
+/** Everything the guard put on the span, merged. */
+function spanAttributes(): Record<string, unknown> {
+	const merged: Record<string, unknown> = {};
+	for (const [key, value] of span.setAttribute.mock.calls) {
+		merged[key] = value;
+	}
+	for (const [attributes] of span.setAttributes.mock.calls) {
+		Object.assign(merged, attributes);
+	}
+	return merged;
+}
 
 const ctx = {} as ExecutionContext;
 const HOST = "https://mcp.example.app";
@@ -473,6 +493,11 @@ describe("withOAuthClientGuard", () => {
 			return fetchMock;
 		}
 
+		beforeEach(() => {
+			span.setAttribute.mockClear();
+			span.setAttributes.mockClear();
+		});
+
 		afterEach(() => {
 			vi.unstubAllGlobals();
 			vi.restoreAllMocks();
@@ -661,6 +686,83 @@ describe("withOAuthClientGuard", () => {
 				expect(response.status).toBe(500);
 				expect(next).not.toHaveBeenCalled();
 			}
+		});
+
+		it("traces the redirect and the decision on the request's span", async () => {
+			stubInstance(Response.json({ allowed: false }));
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			await withOAuthClientGuard(codeHandler())(
+				storeToken(),
+				envWithLogin(ENFORCE, {
+					oauthReqInfo: { redirectUri: `${CUSTOM}?tenant=1` },
+					instanceUrl: INSTANCE,
+				}),
+				ctx,
+			);
+			const attributes = spanAttributes();
+			expect(attributes).toEqual({
+				"oauth.redirect_allowlist.mode": "enforce",
+				"oauth.redirect_host": "chat.acme.com",
+				"oauth.redirect_uri": CUSTOM,
+				"oauth.instance_host": "acme.thoughtspot.cloud",
+				"oauth.redirect_allowlist.decision": "not_allowed",
+				"oauth.redirect_allowlist.blocked": true,
+			});
+			expect(JSON.stringify(attributes)).not.toContain("user-token");
+		});
+
+		it("traces default and instance-allowed redirects as not blocked", async () => {
+			stubInstance(Response.json({ allowed: true }));
+			for (const [redirectUri, decision] of [
+				[CLAUDE, "default"],
+				[CUSTOM, "instance_allowed"],
+			]) {
+				span.setAttributes.mockClear();
+				await withOAuthClientGuard(
+					okHandler(
+						Response.json({ redirectTo: `${redirectUri}?code=secret` }),
+					),
+				)(
+					storeToken(),
+					envWithLogin(WARN, {
+						oauthReqInfo: { redirectUri },
+						instanceUrl: INSTANCE,
+					}),
+					ctx,
+				);
+				expect(spanAttributes()).toMatchObject({
+					"oauth.redirect_uri": redirectUri,
+					"oauth.redirect_allowlist.decision": decision,
+					"oauth.redirect_allowlist.blocked": false,
+				});
+				expect(JSON.stringify(spanAttributes())).not.toContain("secret");
+			}
+		});
+
+		it("traces the redirect without its code when the mode is off", async () => {
+			await withOAuthClientGuard(codeHandler())(
+				storeToken(),
+				envWithLogin({}),
+				ctx,
+			);
+			expect(spanAttributes()).toEqual({
+				"oauth.redirect_allowlist.mode": "off",
+				"oauth.redirect_host": "chat.acme.com",
+				"oauth.redirect_uri": CUSTOM,
+			});
+		});
+
+		it("traces an unreadable login state", async () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			await withOAuthClientGuard(codeHandler())(
+				storeToken(),
+				envWithLogin(WARN, { request: {} }),
+				ctx,
+			);
+			expect(spanAttributes()).toMatchObject({
+				"oauth.redirect_allowlist.decision": "unreadable_state",
+				"oauth.redirect_allowlist.blocked": false,
+			});
 		});
 	});
 });

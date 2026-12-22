@@ -1,5 +1,6 @@
 import { misconfiguredResponse } from "./env-config";
 import { escapeHtml, isHtml } from "./html-utils";
+import { getActiveSpan } from "./metrics/tracing/tracing-utils";
 import {
 	type RedirectAllowlistConfig,
 	getRedirectAllowlistConfig,
@@ -160,6 +161,38 @@ function logBlockedRedirect(step: string, uri: string): void {
 	console.warn(
 		`OAuth redirect blocked at ${step}: ${describeRedirectTarget(uri)}`,
 	);
+}
+
+/**
+ * The redirect URI without its query, which carries the authorization code
+ * once minted: enough to tell clients apart, such as Copilot Studio's
+ * per-connector paths.
+ */
+function redirectUriForTrace(uri: string): string {
+	try {
+		const url = new URL(uri);
+		return `${url.protocol}//${url.host}${url.pathname}`;
+	} catch {
+		return "unparseable";
+	}
+}
+
+/** Puts the login's redirect on the request's span, so it can be searched. */
+function traceRedirect(
+	redirectUri: string,
+	attributes: Record<string, string | boolean> = {},
+): void {
+	let target = "unparseable";
+	try {
+		target = describeRedirectTarget(redirectUri);
+	} catch {
+		// Keep the placeholder.
+	}
+	getActiveSpan()?.setAttributes({
+		"oauth.redirect_host": target,
+		"oauth.redirect_uri": redirectUriForTrace(redirectUri),
+		...attributes,
+	});
 }
 
 function quoteUri(uri: unknown): string {
@@ -330,6 +363,9 @@ async function guardStoreToken(
 	if (body?.redirectTo === undefined) {
 		return response;
 	}
+	if (typeof body.redirectTo === "string") {
+		traceRedirect(body.redirectTo);
+	}
 	if (!isSafeRedirectUri(body.redirectTo)) {
 		return rejectStoreToken("invalid_redirect_uri");
 	}
@@ -393,6 +429,7 @@ async function checkRedirectAllowlist(
 	env: any,
 	config: RedirectAllowlistConfig,
 ): Promise<Response | null> {
+	getActiveSpan()?.setAttribute("oauth.redirect_allowlist.mode", config.mode);
 	if (config.mode === "off") {
 		return null;
 	}
@@ -424,27 +461,39 @@ async function checkRedirectAllowlist(
 	) {
 		// Not a shape mcp-auth writes: don't let it skip the check.
 		console.warn("OAuth redirect allowlist: unreadable login state");
+		getActiveSpan()?.setAttributes({
+			"oauth.redirect_allowlist.decision": "unreadable_state",
+			"oauth.redirect_allowlist.blocked": config.mode === "enforce",
+		});
 		return config.mode === "enforce"
 			? rejectStoreToken("invalid_request")
 			: null;
 	}
-	if (
-		isDefaultAllowedRedirect(redirectUri, config.defaults) ||
-		(await isAllowedByInstance(instanceUrl, accessToken, redirectUri))
-	) {
-		return null;
-	}
-	// Hosts only: the rest of either URL is not needed to act on this.
+	// Hosts only: the rest of the instance URL is not needed to act on this.
 	let instanceHost = instanceUrl;
 	try {
 		instanceHost = new URL(instanceUrl).host;
 	} catch {
 		// Log it as stored.
 	}
+	const decision = isDefaultAllowedRedirect(redirectUri, config.defaults)
+		? "default"
+		: (await isAllowedByInstance(instanceUrl, accessToken, redirectUri))
+			? "instance_allowed"
+			: "not_allowed";
+	const blocked = decision === "not_allowed" && config.mode === "enforce";
+	traceRedirect(redirectUri, {
+		"oauth.instance_host": instanceHost,
+		"oauth.redirect_allowlist.decision": decision,
+		"oauth.redirect_allowlist.blocked": blocked,
+	});
+	if (decision !== "not_allowed") {
+		return null;
+	}
 	console.warn(
 		`OAuth redirect not on the allowlist (${config.mode}): ${describeRedirectTarget(redirectUri)} for instance ${instanceHost}`,
 	);
-	return config.mode === "enforce" ? rejectNotAllowlisted(redirectUri) : null;
+	return blocked ? rejectNotAllowlisted(redirectUri) : null;
 }
 
 function resolveGuardedRoute(

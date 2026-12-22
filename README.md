@@ -66,6 +66,14 @@ ThoughtSpot admins list the domains their own apps redirect to under **Admin > T
 - The deny list above still applies to every redirect, allowed or not.
 - Only new logins are checked. Connections made before enforcement keep working.
 - If either value is malformed, logins fail with a 500 instead of skipping the check.
+- Every `/store-token` request's trace records the redirect, in every mode:
+  - `oauth.redirect_host`: the host, or the scheme and host of an app redirect.
+  - `oauth.redirect_uri`: the redirect URI without its query (the query carries the authorization code).
+  - `oauth.redirect_allowlist.mode`: `off`, `warn` or `enforce`.
+  - In `warn` and `enforce` only:
+    - `oauth.instance_host`: the instance the user signed in to.
+    - `oauth.redirect_allowlist.decision`: `default`, `instance_allowed`, `not_allowed` or `unreadable_state`.
+    - `oauth.redirect_allowlist.blocked`: whether the login was refused.
 
 ### Restrict instances per domain
 
