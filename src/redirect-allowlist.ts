@@ -1,0 +1,155 @@
+import { EnvConfigError, parseJsonEnvVar } from "./env-config";
+import { canonicalHost } from "./redirect-denylist";
+
+/**
+ * Whether OAuth redirects must be on an allowlist: "off" (default), "warn"
+ * (allow but log what enforce would block) or "enforce".
+ */
+export const REDIRECT_ALLOWLIST_MODE_ENV_VAR = "OAUTH_REDIRECT_ALLOWLIST_MODE";
+
+/**
+ * Redirect destinations every instance accepts, such as well-known MCP
+ * clients. A JSON array of hosts ("claude.ai") and app schemes ("cursor://").
+ */
+export const DEFAULT_ALLOWED_REDIRECTS_ENV_VAR =
+	"OAUTH_DEFAULT_ALLOWED_REDIRECTS";
+
+export type RedirectAllowlistMode = "off" | "warn" | "enforce";
+
+/** A host matches exactly, on any port. A scheme matches every URI using it. */
+export type AllowedRedirect = { host: string } | { scheme: string };
+
+export interface RedirectAllowlistConfig {
+	mode: RedirectAllowlistMode;
+	defaults: readonly AllowedRedirect[];
+}
+
+/**
+ * Answers whether the instance's admin has allowed a redirect host. Needs a
+ * signed-in user; the instance never reveals the list itself.
+ */
+export const INSTANCE_REDIRECT_CHECK_PATH =
+	"/callosum/v1/session/mcp/redirect/validate";
+
+const INSTANCE_CHECK_TIMEOUT_MS = 5000;
+
+const MODES = new Set<RedirectAllowlistMode>(["off", "warn", "enforce"]);
+const SCHEME_ENTRY = /^([a-z][a-z0-9+.-]*):\/\/$/i;
+const HOST_ENTRY = /^(?:[^\s:/?#@\\[\]*%]+|\[[0-9a-f:.]+\])$/i;
+
+function parseMode(raw: unknown): RedirectAllowlistMode {
+	if (raw === undefined || raw === null || raw === "") {
+		return "off";
+	}
+	const mode = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+	if (!MODES.has(mode as RedirectAllowlistMode)) {
+		throw new EnvConfigError(
+			`${REDIRECT_ALLOWLIST_MODE_ENV_VAR} must be "off", "warn" or "enforce"`,
+		);
+	}
+	return mode as RedirectAllowlistMode;
+}
+
+function parseEntry(entry: unknown): AllowedRedirect {
+	const value = typeof entry === "string" ? entry.trim() : "";
+	const scheme = SCHEME_ENTRY.exec(value)?.[1].toLowerCase();
+	if (scheme === "http" || scheme === "https") {
+		throw new EnvConfigError(
+			`${DEFAULT_ALLOWED_REDIRECTS_ENV_VAR} entry ${JSON.stringify(entry)} would allow every web redirect; list hosts instead`,
+		);
+	}
+	if (scheme) {
+		return { scheme: `${scheme}:` };
+	}
+	const host = HOST_ENTRY.test(value) ? canonicalHost(value) : undefined;
+	if (!host) {
+		throw new EnvConfigError(
+			`${DEFAULT_ALLOWED_REDIRECTS_ENV_VAR} entry ${JSON.stringify(entry)} must be a host such as "claude.ai" or an app scheme such as "cursor://"`,
+		);
+	}
+	return { host };
+}
+
+/**
+ * Reads both variables. Throws EnvConfigError on malformed config so callers
+ * fail closed instead of letting unlisted redirects through.
+ */
+export function getRedirectAllowlistConfig(
+	env: Record<string, unknown> | undefined,
+): RedirectAllowlistConfig {
+	const mode = parseMode(env?.[REDIRECT_ALLOWLIST_MODE_ENV_VAR]);
+	const parsed = parseJsonEnvVar(
+		DEFAULT_ALLOWED_REDIRECTS_ENV_VAR,
+		env?.[DEFAULT_ALLOWED_REDIRECTS_ENV_VAR],
+	);
+	if (parsed === undefined) {
+		return { mode, defaults: [] };
+	}
+	if (!Array.isArray(parsed)) {
+		throw new EnvConfigError(
+			`${DEFAULT_ALLOWED_REDIRECTS_ENV_VAR} must be a JSON array`,
+		);
+	}
+	return { mode, defaults: parsed.map(parseEntry) };
+}
+
+/** True if the URI's host or app scheme is on the default list. */
+export function isDefaultAllowedRedirect(
+	uri: string,
+	defaults: readonly AllowedRedirect[],
+): boolean {
+	let url: URL;
+	try {
+		url = new URL(uri);
+	} catch {
+		return false;
+	}
+	const host = canonicalHost(url.hostname) ?? url.hostname.toLowerCase();
+	return defaults.some((allowed) =>
+		"scheme" in allowed
+			? allowed.scheme === url.protocol
+			: (url.protocol === "https:" || url.protocol === "http:") &&
+				host === allowed.host,
+	);
+}
+
+/**
+ * Asks the instance whether its admin allowed the redirect, as the user who
+ * just signed in. Any failure (an older instance without the endpoint, an
+ * error, a timeout) counts as not allowed.
+ */
+export async function isAllowedByInstance(
+	instanceUrl: string,
+	accessToken: string,
+	redirectUri: string,
+): Promise<boolean> {
+	try {
+		const response = await fetch(
+			`${instanceUrl.replace(/\/+$/, "")}${INSTANCE_REDIRECT_CHECK_PATH}`,
+			{
+				method: "POST",
+				headers: {
+					Accept: "application/json",
+					Authorization: `Bearer ${accessToken}`,
+					"Content-Type": "application/x-www-form-urlencoded",
+					"X-Requested-By": "ThoughtSpot",
+					"user-agent": "ThoughtSpot-ts-client",
+				},
+				body: new URLSearchParams({ redirect_uri: redirectUri }),
+				redirect: "manual",
+				signal: AbortSignal.timeout(INSTANCE_CHECK_TIMEOUT_MS),
+			},
+		);
+		if (!response.ok) {
+			console.warn(
+				`Redirect allowlist check failed on the instance: status ${response.status}`,
+			);
+			return false;
+		}
+		const body = (await response.json()) as { allowed?: unknown } | null;
+		return body?.allowed === true;
+	} catch (error) {
+		console.warn("Redirect allowlist check failed on the instance", error);
+		return false;
+	}
+}

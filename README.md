@@ -48,6 +48,25 @@ To make sure authorization codes are never sent to certain destinations, list th
 - A registration, or a redirect URI update, that includes a blocked URI is refused as a whole, and the error names the URI. Clients registered before a host was blocked can no longer authorize to it, and logins already in progress are stopped before the code is sent.
 - If the value is malformed, registration and authorization fail with a 500 instead of letting blocked hosts through.
 
+### Allowed redirect domains
+
+ThoughtSpot admins list the domains their own apps redirect to under **Admin > ThoughtSpot AI > Spotter MCP Server allowed domains** (all orgs only). The server checks a login's redirect URI after the user signs in to ThoughtSpot, before it creates the authorization code.
+
+- `OAUTH_REDIRECT_ALLOWLIST_MODE`: `off` (default), `warn` or `enforce`.
+  - `warn` lets every redirect through and logs the ones `enforce` would block.
+  - `enforce` refuses a redirect that is neither on the default list nor allowed by the instance. The user sees an error asking their admin to add the domain.
+- `OAUTH_DEFAULT_ALLOWED_REDIRECTS`: redirect destinations every instance accepts, as a JSON array of hosts and app schemes:
+
+  ```json
+  ["claude.ai", "claude.com", "chatgpt.com", "vscode.dev", "global.consent.azure-apim.net", "localhost", "127.0.0.1", "[::1]"]
+  ```
+
+  A host must match exactly (subdomains are not included), on any port. Copilot Studio redirects to `global.consent.azure-apim.net`, with a path of its own for each connector. An app scheme such as `cursor://` allows every redirect URI using it. No ports, paths, full URLs or wildcards.
+- Any other redirect is allowed only if the instance says so. Instances without the setting, or that can't be reached, count as not allowing it.
+- The deny list above still applies to every redirect, allowed or not.
+- Only new logins are checked. Connections made before enforcement keep working.
+- If either value is malformed, logins fail with a 500 instead of skipping the check.
+
 ### Restrict instances per domain
 
 When the Worker serves several custom domains, you can limit which ThoughtSpot instances each domain accepts with the `INSTANCE_ALLOWLIST_BY_HOST` environment variable. Its value is a JSON object that maps a hostname to its allowed instance URLs:

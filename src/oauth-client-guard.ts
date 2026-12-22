@@ -1,6 +1,12 @@
 import { misconfiguredResponse } from "./env-config";
 import { escapeHtml, isHtml } from "./html-utils";
 import {
+	type RedirectAllowlistConfig,
+	getRedirectAllowlistConfig,
+	isAllowedByInstance,
+	isDefaultAllowedRedirect,
+} from "./redirect-allowlist";
+import {
 	type RedirectDenylist,
 	getRedirectDenylist,
 	isDeniedRedirect,
@@ -21,7 +27,9 @@ import { PUBLIC_ROUTES } from "./routes";
 //
 // Registration is open to anyone, so a client's name and redirect URI prove
 // nothing about who it is. The guard therefore never lets an authorization code
-// go to a destination on the deny list (redirect-denylist.ts).
+// go to a destination on the deny list (redirect-denylist.ts), and, when the
+// allowlist is enforced, only lets one go to a destination on the default list
+// or allowed by the instance's admin (redirect-allowlist.ts).
 
 type FetchHandler = (
 	request: Request,
@@ -333,6 +341,112 @@ async function guardStoreToken(
 	return response;
 }
 
+// Where @thoughtspot/mcp-auth keeps an in-flight login (auth-state.ts). Read
+// here so the allowlist is checked before mcp-auth mints the code.
+const AUTH_STATE_KEY_PREFIX = "mcp_auth_state:";
+
+interface StoredAuthState {
+	oauthReqInfo?: { redirectUri?: unknown };
+	instanceUrl?: unknown;
+}
+
+async function loadAuthState(
+	env: any,
+	stateId: string,
+): Promise<StoredAuthState | null> {
+	const kv: KVNamespace | undefined = env?.OAUTH_KV;
+	if (!kv) {
+		return null;
+	}
+	try {
+		return await kv.get<StoredAuthState>(
+			`${AUTH_STATE_KEY_PREFIX}${stateId}`,
+			"json",
+		);
+	} catch {
+		return null;
+	}
+}
+
+function rejectNotAllowlisted(redirectUri: string): Response {
+	const url = new URL(redirectUri);
+	const error =
+		url.protocol === "https:"
+			? `Your ThoughtSpot administrator has not allowed ${url.hostname} to sign in to the Spotter MCP Server. Ask them to add it under Admin > ThoughtSpot AI > Spotter MCP Server allowed domains, then connect again.`
+			: "This application is not allowed to sign in to the Spotter MCP Server.";
+	return new Response(JSON.stringify({ error }), {
+		status: 403,
+		headers: {
+			"Content-Type": "application/json; charset=utf-8",
+			"Cache-Control": "no-store",
+		},
+	});
+}
+
+/**
+ * Checks the login's redirect against the allowlist after the user signed in
+ * to ThoughtSpot, and before mcp-auth mints the code. Requests mcp-auth will
+ * reject anyway (no token, unknown or expired state) go on to it unchecked.
+ */
+async function checkRedirectAllowlist(
+	request: Request,
+	env: any,
+	config: RedirectAllowlistConfig,
+): Promise<Response | null> {
+	if (config.mode === "off") {
+		return null;
+	}
+	const body = await readJson(request);
+	if (body === TOO_LARGE) {
+		return payloadTooLarge();
+	}
+	const accessToken = body?.token?.data?.token;
+	const stateId = body?.state;
+	if (
+		typeof accessToken !== "string" ||
+		!accessToken ||
+		typeof stateId !== "string" ||
+		!stateId
+	) {
+		return null;
+	}
+	const state = await loadAuthState(env, stateId);
+	if (!state) {
+		return null;
+	}
+	const redirectUri = state.oauthReqInfo?.redirectUri;
+	const instanceUrl = state.instanceUrl;
+	if (
+		typeof redirectUri !== "string" ||
+		!isSafeRedirectUri(redirectUri) ||
+		typeof instanceUrl !== "string" ||
+		!instanceUrl
+	) {
+		// Not a shape mcp-auth writes: don't let it skip the check.
+		console.warn("OAuth redirect allowlist: unreadable login state");
+		return config.mode === "enforce"
+			? rejectStoreToken("invalid_request")
+			: null;
+	}
+	if (
+		isDefaultAllowedRedirect(redirectUri, config.defaults) ||
+		(await isAllowedByInstance(instanceUrl, accessToken, redirectUri))
+	) {
+		return null;
+	}
+	// Hosts only: the rest of either URL is not needed to act on this.
+	let instanceHost = instanceUrl;
+	try {
+		instanceHost = new URL(instanceUrl).host;
+	} catch {
+		// Log it as stored.
+	}
+	console.warn(
+		`OAuth redirect not on the allowlist (${config.mode}): ${describeRedirectTarget(redirectUri)} for instance ${instanceHost}`,
+	);
+	return config.mode === "enforce" ? rejectNotAllowlisted(redirectUri) : null;
+}
+
 function resolveGuardedRoute(
 	method: string,
 	pathname: string,
@@ -388,8 +502,18 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 				);
 			case "authorize":
 				return guardAuthorizePage(request, env, ctx, next, denylist);
-			case "store-token":
-				return guardStoreToken(await next(request, env, ctx), denylist);
+			case "store-token": {
+				let allowlist: RedirectAllowlistConfig;
+				try {
+					allowlist = getRedirectAllowlistConfig(env);
+				} catch (error) {
+					return misconfiguredResponse("redirect allowlist", error);
+				}
+				return (
+					(await checkRedirectAllowlist(request, env, allowlist)) ??
+					guardStoreToken(await next(request, env, ctx), denylist)
+				);
+			}
 		}
 	};
 }
