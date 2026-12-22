@@ -19,6 +19,7 @@ ThoughtSpot Spotter MCP Server provides a set of tools for querying and retrievi
 
 - [Manual client registration](#manual-client-registration)
   - [Associating with a ThoughtSpot instance](#associate-with-a-thoughtspot-instance)
+  - [Blocked redirect hosts](#blocked-redirect-hosts)
 - [Contributing](#contributing)
   - [Local Development](#local-development)
 
@@ -30,6 +31,22 @@ For MCP hosts which do not(yet) support Dynamic client registration, or they req
 ### Associate with a ThoughtSpot instance
 
 Manual client registration also allows to associate with a specific ThoughtSpot instance, so that your users do not have to enter the Thoughtspot instance URL when doing the authorization flow. While registering the Oauth client add `ThoughtSpot URL` to the appropriate value.
+
+### Blocked redirect hosts
+
+Any client can register with any redirect URI that uses `https`, an app scheme, or `http` on `localhost`, `127.0.0.1` or `[::1]`. Redirect URIs that contain a fragment (`#`) or credentials (`user@host`) are refused.
+
+To make sure authorization codes are never sent to certain destinations, list them in the `OAUTH_DENIED_REDIRECT_HOSTS` environment variable, a JSON array of hosts and app schemes:
+
+```json
+["evil.example.com", "badapp://", "com.example.badapp://"]
+```
+
+- A host blocks that host and all its subdomains, on every scheme and port. `evil.example.com` also blocks `login.evil.example.com` and `myapp://evil.example.com`.
+- An app scheme, written with `://`, blocks every redirect URI using that scheme. `http://` and `https://` can't be listed.
+- Nothing else is accepted: no ports, paths, full URLs or wildcards.
+- A registration, or a redirect URI update, that includes a blocked URI is refused as a whole, and the error names the URI. Clients registered before a host was blocked can no longer authorize to it, and logins already in progress are stopped before the code is sent.
+- If the value is malformed, registration and authorization fail with a 500 instead of letting blocked hosts through.
 
 ### Restrict instances per domain
 
