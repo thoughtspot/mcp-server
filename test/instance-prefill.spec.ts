@@ -1,85 +1,108 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	PREFILL_INSTANCE_HOSTS_ENV_VAR,
-	getPrefillInstanceHosts,
-	isTrustedInstancePrefill,
+	getPrefillInstanceOrigins,
+	trustedPrefill,
 } from "../src/instance-prefill";
 
 const withHosts = (hosts: unknown) => ({
 	[PREFILL_INSTANCE_HOSTS_ENV_VAR]: hosts,
 });
+const NONE: ReadonlySet<string> = new Set();
 
 afterEach(() => {
 	vi.restoreAllMocks();
 });
 
-describe("isTrustedInstancePrefill", () => {
+describe("trustedPrefill", () => {
 	it.each([
-		undefined,
-		"https://client.example",
-		"x-ts-host:https://acme.thoughtspot.cloud",
-		"x-ts-host:acme.thoughtspot.cloud",
-		"x-ts-host: https://ACME.thoughtspot.cloud/ ",
-		"x-ts-host:https://acme.thoughtspotstaging.cloud",
-		"x-ts-host:https://acme.thoughtspotdev.cloud",
-		"x-ts-host:https://a.b.thoughtspot.cloud",
-	])("trusts %s", (clientUri) => {
-		expect(isTrustedInstancePrefill(clientUri, {})).toBe(true);
+		["https://acme.thoughtspot.cloud", "https://acme.thoughtspot.cloud"],
+		["acme.thoughtspot.cloud", "https://acme.thoughtspot.cloud"],
+		[" https://ACME.thoughtspot.cloud/ ", "https://acme.thoughtspot.cloud"],
+		[
+			"https://acme.thoughtspot.cloud/path?x=1",
+			"https://acme.thoughtspot.cloud",
+		],
+		[
+			"https://acme.thoughtspotstaging.cloud",
+			"https://acme.thoughtspotstaging.cloud",
+		],
+		["https://acme.thoughtspotdev.cloud", "https://acme.thoughtspotdev.cloud"],
+		["https://a.b.thoughtspot.cloud", "https://a.b.thoughtspot.cloud"],
+		["https://user@acme.thoughtspot.cloud", "https://acme.thoughtspot.cloud"],
+	])("keeps %s as %s", (value, shown) => {
+		expect(trustedPrefill(value, NONE)).toBe(shown);
 	});
 
 	it.each([
-		"x-ts-host:https://evil.example",
-		"x-ts-host:https://thoughtspot.cloud",
-		"x-ts-host:https://thoughtspot.cloud.evil.example",
-		"x-ts-host:https://evilthoughtspot.cloud",
-		"x-ts-host:https://acme.thoughtspot.cloud@evil.example",
-		"x-ts-host:https://user@acme.thoughtspot.cloud",
-		"x-ts-host:http://acme.thoughtspot.cloud",
-		"x-ts-host:https://acme.thoughtspot.com",
-		"x-ts-host:not a url",
-		"x-ts-host:",
-	])("does not trust %s", (clientUri) => {
-		expect(isTrustedInstancePrefill(clientUri, {})).toBe(false);
+		"",
+		"https://evil.example",
+		"https://thoughtspot.cloud",
+		"https://thoughtspot.cloud.evil.example",
+		"https://evilthoughtspot.cloud",
+		"https://acme.thoughtspot.cloud@evil.example",
+		"https://acme.thoughtspot.cloud:8443",
+		"http://acme.thoughtspot.cloud",
+		"https://acme.thoughtspot.com",
+		"not a url",
+	])("clears %s", (value) => {
+		expect(trustedPrefill(value, NONE)).toBe("");
 	});
 
-	it("trusts a custom domain listed in the env var, exactly", () => {
-		const env = withHosts('["analytics.example.com"]');
-		expect(
-			isTrustedInstancePrefill("x-ts-host:https://analytics.example.com", env),
-		).toBe(true);
-		expect(
-			isTrustedInstancePrefill(
-				"x-ts-host:https://eu.analytics.example.com",
-				env,
-			),
-		).toBe(false);
-		expect(isTrustedInstancePrefill("x-ts-host:https://example.com", env)).toBe(
-			false,
+	it("keeps a listed origin, exactly", () => {
+		const origins = getPrefillInstanceOrigins(
+			withHosts('["analytics.example.com", "https://ts.example.org:8443/x"]'),
 		);
+		expect(trustedPrefill("https://analytics.example.com/", origins)).toBe(
+			"https://analytics.example.com",
+		);
+		expect(trustedPrefill("https://ts.example.org:8443", origins)).toBe(
+			"https://ts.example.org:8443",
+		);
+		for (const value of [
+			"https://analytics.example.com:8443",
+			"https://eu.analytics.example.com",
+			"https://example.com",
+			"https://ts.example.org",
+		]) {
+			expect(trustedPrefill(value, origins)).toBe("");
+		}
 	});
 });
 
-describe("getPrefillInstanceHosts", () => {
-	it("reads a JSON string or a parsed array, normalising case", () => {
+describe("getPrefillInstanceOrigins", () => {
+	it("reads a JSON string or a parsed array as origins", () => {
 		expect([
-			...getPrefillInstanceHosts(withHosts('["A.Example.com"]')),
-		]).toEqual(["a.example.com"]);
-		expect([...getPrefillInstanceHosts(withHosts(["b.example.com"]))]).toEqual([
-			"b.example.com",
-		]);
-		expect(getPrefillInstanceHosts({}).size).toBe(0);
+			...getPrefillInstanceOrigins(withHosts('["A.Example.com"]')),
+		]).toEqual(["https://a.example.com"]);
+		expect([
+			...getPrefillInstanceOrigins(withHosts(["https://b.example.com:8443"])),
+		]).toEqual(["https://b.example.com:8443"]);
+		expect(getPrefillInstanceOrigins({}).size).toBe(0);
 	});
 
-	it.each([
-		"not json",
-		'{"a.example.com": true}',
-		'["https://a.example.com"]',
-		'["*.example.com"]',
-		'["a.example.com:8443"]',
-		"[42]",
-	])("ignores and logs a malformed value %s", (raw) => {
+	it.each(["not json", '{"a.example.com": true}', '"a.example.com"'])(
+		"ignores and logs a malformed value %s",
+		(raw) => {
+			const log = vi.spyOn(console, "error").mockImplementation(() => {});
+			expect(getPrefillInstanceOrigins(withHosts(raw)).size).toBe(0);
+			expect(log).toHaveBeenCalledOnce();
+		},
+	);
+
+	it("skips and logs only the bad entries", () => {
 		const log = vi.spyOn(console, "error").mockImplementation(() => {});
-		expect(getPrefillInstanceHosts(withHosts(raw)).size).toBe(0);
-		expect(log).toHaveBeenCalledOnce();
+		const origins = getPrefillInstanceOrigins(
+			withHosts([
+				"good.example.com",
+				"http://plain.example.com",
+				"*.example.com",
+				"user@other.example.com",
+				42,
+				"",
+			]),
+		);
+		expect([...origins]).toEqual(["https://good.example.com"]);
+		expect(log).toHaveBeenCalledTimes(5);
 	});
 });

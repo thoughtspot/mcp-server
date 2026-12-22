@@ -277,46 +277,23 @@ describe("withOAuthClientGuard", () => {
 			html.match(/<input[^>]*id="instanceUrl"[^>]*value="([^"]*)"/)?.[1] ??
 			html.match(/<input[^>]*value="([^"]*)"[^>]*id="instanceUrl"/)?.[1];
 
-		it.each([
-			"x-ts-host:https://acme.thoughtspot.cloud",
-			"x-ts-host:acme.thoughtspot.cloud",
-			"x-ts-host:https://champagne.thoughtspotstaging.cloud",
-			"x-ts-host:https://acme.thoughtspotdev.cloud",
-		])("keeps %s", async (clientUri) => {
-			expect(instanceValue(await consentFor(clientUri))).toMatch(
-				/^(https:\/\/)?[a-z]+\.thoughtspot(staging|dev)?\.cloud$/,
-			);
+		it("keeps a ThoughtSpot Cloud instance", async () => {
+			const html = await consentFor("x-ts-host:acme.thoughtspot.cloud");
+			expect(instanceValue(html)).toBe("https://acme.thoughtspot.cloud");
 		});
 
-		it("keeps a custom domain listed in OAUTH_PREFILL_INSTANCE_HOSTS", async () => {
+		it("clears any other instance", async () => {
+			const html = await consentFor("x-ts-host:https://evil.example");
+			expect(instanceValue(html)).toBe("");
+		});
+
+		it("keeps an instance listed in OAUTH_PREFILL_INSTANCE_HOSTS", async () => {
 			const html = await consentFor(
 				"x-ts-host:https://analytics.example.com",
 				undefined,
 				{ OAUTH_PREFILL_INSTANCE_HOSTS: '["analytics.example.com"]' },
 			);
 			expect(instanceValue(html)).toBe("https://analytics.example.com");
-		});
-
-		it("clears, without rejecting, when the env var is malformed", async () => {
-			vi.spyOn(console, "error").mockImplementation(() => {});
-			const html = await consentFor(
-				"x-ts-host:https://analytics.example.com",
-				undefined,
-				{ OAUTH_PREFILL_INSTANCE_HOSTS: "not json" },
-			);
-			expect(instanceValue(html)).toBe("");
-		});
-
-		it.each([
-			"x-ts-host:https://evil.example",
-			"x-ts-host:https://analytics.example.com",
-			"x-ts-host:https://thoughtspot.cloud.evil.example",
-			"x-ts-host:https://evilthoughtspot.cloud",
-			"x-ts-host:https://acme.thoughtspot.cloud@evil.example",
-			"x-ts-host:http://acme.thoughtspot.cloud",
-			"x-ts-host:not a url",
-		])("clears %s", async (clientUri) => {
-			expect(instanceValue(await consentFor(clientUri))).toBe("");
 		});
 
 		it("leaves a read-only instance from the host allowlist alone", async () => {
