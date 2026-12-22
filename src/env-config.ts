@@ -1,4 +1,4 @@
-/** A malformed environment variable. Callers fail closed on it. */
+/** A malformed environment variable. Callers decide whether to fail closed. */
 export class EnvConfigError extends Error {}
 
 /**

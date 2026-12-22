@@ -1,7 +1,6 @@
 import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
 import {
 	EnvConfigError,
-	MISCONFIGURED_MESSAGE,
 	misconfiguredResponse,
 	parseJsonEnvVar,
 } from "./env-config";
@@ -18,7 +17,6 @@ export const INSTANCE_ALLOWLIST_ENV_VAR = "INSTANCE_ALLOWLIST_BY_HOST";
 
 export const INSTANCE_NOT_PERMITTED_MESSAGE =
 	"This ThoughtSpot instance is not permitted on this endpoint.";
-export const ALLOWLIST_MISCONFIGURED_MESSAGE = MISCONFIGURED_MESSAGE;
 
 const HTTP_BAD_REQUEST = 400;
 const HTTP_FORBIDDEN = 403;
@@ -69,8 +67,6 @@ type FetchHandler = (
 	env: any,
 	ctx: ExecutionContext,
 ) => Promise<Response>;
-
-export { EnvConfigError as InstanceAllowlistConfigError };
 
 let cachedRaw: unknown;
 let cachedAllowlist: InstanceAllowlist = new Map();

@@ -1,9 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
+import { EnvConfigError, MISCONFIGURED_MESSAGE } from "../src/env-config";
 import {
-	ALLOWLIST_MISCONFIGURED_MESSAGE,
 	INSTANCE_ALLOWLIST_ENV_VAR,
 	INSTANCE_NOT_PERMITTED_MESSAGE,
-	InstanceAllowlistConfigError,
 	checkMcpInstanceAllowed,
 	getAllowedInstances,
 	isInstanceAllowed,
@@ -75,10 +74,8 @@ describe("parseInstanceAllowlist", () => {
 		["an empty entry", JSON.stringify({ [RESTRICTED_HOST]: [] })],
 		["a non-string URL", JSON.stringify({ [RESTRICTED_HOST]: [42] })],
 		["an http URL", JSON.stringify({ [RESTRICTED_HOST]: ["http://x.com"] })],
-	])("throws InstanceAllowlistConfigError for %s", (_label, raw) => {
-		expect(() => parseInstanceAllowlist(raw)).toThrow(
-			InstanceAllowlistConfigError,
-		);
+	])("throws EnvConfigError for %s", (_label, raw) => {
+		expect(() => parseInstanceAllowlist(raw)).toThrow(EnvConfigError);
 	});
 });
 
@@ -113,7 +110,7 @@ describe("parseInstanceAllowlist config shapes", () => {
 	it("throws a config error for an unparseable host key", () => {
 		expect(() =>
 			parseInstanceAllowlist(JSON.stringify({ "https://": [CHAMPAGNE] })),
-		).toThrow(InstanceAllowlistConfigError);
+		).toThrow(EnvConfigError);
 	});
 });
 
@@ -199,7 +196,7 @@ describe("checkMcpInstanceAllowed", () => {
 			CHAMPAGNE,
 		);
 		expect(response?.status).toBe(500);
-		expect(await response?.text()).toBe(ALLOWLIST_MISCONFIGURED_MESSAGE);
+		expect(await response?.text()).toBe(MISCONFIGURED_MESSAGE);
 	});
 });
 
@@ -433,7 +430,7 @@ describe("withInstanceAllowlist", () => {
 		);
 
 		expect(response.status).toBe(500);
-		expect(await response.text()).toBe(ALLOWLIST_MISCONFIGURED_MESSAGE);
+		expect(await response.text()).toBe(MISCONFIGURED_MESSAGE);
 		expect(inner).not.toHaveBeenCalled();
 	});
 });
