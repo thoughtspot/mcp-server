@@ -1,134 +1,88 @@
+import { EnvConfigError, parseJsonEnvVar } from "./env-config";
+
 /**
  * OAuth redirect destinations that must never receive an authorization code.
- * A JSON array of hosts ("evil.example"), URLs ("https://evil.example/cb") or
- * app schemes ("badapp:"). See parseEntry for what each form blocks.
+ * A JSON array of hosts ("evil.example") and app schemes ("badapp://").
  */
 export const REDIRECT_DENYLIST_ENV_VAR = "OAUTH_DENIED_REDIRECT_HOSTS";
 
-// A code sent here stays on the user's own computer. URL.hostname keeps the
-// brackets around an IPv6 address.
-const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-// A host with an optional port, and nothing else.
-const BARE_HOST = /^[^\s:/?#@\\]+(:\d+)?$/;
-
-interface DeniedRedirect {
-	/** Set only for app schemes: blocks that scheme alone. */
-	protocol?: string;
-	/** Blocks this host and every subdomain of it. Unset blocks the whole scheme. */
-	hostname?: string;
-}
+/** A host also covers its subdomains, on every scheme and port. */
+export type DeniedRedirect = { host: string } | { scheme: string };
 
 export type RedirectDenylist = readonly DeniedRedirect[];
 
-export class RedirectDenylistConfigError extends Error {}
+// "badapp://". Written with "//" because "com.example.app:" could be a
+// reverse-DNS app scheme or a host with a stray colon.
+const SCHEME_ENTRY = /^([a-z][a-z0-9+.-]*):\/\/$/i;
+// A hostname, or an IPv6 address in brackets. No port, path or wildcard.
+const HOST_ENTRY = /^(?:[^\s:/?#@\\[\]*%]+|\[[0-9a-f:.]+\])$/i;
 
 /**
- * Hosts from special-scheme URLs come back lowercased, decoded and in
- * punycode. App-scheme hosts are opaque, so decode and lowercase them here.
- * Trailing dots are dropped, so "evil.example." is "evil.example".
+ * Puts a host in the form URL gives special-scheme hosts: percent-decoded,
+ * lowercased and in punycode, without trailing dots. App-scheme URLs keep
+ * their host as written, so both entries and candidates go through this.
  */
-function normalizeHostname(hostname: string): string {
-	let decoded = hostname;
+function canonicalHost(host: string): string | undefined {
+	let decoded = host;
 	try {
-		decoded = decodeURIComponent(hostname);
+		decoded = decodeURIComponent(host);
 	} catch {
-		// Keep it as it is.
+		// Keep it as written.
 	}
-	return decoded.toLowerCase().replace(/\.+$/, "");
+	try {
+		return new URL(`https://${decoded}`).hostname.replace(/\.+$/, "");
+	} catch {
+		return undefined;
+	}
 }
 
-function configError(entry: unknown, reason: string) {
-	return new RedirectDenylistConfigError(
-		`${REDIRECT_DENYLIST_ENV_VAR} entry ${JSON.stringify(entry)} ${reason}`,
-	);
-}
-
-/**
- * - A host, with or without a port, blocks that host and all its subdomains on
- *   every scheme and port.
- * - An http or https URL blocks its whole host the same way; its path is
- *   ignored.
- * - An app URL ("badapp://host") blocks that host on that scheme only, and
- *   "badapp:" or "badapp://" blocks the scheme entirely.
- */
 function parseEntry(entry: unknown): DeniedRedirect {
 	const value = typeof entry === "string" ? entry.trim() : "";
-	if (!value) {
-		throw configError(entry, "must be a non-empty string");
-	}
-	if (value.includes("*")) {
-		throw configError(
-			entry,
-			"must not use wildcards: a host already blocks its subdomains",
+	const scheme = SCHEME_ENTRY.exec(value)?.[1].toLowerCase();
+	if (scheme === "http" || scheme === "https") {
+		throw new EnvConfigError(
+			`${REDIRECT_DENYLIST_ENV_VAR} entry ${JSON.stringify(entry)} would block every web redirect; list hosts instead`,
 		);
 	}
-	const isBareHost = BARE_HOST.test(value);
-	let url: URL;
-	try {
-		url = new URL(isBareHost ? `https://${value}` : value);
-	} catch {
-		throw configError(entry, "is not a host or a URL");
+	if (scheme) {
+		return { scheme: `${scheme}:` };
 	}
-	const hostname = normalizeHostname(url.hostname);
-	if (url.protocol === "http:" || url.protocol === "https:") {
-		if (!hostname) {
-			throw configError(entry, "has no host");
-		}
-		return { hostname };
+	const host = HOST_ENTRY.test(value) ? canonicalHost(value) : undefined;
+	if (!host) {
+		throw new EnvConfigError(
+			`${REDIRECT_DENYLIST_ENV_VAR} entry ${JSON.stringify(entry)} must be a host such as "evil.example" or an app scheme such as "badapp://"`,
+		);
 	}
-	return hostname
-		? { protocol: url.protocol, hostname }
-		: { protocol: url.protocol };
+	return { host };
 }
 
 /**
  * Returns the configured entries, or an empty list when the variable is unset.
- * Throws RedirectDenylistConfigError on malformed config so callers fail
- * closed instead of silently letting blocked hosts through.
+ * Throws EnvConfigError on malformed config so callers fail closed instead of
+ * letting blocked hosts through.
  */
 export function getRedirectDenylist(
 	env: Record<string, unknown> | undefined,
 ): RedirectDenylist {
-	const raw = env?.[REDIRECT_DENYLIST_ENV_VAR];
-	if (
-		raw === undefined ||
-		raw === null ||
-		(typeof raw === "string" && !raw.trim())
-	) {
+	const parsed = parseJsonEnvVar(
+		REDIRECT_DENYLIST_ENV_VAR,
+		env?.[REDIRECT_DENYLIST_ENV_VAR],
+	);
+	if (parsed === undefined) {
 		return [];
 	}
-	let parsed: unknown = raw;
-	if (typeof raw === "string") {
-		try {
-			parsed = JSON.parse(raw);
-		} catch (error) {
-			throw new RedirectDenylistConfigError(
-				`${REDIRECT_DENYLIST_ENV_VAR} is not valid JSON: ${(error as Error).message}`,
-			);
-		}
-	}
 	if (!Array.isArray(parsed)) {
-		throw new RedirectDenylistConfigError(
+		throw new EnvConfigError(
 			`${REDIRECT_DENYLIST_ENV_VAR} must be a JSON array`,
 		);
 	}
 	return parsed.map(parseEntry);
 }
 
-export function isLoopbackHost(hostname: string): boolean {
-	return LOOPBACK_HOSTS.has(hostname);
-}
-
-export function isLoopbackRedirect(uri: string): boolean {
-	const url = new URL(uri);
-	return (
-		(url.protocol === "http:" || url.protocol === "https:") &&
-		isLoopbackHost(url.hostname)
-	);
-}
-
-/** True if the URI is on the deny list. A URI that does not parse is denied. */
+/**
+ * True if the URI is on the deny list, loopback included. A URI that does not
+ * parse is denied. Run isSafeRedirectUri as well: this only consults the list.
+ */
 export function isDeniedRedirect(
 	uri: string,
 	denylist: RedirectDenylist,
@@ -139,43 +93,10 @@ export function isDeniedRedirect(
 	} catch {
 		return true;
 	}
-	const hostname = normalizeHostname(url.hostname);
-	return denylist.some((denied) => {
-		if (denied.protocol !== undefined && denied.protocol !== url.protocol) {
-			return false;
-		}
-		if (denied.hostname === undefined) {
-			return true;
-		}
-		return (
-			hostname === denied.hostname || hostname.endsWith(`.${denied.hostname}`)
-		);
-	});
-}
-
-/**
- * Whether an authorization code may be sent to this URI. Expects a URI that
- * already passed isSafeRedirectUri. The deny list applies to every host,
- * loopback included.
- */
-export function isPermittedRedirect(
-	uri: string,
-	denylist: RedirectDenylist,
-): boolean {
-	// RFC 6749 section 3.1.2: a redirection endpoint must not include a
-	// fragment. URL.hash is empty for a bare "#", so test the raw string.
-	if (uri.includes("#")) {
-		return false;
-	}
-	let url: URL;
-	try {
-		url = new URL(uri);
-	} catch {
-		return false;
-	}
-	// "https://good.example@evil.example" style URIs have no legitimate use.
-	if (url.username || url.password) {
-		return false;
-	}
-	return !isDeniedRedirect(uri, denylist);
+	const host = canonicalHost(url.hostname) ?? url.hostname.toLowerCase();
+	return denylist.some((denied) =>
+		"scheme" in denied
+			? denied.scheme === url.protocol
+			: host === denied.host || host.endsWith(`.${denied.host}`),
+	);
 }

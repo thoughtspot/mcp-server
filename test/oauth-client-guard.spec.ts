@@ -4,9 +4,7 @@ import {
 } from "@thoughtspot/mcp-auth";
 import { describe, expect, it, vi } from "vitest";
 import {
-	describeRedirectTarget,
 	isSafeClientUri,
-	isSafeRedirectUri,
 	withOAuthClientGuard,
 } from "../src/oauth-client-guard";
 
@@ -30,30 +28,6 @@ function okHandler(response?: Response) {
 	return vi.fn(async () => response ?? new Response("ok", { status: 200 }));
 }
 
-describe("isSafeRedirectUri", () => {
-	it.each([
-		"https://claude.ai/api/mcp/auth_callback",
-		"http://127.0.0.1:33418/callback",
-		"http://localhost:6274/callback",
-		"http://[::1]:6274/callback",
-		"cursor://anysphere.cursor-retrieval/oauth/callback",
-	])("accepts %s", (uri) => {
-		expect(isSafeRedirectUri(uri)).toBe(true);
-	});
-
-	it.each([
-		"javascript:alert(document.domain)",
-		" JaVaScRiPt:alert(1)",
-		"data:text/html,<script>alert(1)</script>",
-		"vbscript:msgbox",
-		"http://evil.example.com/cb",
-		"not a url",
-		42,
-	])("rejects %s", (uri) => {
-		expect(isSafeRedirectUri(uri)).toBe(false);
-	});
-});
-
 describe("isSafeClientUri", () => {
 	it("accepts absent and plain values", () => {
 		expect(isSafeClientUri(undefined)).toBe(true);
@@ -68,15 +42,6 @@ describe("isSafeClientUri", () => {
 	});
 });
 
-describe("describeRedirectTarget", () => {
-	it("shows the host for web URLs and the scheme for app URLs", () => {
-		expect(describeRedirectTarget("https://claude.ai/cb")).toBe("claude.ai");
-		expect(describeRedirectTarget("cursor://anysphere.cursor/cb")).toBe(
-			"cursor://anysphere.cursor",
-		);
-	});
-});
-
 describe("withOAuthClientGuard", () => {
 	it("rejects a registration with a javascript: redirect URI", async () => {
 		const next = okHandler();
@@ -86,10 +51,36 @@ describe("withOAuthClientGuard", () => {
 			ctx,
 		);
 		expect(response.status).toBe(400);
-		expect(await response.json()).toMatchObject({
+		expect(await response.json()).toEqual({
 			error: "invalid_client_metadata",
+			error_description:
+				'redirect_uri "javascript:alert(1)" must not use the javascript scheme',
 		});
 		expect(next).not.toHaveBeenCalled();
+	});
+
+	it("rejects a registration with a redirect URI fragment and names it", async () => {
+		const response = await withOAuthClientGuard(okHandler())(
+			jsonPost("/register", {
+				redirect_uris: ["https://claude.ai/cb", "https://claude.ai/cb#x"],
+			}),
+			{},
+			ctx,
+		);
+		expect(response.status).toBe(400);
+		expect(await response.json()).toMatchObject({
+			error_description:
+				'redirect_uri "https://claude.ai/cb#x" must not contain a fragment (#)',
+		});
+	});
+
+	it("rejects redirect_uris that is not an array", async () => {
+		const response = await withOAuthClientGuard(okHandler())(
+			jsonPost("/register", { redirect_uris: "https://claude.ai/cb" }),
+			{},
+			ctx,
+		);
+		expect(response.status).toBe(400);
 	});
 
 	it("rejects a registration whose client_uri carries markup", async () => {
@@ -335,9 +326,9 @@ describe("withOAuthClientGuard", () => {
 				ctx,
 			);
 			expect(response.status).toBe(400);
-			expect(await response.json()).toMatchObject({
+			expect(await response.json()).toEqual({
 				error: "invalid_client_metadata",
-				error_description: expect.stringContaining("not allowed"),
+				error_description: `redirect_uri "${EVIL}" is not allowed on this server`,
 			});
 			expect(next).not.toHaveBeenCalled();
 		});

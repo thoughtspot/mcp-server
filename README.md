@@ -36,17 +36,16 @@ Manual client registration also allows to associate with a specific ThoughtSpot 
 
 Any client can register with any redirect URI that uses `https`, an app scheme, or `http` on `localhost`, `127.0.0.1` or `[::1]`. Redirect URIs that contain a fragment (`#`) or credentials (`user@host`) are refused.
 
-To make sure authorization codes are never sent to certain destinations, list them in the `OAUTH_DENIED_REDIRECT_HOSTS` environment variable, a JSON array:
+To make sure authorization codes are never sent to certain destinations, list them in the `OAUTH_DENIED_REDIRECT_HOSTS` environment variable, a JSON array of hosts and app schemes:
 
 ```json
-["evil.example.com", "https://bad.example.org/oauth/callback", "badapp:", "otherapp://blocked"]
+["evil.example.com", "badapp://", "com.example.badapp://"]
 ```
 
-- A host blocks that host and all its subdomains, on every scheme and port. `evil.example.com` also blocks `login.evil.example.com`.
-- An `http` or `https` URL blocks its whole host the same way. Its path is ignored.
-- An app URL such as `otherapp://blocked` blocks that host on that scheme only. `badapp:` blocks the whole scheme.
-- Wildcards are not supported and not needed.
-- A registration, or a redirect URI update, that includes a blocked URI is refused as a whole. Clients registered before a host was blocked can no longer authorize to it, and logins already in progress are stopped before the code is sent.
+- A host blocks that host and all its subdomains, on every scheme and port. `evil.example.com` also blocks `login.evil.example.com` and `myapp://evil.example.com`.
+- An app scheme, written with `://`, blocks every redirect URI using that scheme. `http://` and `https://` can't be listed.
+- Nothing else is accepted: no ports, paths, full URLs or wildcards.
+- A registration, or a redirect URI update, that includes a blocked URI is refused as a whole, and the error names the URI. Clients registered before a host was blocked can no longer authorize to it, and logins already in progress are stopped before the code is sent.
 - If the value is malformed, registration and authorization fail with a 500 instead of letting blocked hosts through.
 
 ### Restrict instances per domain
