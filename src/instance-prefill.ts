@@ -1,9 +1,11 @@
 import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
+import { parseJsonEnvVar } from "./env-config";
 
 /**
- * Hosts, besides ThoughtSpot's own cloud domains, whose instance URL a
- * client's client_uri ("x-ts-host:<url>") may pre-fill on the consent page.
- * JSON array of hostnames, e.g. ["analytics.example.com"].
+ * Instances, besides ThoughtSpot's own cloud domains, that a client's
+ * client_uri ("x-ts-host:<url>") may pre-fill on the consent page. JSON array
+ * of hostnames or https URLs, e.g. ["analytics.example.com"]. Matched by exact
+ * origin, port included.
  */
 export const PREFILL_INSTANCE_HOSTS_ENV_VAR = "OAUTH_PREFILL_INSTANCE_HOSTS";
 
@@ -15,80 +17,96 @@ const PREFILL_INSTANCE_DOMAINS = [
 	"thoughtspotdev.cloud",
 ] as const;
 
-const BARE_HOST = /^[a-z0-9.-]+$/;
+// The free-text instance field. A read-only one comes from a host's instance
+// allowlist and holds an approved value, so it is left alone.
+const INSTANCE_INPUT_SELECTOR = "input#instanceUrl:not([readonly])";
 
-let cachedRaw: unknown;
-let cachedHosts: ReadonlySet<string> = new Set();
-
-/**
- * Accepts a JSON string or an already-parsed array. A malformed value only
- * turns off the extra hosts: pre-fill is a convenience, so it is logged and
- * no sign-in is blocked.
- */
-export function getPrefillInstanceHosts(
-	env: Record<string, unknown> | undefined,
-): ReadonlySet<string> {
-	const raw = env?.[PREFILL_INSTANCE_HOSTS_ENV_VAR];
-	if (raw === undefined || raw === null || raw === "") {
-		return new Set();
-	}
-	if (raw === cachedRaw) {
-		return cachedHosts;
-	}
-	let hosts: ReadonlySet<string> = new Set();
+function toOrigin(value: string): string | undefined {
 	try {
-		const parsed = typeof raw === "string" ? JSON.parse(raw) : raw;
-		if (!Array.isArray(parsed)) {
-			throw new Error("must be a JSON array of hostnames");
-		}
-		hosts = new Set(
-			parsed.map((entry) => {
-				const host =
-					typeof entry === "string" ? entry.trim().toLowerCase() : "";
-				if (!BARE_HOST.test(host)) {
-					throw new Error(`invalid entry ${JSON.stringify(entry)}`);
-				}
-				return host;
-			}),
-		);
-	} catch (error) {
-		console.error(
-			`${PREFILL_INSTANCE_HOSTS_ENV_VAR} is ignored: ${(error as Error).message}`,
-		);
+		return validateAndSanitizeUrl(value);
+	} catch {
+		return undefined;
 	}
-	cachedRaw = raw;
-	cachedHosts = hosts;
-	return hosts;
 }
 
-/** Whether the consent page may keep the instance a client_uri pre-fills. */
-export function isTrustedInstancePrefill(
-	clientUri: string | undefined,
+/**
+ * The origins listed in the env var. Pre-fill is a convenience, so a bad
+ * value or entry is logged and skipped rather than blocking any sign-in.
+ */
+export function getPrefillInstanceOrigins(
 	env: Record<string, unknown> | undefined,
-): boolean {
-	const match = clientUri?.match(/x-ts-host:(.*)/);
-	if (!match) {
-		return true;
-	}
-	const value = match[1].trim();
-	// Credentials have no use in an instance URL, and mcp-auth's sanitizing
-	// would hide them from the check below.
-	if (value.includes("@")) {
-		return false;
-	}
-	let url: URL;
+): ReadonlySet<string> {
+	const name = PREFILL_INSTANCE_HOSTS_ENV_VAR;
+	let parsed: unknown;
 	try {
-		url = new URL(validateAndSanitizeUrl(value));
-	} catch {
-		return false;
+		parsed = parseJsonEnvVar(name, env?.[name]);
+	} catch (error) {
+		console.error(`${name} is ignored: ${(error as Error).message}`);
+		return new Set();
 	}
-	if (url.protocol !== "https:") {
-		return false;
+	if (parsed === undefined) {
+		return new Set();
 	}
-	const hostname = url.hostname;
-	return (
+	if (!Array.isArray(parsed)) {
+		console.error(`${name} is ignored: it must be a JSON array`);
+		return new Set();
+	}
+	const origins = new Set<string>();
+	for (const entry of parsed) {
+		// A wildcard or credentials would parse to some origin but never mean it.
+		const origin =
+			typeof entry === "string" && !/[*@]/.test(entry)
+				? toOrigin(entry)
+				: undefined;
+		if (origin) {
+			origins.add(origin);
+		} else {
+			console.error(
+				`${name} entry ${JSON.stringify(entry)} is ignored: it must be a hostname or an https URL`,
+			);
+		}
+	}
+	return origins;
+}
+
+/**
+ * The instance to show for a pre-filled value: its sanitized origin when it
+ * is trusted, otherwise "" so the user types their own.
+ */
+export function trustedPrefill(
+	value: string,
+	trustedOrigins: ReadonlySet<string>,
+): string {
+	const origin = value.trim() ? toOrigin(value) : undefined;
+	if (!origin) {
+		return "";
+	}
+	const url = new URL(origin);
+	const onThoughtSpotCloud =
+		url.port === "" &&
 		PREFILL_INSTANCE_DOMAINS.some((domain) =>
-			hostname.endsWith(`.${domain}`),
-		) || getPrefillInstanceHosts(env).has(hostname)
-	);
+			url.hostname.endsWith(`.${domain}`),
+		);
+	return onThoughtSpotCloud || trustedOrigins.has(origin) ? origin : "";
+}
+
+/**
+ * Rewrites the consent page's free-text instance field so the value checked,
+ * shown and submitted is the same trusted origin, or empty.
+ */
+export function restrictInstancePrefill(
+	response: Response,
+	env: Record<string, unknown> | undefined,
+): Response {
+	const trustedOrigins = getPrefillInstanceOrigins(env);
+	return new HTMLRewriter()
+		.on(INSTANCE_INPUT_SELECTOR, {
+			element(input) {
+				input.setAttribute(
+					"value",
+					trustedPrefill(input.getAttribute("value") ?? "", trustedOrigins),
+				);
+			},
+		})
+		.transform(response);
 }

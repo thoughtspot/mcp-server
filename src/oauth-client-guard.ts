@@ -1,6 +1,6 @@
 import { misconfiguredResponse } from "./env-config";
 import { escapeHtml, isHtml } from "./html-utils";
-import { isTrustedInstancePrefill } from "./instance-prefill";
+import { restrictInstancePrefill } from "./instance-prefill";
 import {
 	type RedirectDenylist,
 	getRedirectDenylist,
@@ -39,10 +39,6 @@ interface StoredClient {
 const HTML_SPECIAL_CHARS = /["'<>`]/;
 const REDIRECT_URIS_UPDATE_PATH = /^\/register\/[^/]+\/redirect-uris$/;
 const CONSENT_SUBTITLE_SELECTOR = ".approval-subtitle";
-// The free-text instance field. A read-only one comes from a host's instance
-// allowlist and holds an approved value, so it is left alone.
-const INSTANCE_INPUT_SELECTOR = "input#instanceUrl:not([readonly])";
-
 const REDIRECT_BLOCKED_MESSAGE = "This redirect URI is not allowed.";
 // Enough to recognise the URI in an error, without echoing a huge body back.
 const MAX_QUOTED_URI_LENGTH = 200;
@@ -252,7 +248,6 @@ function showClientOnConsentPage(
 	response: Response,
 	client: StoredClient,
 	redirectUri: string,
-	env: any,
 ): Response {
 	const name = client.clientName?.trim() || "An unnamed application";
 	const target = `<strong>${escapeHtml(describeRedirectTarget(redirectUri))}</strong>`;
@@ -260,15 +255,7 @@ function showClientOnConsentPage(
 		? `an application on this computer (${target})`
 		: target;
 	const notice = `<div class="approval-subtitle">You are granting access to ${destination}. It calls itself <strong>${escapeHtml(name)}</strong>, a name ThoughtSpot has not verified. Continue only if you started this connection.</div>`;
-	const clearPrefill = !isTrustedInstancePrefill(client.clientUri, env);
 	return new HTMLRewriter()
-		.on(INSTANCE_INPUT_SELECTOR, {
-			element(element) {
-				if (clearPrefill) {
-					element.setAttribute("value", "");
-				}
-			},
-		})
 		.on(CONSENT_SUBTITLE_SELECTOR, {
 			element(element) {
 				element.before(notice, { html: true });
@@ -310,7 +297,11 @@ async function guardAuthorizePage(
 	}
 	const response = await next(request, env, ctx);
 	if (response.ok && isHtml(response)) {
-		return showClientOnConsentPage(response, client, redirectUri, env);
+		return showClientOnConsentPage(
+			restrictInstancePrefill(response, env),
+			client,
+			redirectUri,
+		);
 	}
 	return response;
 }
