@@ -1,17 +1,18 @@
 /**
  * The `answer_id` handed to the host agent for each Analytics Agent answer: a JSON string,
  * written here when a conversation stream yields an answer and read back by the tools that
- * take one (get_data, create_dashboard, modify_dashboard).
+ * take one (get_data, create_dashboard).
  *
- * `session_id` + `gen_no` name the answer for export and dashboards, but expire after about
- * 8 hours. `conversation_id` (plus `message_id` for Spotter 3) stays valid as long as the
- * conversation does and lets the answer be loaded again for fresh ids. SpotterX answers have
- * no message id, so an id with `conversation_id` and no `message_id` is a SpotterX one.
+ * Those tools always regenerate the answer rather than read the session it was handed out
+ * with. That session expires after about 8 hours, and still shows the original after a user
+ * edits the answer. Regenerating takes `conversation_id` plus `message_id` for Spotter 3, or
+ * plus the original `session_id` + `gen_no` for SpotterX, whose recipe is stored under them.
+ * SpotterX answers have no message id, so an id without a `message_id` is a SpotterX one.
  */
 
-/** How to load an answer again once its session ids expire */
-export type AnswerReloadIds =
-	// Reloaded through its conversation message
+/** What it takes to regenerate an answer */
+export type AnswerRegenerationIds =
+	// Loaded through its conversation message, as last edited
 	| { kind: "spotter3"; conversationId: string; messageId: string }
 	// Rebuilt from the recipe stored under its conversation
 	| {
@@ -21,11 +22,10 @@ export type AnswerReloadIds =
 			genNo: number;
 	  };
 
-export interface ParsedAnswerId {
-	sessionIdentifier: string;
-	generationNumber: number;
-	// Absent for an `answer_id` issued before conversation ids were added
-	reload?: AnswerReloadIds;
+/** An answer to put on a dashboard, before it is regenerated */
+export interface ParsedAnswer {
+	title: string;
+	ids: AnswerRegenerationIds;
 }
 
 export function buildAnswerId(
@@ -40,39 +40,31 @@ export function buildAnswerId(
 	});
 }
 
-/** Parse an `answer_id`. Undefined (and logged) when it is malformed. */
-export function parseAnswerId(answerId: string): ParsedAnswerId | undefined {
+/**
+ * Parse an `answer_id`. Undefined (and logged) when it is malformed, or was issued before
+ * conversation ids were added and so cannot be regenerated.
+ */
+export function parseAnswerId(
+	answerId: string,
+): AnswerRegenerationIds | undefined {
 	try {
-		const { session_id, gen_no, conversation_id, message_id } =
-			JSON.parse(answerId);
-		if (session_id !== undefined && gen_no !== undefined) {
-			return {
-				sessionIdentifier: session_id,
-				generationNumber: gen_no,
-				reload: parseReloadIds(conversation_id, message_id, session_id, gen_no),
-			};
+		const {
+			session_id: sessionId,
+			gen_no: genNo,
+			conversation_id: conversationId,
+			message_id: messageId,
+		} = JSON.parse(answerId);
+		if (typeof conversationId === "string") {
+			if (typeof messageId === "string") {
+				return { kind: "spotter3", conversationId, messageId };
+			}
+			if (typeof sessionId === "string" && typeof genNo === "number") {
+				return { kind: "spotterx", conversationId, sessionId, genNo };
+			}
 		}
 	} catch {
 		// Logged below with the other malformed ids
 	}
 	console.error("Could not parse answer_id:", answerId);
-	return undefined;
-}
-
-function parseReloadIds(
-	conversationId: unknown,
-	messageId: unknown,
-	sessionId: unknown,
-	genNo: unknown,
-): AnswerReloadIds | undefined {
-	if (typeof conversationId !== "string") {
-		return undefined;
-	}
-	if (typeof messageId === "string") {
-		return { kind: "spotter3", conversationId, messageId };
-	}
-	if (typeof sessionId === "string" && typeof genNo === "number") {
-		return { kind: "spotterx", conversationId, sessionId, genNo };
-	}
 	return undefined;
 }
