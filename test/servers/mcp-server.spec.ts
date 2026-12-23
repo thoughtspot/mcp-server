@@ -799,21 +799,36 @@ describe("MCP Server", () => {
 			[
 				"instructions only",
 				{ title: "Sales", instructions: "Sales by region" },
+				["answers", "note_tile"],
 			],
-			["a task_id", { task_id: "task-1", instructions: "go ahead" }],
-			["answers but no note_tile", { title: "Sales", answers: [] }],
+			[
+				"a task_id",
+				{ task_id: "task-1", instructions: "go ahead" },
+				["title", "answers", "note_tile"],
+			],
+			["no note_tile", { title: "Sales", answers: [] }, ["note_tile"]],
+			["no title", { answers: [], note_tile: "<p>Sales</p>" }, ["title"]],
+			[
+				"malformed answers",
+				{ title: "Sales", answers: "answer-1", note_tile: "<p>Sales</p>" },
+				["answers"],
+			],
 		])(
-			"tells a client with a cached designer schema what to send when SpotterViz is off (%s)",
-			async (_label, args) => {
+			"says what create_dashboard needs, and which fields were wrong, when SpotterViz is off (%s)",
+			async (_label, args, badFields) => {
 				const testServer = await serverWith({ enableKaiosAgent: false });
 				const { callTool } = connect(testServer);
 
 				const result = await callTool("create_dashboard", args);
 
 				expect(result.isError).toBe(true);
-				const text = (result.content as any[])[0].text;
+				const text: string = (result.content as any[])[0].text;
 				expect(text).toContain("create_dashboard needs a `title`");
 				expect(text).not.toMatch(/spotterviz/i);
+				const problems = text.split("Problems found: ")[1].split("; ");
+				expect(problems.map((problem) => problem.split(":")[0]).sort()).toEqual(
+					[...badFields].sort(),
+				);
 			},
 		);
 

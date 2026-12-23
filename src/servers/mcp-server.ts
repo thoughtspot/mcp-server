@@ -660,20 +660,25 @@ export class MCPServer extends BaseMCPServer {
 
 		// Same reasoning for the dashboard tools: a cached tool list can predate a change to the
 		// SpotterViz setting or the Liveboard privilege.
+		let dashboardMode: DashboardToolMode = "none";
 		if (DASHBOARD_TOOL_NAMES.includes(name)) {
 			await this.ensureSessionInfo();
-			const mode = this.dashboardToolMode();
-			if (mode === "none") {
+			dashboardMode = this.dashboardToolMode();
+			if (dashboardMode === "none") {
 				return this.createErrorResponse(
 					"You do not have access to create or edit Liveboards in ThoughtSpot.",
-					`${name} rejected: missing Liveboard creation privilege`,
+					`${name} rejected: dashboard tools unavailable (no Liveboard privilege or session info)`,
 				);
 			}
-			if (!DASHBOARD_TOOLS_BY_MODE[mode].some((tool) => tool.name === name)) {
+			if (
+				!DASHBOARD_TOOLS_BY_MODE[dashboardMode].some(
+					(tool) => tool.name === name,
+				)
+			) {
 				return this.createErrorResponse(
 					"This tool is not available. Use create_dashboard with answer ids to save answers " +
 						"to a dashboard instead.",
-					`${name} rejected: not available in ${mode} dashboard mode`,
+					`${name} rejected: not available in ${dashboardMode} dashboard mode`,
 				);
 			}
 		}
@@ -752,7 +757,7 @@ export class MCPServer extends BaseMCPServer {
 			}
 
 			case ToolName.CreateDashboard: {
-				return this.dashboardToolMode() === "designer"
+				return dashboardMode === "designer"
 					? this.callCreateDashboard(request, recorder)
 					: this.callCreateDashboardLegacy(request, recorder);
 			}
@@ -1322,17 +1327,23 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	) {
 		const span = trace.getSpan(context.active());
 		// A client that cached the designer's schema sends no note_tile, and often no answers. Tell it
-		// what to send rather than failing on schema parsing.
-		const args = request.params.arguments;
-		if (args?.answers === undefined || args?.note_tile === undefined) {
+		// what to send, and which fields were wrong, rather than failing on schema parsing.
+		const parsed = CreateDashboardLegacyInputSchema.safeParse(
+			request.params.arguments,
+		);
+		if (!parsed.success) {
+			const problems = parsed.error.issues
+				.slice(0, 3)
+				.map(({ path, message }) =>
+					path.length > 0 ? `${path.join(".")}: ${message}` : message,
+				)
+				.join("; ");
 			return this.createErrorResponse(
-				"create_dashboard needs a `title`, the `answers` to save from a prior analysis, and a " +
-					"`note_tile` with an HTML summary of the dashboard.",
-				"create_dashboard rejected: missing answers or note_tile",
+				`create_dashboard needs a \`title\`, the \`answers\` to save from a prior analysis, and a \`note_tile\` with an HTML summary of the dashboard. Problems found: ${problems}`,
+				"create_dashboard rejected: invalid legacy arguments",
 			);
 		}
-		const { title, answers, note_tile } =
-			CreateDashboardLegacyInputSchema.parse(args);
+		const { title, answers, note_tile } = parsed.data;
 		span?.setAttribute("total_answers", answers.length);
 
 		const transformedAnswers = parseAnswerIds(answers);
