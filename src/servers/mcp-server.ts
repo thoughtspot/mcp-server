@@ -14,6 +14,7 @@ import {
 import type { ToolMetricApiSurface } from "../metrics/runtime/tool-metrics";
 import { WithSpan } from "../metrics/tracing/tracing-utils";
 import {
+	type AnswerReloadIds,
 	type ParsedAnswerId,
 	parseAnswerId,
 } from "../services/answer-id-utils";
@@ -1714,7 +1715,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	 * keep the load's error, in case those ids fail too.
 	 *
 	 * An edited SpotterX answer needs no load: its session keeps the ids of the edited
-	 * answer, and they are read from there. Ids without conversation ids come back as stored.
+	 * answer, and they are read from there. Those ids expire too, so `reload` names the edited
+	 * answer's own recipe. Ids without conversation ids come back as stored.
 	 */
 	private async resolveLatestAnswer(
 		service: ThoughtSpotService,
@@ -1723,9 +1725,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	): Promise<{
 		sessionIdentifier: string;
 		generationNumber: number;
-		// Whether these are an edited answer's ids, which reloading the answer from its
-		// recipe would undo
+		// Whether these ids are fresh from a load, so loading again would not help
 		loaded?: boolean;
+		// How to load an edited answer whose ids expired. The `answer_id`'s own reload ids
+		// name the original and would undo the edit.
+		reload?: AnswerReloadIds;
 		loadError?: unknown;
 	}> {
 		const stored = {
@@ -1738,7 +1742,16 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			const ids = edited.get(
 				spotterXAnswerRefId(reload.sessionId, reload.genNo),
 			);
-			return ids ? { ...ids, loaded: true } : stored;
+			return ids
+				? {
+						...ids,
+						reload: {
+							...reload,
+							sessionId: ids.sessionIdentifier,
+							genNo: ids.generationNumber,
+						},
+					}
+				: stored;
 		}
 		if (reload?.kind !== "spotter3") {
 			return stored;
@@ -1818,13 +1831,12 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				if (latest.loadError) {
 					throw latest.loadError;
 				}
-				if (!answer.reload) {
+				const reload = latest.reload ?? answer.reload;
+				if (!reload) {
 					console.error("No answer reload ids in answer_id:", answerId);
 					throw error;
 				}
-				result = await fetchRows(
-					await service.reloadSpotterAnswer(answer.reload),
-				);
+				result = await fetchRows(await service.reloadSpotterAnswer(reload));
 			}
 			return this.createStructuredContentSuccessResponse(
 				result,

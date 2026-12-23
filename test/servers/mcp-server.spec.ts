@@ -1376,7 +1376,42 @@ describe("MCP Server", () => {
 					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
 				});
 
-				it("does not remint an edited answer from its recipe when its export fails", async () => {
+				it("remints an edited answer from the recipe of its edit when its ids expired", async () => {
+					mockClient().fetchSpotterXEditedAnswers.mockResolvedValueOnce(
+						new Map([
+							[
+								"answer-session-9-3",
+								{ sessionIdentifier: "session-edited", generationNumber: 4 },
+							],
+						]),
+					);
+					mockClient()
+						.exportAnswerReport.mockRejectedValueOnce(
+							new ThoughtSpotApiError(404, "exportAnswerReport"),
+						)
+						.mockResolvedValueOnce({
+							text: vi.fn().mockResolvedValue("Region,Revenue\nEast,100\n"),
+						});
+					await server.init();
+					const { callTool } = connect(server);
+
+					const result = await callTool("get_data", {
+						object_id: spotterXAnswerId,
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(result.isError).toBeUndefined();
+					expect(
+						mockClient().fetchSpotterXAnswerRecipe,
+					).toHaveBeenCalledExactlyOnceWith({
+						conversationId: "cx-conv-1",
+						sessionId: "session-edited",
+						genNo: 4,
+					});
+					expect(mockClient().remintSpotterXAnswer).toHaveBeenCalledTimes(1);
+				});
+
+				it("never returns the original of an edited answer that cannot be reminted", async () => {
 					mockClient().fetchSpotterXEditedAnswers.mockResolvedValueOnce(
 						new Map([
 							[
@@ -1388,20 +1423,21 @@ describe("MCP Server", () => {
 					mockClient().exportAnswerReport.mockRejectedValueOnce(
 						new ThoughtSpotApiError(404, "exportAnswerReport"),
 					);
+					mockClient().fetchSpotterXAnswerRecipe.mockRejectedValueOnce(
+						new ThoughtSpotApiError(404, "fetchSpotterXArtifact"),
+					);
 					await server.init();
 					const { callTool } = connect(server);
 
 					const result = await callTool("get_data", {
-						object_id: JSON.stringify({
-							session_id: "session-9",
-							gen_no: 3,
-							conversation_id: "conv-x",
-						}),
+						object_id: spotterXAnswerId,
 						object_type: "ANALYTICS_AGENT_ANSWER",
 					});
 
 					expect(result.isError).toBe(true);
-					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
+					expect(mockClient().fetchSpotterXAnswerRecipe).toHaveBeenCalledTimes(
+						1,
+					);
 					expect(mockClient().exportAnswerReport).toHaveBeenCalledTimes(1);
 				});
 
