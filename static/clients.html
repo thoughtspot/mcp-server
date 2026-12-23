@@ -743,7 +743,7 @@
 
                     if (!response.ok) {
                         const errorData = await response.json().catch(() => ({}));
-                        throw new Error(errorData.error || `Registration failed: ${response.statusText}`);
+                        throw new Error(errorData.error_description || errorData.error || `Registration failed: ${response.statusText}`);
                     }
 
                     const data = await response.json();
@@ -847,7 +847,7 @@
                         // Surface whatever the server returned as-is. In particular, a 401 is
                         // deliberately identical whether client_id is unknown or the secret is
                         // wrong (anti-enumeration) - don't try to distinguish those cases here.
-                        throw new Error(data.error || `Request failed: ${response.statusText}`);
+                        throw new Error(data.error_description || data.error || `Request failed: ${response.statusText}`);
                     }
 
                     setAddUriResult(data);

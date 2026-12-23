@@ -132,7 +132,7 @@ describe("Path aliases", () => {
 
 	it("ignores unrelated routes", async () => {
 		expect(await forwardedEndpoint("/sse")).toBe("/sse");
-		expect(await forwardedEndpoint("/authorize")).toBe("/authorize");
+		expect(await forwardedEndpoint("/callback")).toBe("/callback");
 	});
 
 	it("overwrites any api-version already present in the query", async () => {
@@ -249,6 +249,30 @@ describe("Spotter answer data and iframe suppression URL flags", () => {
 			expect(buildProps("https://example.com/mcp")).toMatchObject({
 				suppressIframes: false,
 			});
+		},
+	);
+
+	it.each([
+		[
+			"token flow",
+			(req: Request) => oauthHandler.options.hooks.extendProps(req, baseProps),
+		],
+		[
+			"oauth flow",
+			(req: Request) =>
+				oauthHandler.options.enrichMcpRequestProps(req, {}, baseProps),
+		],
+	])(
+		"reads the client User-Agent from the request (%s)",
+		(_flow, buildProps) => {
+			const userAgent = "openai-mcp/1.0.0";
+			expect(
+				buildProps(
+					new Request("https://example.com/mcp", {
+						headers: { "user-agent": userAgent },
+					}),
+				),
+			).toMatchObject({ userAgent });
 		},
 	);
 });

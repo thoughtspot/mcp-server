@@ -1,4 +1,10 @@
 import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
+import {
+	EnvConfigError,
+	misconfiguredResponse,
+	parseJsonEnvVar,
+} from "./env-config";
+import { escapeHtml, isHtml } from "./html-utils";
 import { PUBLIC_ROUTES } from "./routes";
 
 /**
@@ -11,11 +17,9 @@ export const INSTANCE_ALLOWLIST_ENV_VAR = "INSTANCE_ALLOWLIST_BY_HOST";
 
 export const INSTANCE_NOT_PERMITTED_MESSAGE =
 	"This ThoughtSpot instance is not permitted on this endpoint.";
-export const ALLOWLIST_MISCONFIGURED_MESSAGE = "Internal Server Error";
 
 const HTTP_BAD_REQUEST = 400;
 const HTTP_FORBIDDEN = 403;
-const HTTP_INTERNAL_SERVER_ERROR = 500;
 
 const INSTANCE_URL_FIELD = "instanceUrl";
 const FORM_URLENCODED_CONTENT_TYPE = "application/x-www-form-urlencoded";
@@ -26,8 +30,11 @@ const HEAD_SELECTOR = "head";
 const BODY_SELECTOR = "body";
 
 // Keeps the dropdown's tooltip on the selected URL so a value truncated by the
-// box width can still be read in full on hover.
-const INSTANCE_SELECT_TOOLTIP_SCRIPT = `<script>
+// box width can still be read in full on hover. Carries the page's CSP nonce
+// when it has one, or the page's script-src policy blocks it.
+const instanceSelectTooltipScript = (
+	nonce: string | null,
+) => `<script${nonce ? ` nonce="${escapeHtml(nonce)}"` : ""}>
 (function () {
   var select = document.getElementById("${INSTANCE_URL_FIELD}");
   if (!select) return;
@@ -61,8 +68,6 @@ type FetchHandler = (
 	ctx: ExecutionContext,
 ) => Promise<Response>;
 
-export class InstanceAllowlistConfigError extends Error {}
-
 let cachedRaw: unknown;
 let cachedAllowlist: InstanceAllowlist = new Map();
 
@@ -76,7 +81,7 @@ function normalizeHostKey(key: string): string {
 	try {
 		return new URL(withScheme).hostname.toLowerCase();
 	} catch {
-		throw new InstanceAllowlistConfigError(
+		throw new EnvConfigError(
 			`${INSTANCE_ALLOWLIST_ENV_VAR} has an invalid hostname key "${key}"`,
 		);
 	}
@@ -84,33 +89,20 @@ function normalizeHostKey(key: string): string {
 
 /**
  * Parses the allowlist env var. Accepts a JSON string (plain-text var) or an
- * already-parsed object (JSON-typed var). Throws InstanceAllowlistConfigError
+ * already-parsed object (JSON-typed var). Throws EnvConfigError
  * on malformed config so callers can fail closed rather than silently lifting
  * the restriction.
  */
 export function parseInstanceAllowlist(raw?: unknown): InstanceAllowlist {
-	if (raw === undefined || raw === null || raw === "") {
-		return new Map();
-	}
-	if (typeof raw === "string" && !raw.trim()) {
-		return new Map();
-	}
-	if (raw === cachedRaw) {
+	if (raw !== undefined && raw === cachedRaw) {
 		return cachedAllowlist;
 	}
-
-	let parsed: unknown = raw;
-	if (typeof raw === "string") {
-		try {
-			parsed = JSON.parse(raw);
-		} catch (error) {
-			throw new InstanceAllowlistConfigError(
-				`${INSTANCE_ALLOWLIST_ENV_VAR} is not valid JSON: ${(error as Error).message}`,
-			);
-		}
+	const parsed = parseJsonEnvVar(INSTANCE_ALLOWLIST_ENV_VAR, raw);
+	if (parsed === undefined) {
+		return new Map();
 	}
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-		throw new InstanceAllowlistConfigError(
+		throw new EnvConfigError(
 			`${INSTANCE_ALLOWLIST_ENV_VAR} must be a JSON object of hostname -> URL[]`,
 		);
 	}
@@ -122,7 +114,7 @@ export function parseInstanceAllowlist(raw?: unknown): InstanceAllowlist {
 			urls.length === 0 ||
 			urls.some((url) => typeof url !== "string")
 		) {
-			throw new InstanceAllowlistConfigError(
+			throw new EnvConfigError(
 				`${INSTANCE_ALLOWLIST_ENV_VAR} entry for "${host}" must be a non-empty array of URLs`,
 			);
 		}
@@ -132,10 +124,10 @@ export function parseInstanceAllowlist(raw?: unknown): InstanceAllowlist {
 				urls.map((url: string) => validateAndSanitizeUrl(url)),
 			);
 		} catch (error) {
-			if (error instanceof InstanceAllowlistConfigError) {
+			if (error instanceof EnvConfigError) {
 				throw error;
 			}
-			throw new InstanceAllowlistConfigError(
+			throw new EnvConfigError(
 				`${INSTANCE_ALLOWLIST_ENV_VAR} entry for "${host}": ${(error as Error).message}`,
 			);
 		}
@@ -187,10 +179,7 @@ export function checkMcpInstanceAllowed(
 	try {
 		allowed = getAllowedInstances(request, env);
 	} catch (error) {
-		console.error("Invalid instance allowlist configuration", error);
-		return new Response(ALLOWLIST_MISCONFIGURED_MESSAGE, {
-			status: HTTP_INTERNAL_SERVER_ERROR,
-		});
+		return misconfiguredResponse("instance allowlist", error);
 	}
 	if (!allowed || isInstanceAllowed(instanceUrl, allowed)) {
 		return undefined;
@@ -202,15 +191,6 @@ export function checkMcpInstanceAllowed(
 	return new Response(INSTANCE_NOT_PERMITTED_MESSAGE, {
 		status: HTTP_FORBIDDEN,
 	});
-}
-
-function escapeHtml(value: string): string {
-	return value
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;")
-		.replace(/'/g, "&#39;");
 }
 
 /**
@@ -240,10 +220,13 @@ function rewriteApprovalDialog(
 	response: Response,
 	allowed: string[],
 ): Response {
-	const contentType = response.headers.get("content-type") ?? "";
-	if (!response.ok || !contentType.includes("text/html")) {
+	if (!response.ok || !isHtml(response)) {
 		return response;
 	}
+	const nonce =
+		response.headers
+			.get("Content-Security-Policy")
+			?.match(/script-src[^;,]*'nonce-([^']+)'/)?.[1] ?? null;
 	return new HTMLRewriter()
 		.on(INSTANCE_URL_INPUT_SELECTOR, {
 			element(element) {
@@ -257,7 +240,7 @@ function rewriteApprovalDialog(
 		})
 		.on(BODY_SELECTOR, {
 			element(element) {
-				element.append(INSTANCE_SELECT_TOOLTIP_SCRIPT, { html: true });
+				element.append(instanceSelectTooltipScript(nonce), { html: true });
 			},
 		})
 		.on(FREE_TRIAL_FOOTER_SELECTOR, {
@@ -371,10 +354,7 @@ export function withInstanceAllowlist(handler: FetchHandler): FetchHandler {
 		try {
 			allowed = getAllowedInstances(request, env);
 		} catch (error) {
-			console.error("Invalid instance allowlist configuration", error);
-			return new Response(ALLOWLIST_MISCONFIGURED_MESSAGE, {
-				status: HTTP_INTERNAL_SERVER_ERROR,
-			});
+			return misconfiguredResponse("instance allowlist", error);
 		}
 		if (!allowed) {
 			return handler(request, env, ctx);

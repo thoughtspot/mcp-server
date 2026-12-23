@@ -8,6 +8,7 @@ import { trace } from "@opentelemetry/api";
 import { type AuthHooks, createOAuthHandler } from "@thoughtspot/mcp-auth";
 
 import { instrumentedMCPServer } from "./cloudflare-utils";
+import { withFrameProtection } from "./frame-protection";
 import { withInstanceAllowlist } from "./instance-allowlist";
 import {
 	getStatusClass,
@@ -26,6 +27,7 @@ import {
 	resolveRequestedApiVersionMode,
 	withRequestMetrics,
 } from "./metrics/runtime/request-metrics";
+import { withOAuthClientGuard } from "./oauth-client-guard";
 import { ConversationStorageServerSQLite as BaseConversationStorageServer } from "./servers/conversation-storage-server";
 import { MCPServer } from "./servers/mcp-server";
 import { UserTokenStoreSQLite } from "./servers/user-token-store-server";
@@ -137,6 +139,7 @@ const hooks: AuthHooks<Props> = {
 		props.enableRawSessionUpdates = enableRawSessionUpdates;
 		const suppressIframes = url.searchParams.get("suppress-iframes") === "true";
 		props.suppressIframes = suppressIframes;
+		props.userAgent = req.headers.get("user-agent") ?? undefined;
 
 		return props;
 	},
@@ -181,6 +184,7 @@ const oauthFetchHandler = createOAuthHandler<Props>({
 			authMode: "oauth",
 			enableRawSessionUpdates,
 			suppressIframes,
+			userAgent: request.headers.get("user-agent") ?? undefined,
 		};
 	},
 	// Extra routes mounted on the default handler app (consumer-specific).
@@ -219,9 +223,15 @@ const oauthHandler = {
 
 const instrumentedOAuthHandler = instrument(oauthHandler, config);
 
-// Restricts the authorize page to the per-host instance allowlist (if any).
-const allowlistedOAuthFetch = withInstanceAllowlist(async (request, env, ctx) =>
-	instrumentedOAuthHandler.fetch!(request as any, env, ctx),
+// Outermost to innermost: frame protection on every /authorize and /callback
+// response; client checks; the per-host instance allowlist (if any). The guard
+// wraps the allowlist so it can still reject before the allowlist runs.
+const allowlistedOAuthFetch = withFrameProtection(
+	withOAuthClientGuard(
+		withInstanceAllowlist(async (request, env, ctx) =>
+			instrumentedOAuthHandler.fetch!(request as any, env, ctx),
+		),
+	),
 );
 
 // OTEL instrumentation automatically uses or passing along some headers from upstream calls, so we

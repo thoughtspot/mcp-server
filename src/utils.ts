@@ -25,6 +25,8 @@ export type Props = {
 	// Undocumented URL flag (see index.ts): omit `iframe_url` from Analytics
 	// Agent answers.
 	suppressIframes?: boolean;
+	// Verbatim User-Agent of the inbound MCP client request
+	userAgent?: string;
 };
 
 const DEFAULT_CLIENT_NAME = "Bearer Token client";

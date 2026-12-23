@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { installAgentInsights } from "../../src/agent-insights";
 import { TrackEvent, type Tracker } from "../../src/metrics";
 import { MixpanelTracker } from "../../src/metrics/mixpanel/mixpanel";
 import { MCPServer } from "../../src/servers/mcp-server";
@@ -17,6 +18,10 @@ vi.mock(
 		StreamingMessagesStorageWithTtl: vi.fn().mockImplementation(() => ({})),
 	}),
 );
+
+vi.mock("../../src/agent-insights", () => ({
+	installAgentInsights: vi.fn(async () => undefined),
+}));
 
 const mockEnv = {} as Env;
 
@@ -328,6 +333,28 @@ describe("MCP Server Base", () => {
 			expect(server.getTrackers().size).toBe(1);
 		});
 
+		it("uses the session info passed to init() instead of fetching it", async () => {
+			const getSessionInfo = vi.fn();
+			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+				getSessionInfo,
+				searchMetadata: vi.fn().mockResolvedValue([]),
+				instanceUrl: "https://test.thoughtspot.cloud",
+			} as any);
+			const sessionInfo = makeSessionInfo({
+				userGUID: "passed-in-user",
+			}) as any;
+
+			const testServer = new TestMCPServer({ props: mockProps, env: mockEnv });
+			await testServer.init({ sessionInfo });
+
+			expect(getSessionInfo).not.toHaveBeenCalled();
+			expect(testServer.getSessionInfo()).toBe(sessionInfo);
+			expect(MixpanelTracker).toHaveBeenCalledWith(
+				sessionInfo,
+				mockProps.clientName,
+			);
+		});
+
 		it("should catch and log error if getSessionInfo throws", async () => {
 			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
 				getSessionInfo: vi
@@ -353,6 +380,29 @@ describe("MCP Server Base", () => {
 			expect(testServer.getTrackers().size).toBe(0);
 
 			consoleErrorSpy.mockRestore();
+		});
+	});
+
+	describe("init — agent insights", () => {
+		it("installs them once the handlers are registered, with this session", async () => {
+			let callHandlerSet = false;
+			vi.mocked(installAgentInsights).mockImplementationOnce(async (target) => {
+				callHandlerSet = (target as any)._requestHandlers.has("tools/call");
+				return undefined;
+			});
+
+			await server.init();
+
+			const [target, options] = vi
+				.mocked(installAgentInsights)
+				.mock.calls.at(-1)!;
+			expect(target).toBe(server);
+			expect(callHandlerSet).toBe(true);
+			expect(options).toMatchObject({
+				env: mockEnv,
+				instanceUrl: mockProps.instanceUrl,
+			});
+			expect(options.getSessionInfo()?.userGUID).toBe("test-user-123");
 		});
 	});
 
