@@ -98,11 +98,13 @@ describe("getPrefillInstanceOrigins", () => {
 				"http://plain.example.com",
 				"*.example.com",
 				"user@other.example.com",
+				"ftp://a.example.com",
+				"HTTPS://b.example.com",
 				42,
 				"",
 			]),
 		);
 		expect([...origins]).toEqual(["https://good.example.com"]);
-		expect(log).toHaveBeenCalledTimes(5);
+		expect(log).toHaveBeenCalledTimes(7);
 	});
 });

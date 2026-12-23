@@ -3,6 +3,7 @@ import {
 	renderTokenCallbackResponse,
 } from "@thoughtspot/mcp-auth";
 import { describe, expect, it, vi } from "vitest";
+import { withInstanceAllowlist } from "../src/instance-allowlist";
 import {
 	isSafeClientUri,
 	withOAuthClientGuard,
@@ -249,19 +250,22 @@ describe("withOAuthClientGuard", () => {
 		const CLAUDE = "https://claude.ai/cb";
 		const consentFor = async (
 			clientUri: string,
-			html?: string,
 			env: Record<string, unknown> = {},
 		) => {
-			const page =
-				html ??
-				(await renderApprovalDialog(new Request(`${HOST}/authorize`), {
+			const page = await renderApprovalDialog(
+				new Request(`${HOST}/authorize`),
+				{
 					client: { clientId: "c1", clientUri, redirectUris: [CLAUDE] },
 					serverInfo: { name: "ThoughtSpot" },
 					stateId: "s1",
-				} as any).text());
+				} as any,
+			).text();
+			// Chained as in index.ts, so the host allowlist renders its own field.
 			const response = await withOAuthClientGuard(
-				okHandler(
-					new Response(page, { headers: { "Content-Type": "text/html" } }),
+				withInstanceAllowlist(
+					okHandler(
+						new Response(page, { headers: { "Content-Type": "text/html" } }),
+					),
 				),
 			)(
 				new Request(
@@ -288,19 +292,19 @@ describe("withOAuthClientGuard", () => {
 		});
 
 		it("keeps an instance listed in OAUTH_PREFILL_INSTANCE_HOSTS", async () => {
-			const html = await consentFor(
-				"x-ts-host:https://analytics.example.com",
-				undefined,
-				{ OAUTH_PREFILL_INSTANCE_HOSTS: '["analytics.example.com"]' },
-			);
+			const html = await consentFor("x-ts-host:https://analytics.example.com", {
+				OAUTH_PREFILL_INSTANCE_HOSTS: '["analytics.example.com"]',
+			});
 			expect(instanceValue(html)).toBe("https://analytics.example.com");
 		});
 
 		it("leaves a read-only instance from the host allowlist alone", async () => {
-			const html = await consentFor(
-				"x-ts-host:https://evil.example",
-				`<html><body><form><input type="text" id="instanceUrl" class="instance-fixed" value="https://allowed.thoughtspot.com" readonly><div class="approval-subtitle">x</div></form></body></html>`,
-			);
+			const html = await consentFor("x-ts-host:https://evil.example", {
+				INSTANCE_ALLOWLIST_BY_HOST: JSON.stringify({
+					"mcp.example.app": ["https://allowed.thoughtspot.com"],
+				}),
+			});
+			expect(html).toMatch(/<input[^>]*id="instanceUrl"[^>]*readonly/);
 			expect(instanceValue(html)).toBe("https://allowed.thoughtspot.com");
 		});
 	});

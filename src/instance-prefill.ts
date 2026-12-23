@@ -53,9 +53,12 @@ export function getPrefillInstanceOrigins(
 	}
 	const origins = new Set<string>();
 	for (const entry of parsed) {
-		// A wildcard or credentials would parse to some origin but never mean it.
+		// A wildcard, credentials or another scheme would parse to some origin
+		// (ftp://a.example.com becomes https://ftp) but never mean it.
 		const origin =
-			typeof entry === "string" && !/[*@]/.test(entry)
+			typeof entry === "string" &&
+			!/[*@]/.test(entry) &&
+			(!entry.includes("://") || entry.startsWith("https://"))
 				? toOrigin(entry)
 				: undefined;
 		if (origin) {
@@ -77,17 +80,16 @@ export function trustedPrefill(
 	value: string,
 	trustedOrigins: ReadonlySet<string>,
 ): string {
-	const origin = value.trim() ? toOrigin(value) : undefined;
+	// toOrigin gives an https origin, with the port only when it isn't 443, so
+	// a suffix match also refuses another port (it ends in ":8443").
+	const origin = toOrigin(value);
 	if (!origin) {
 		return "";
 	}
-	const url = new URL(origin);
-	const onThoughtSpotCloud =
-		url.port === "" &&
-		PREFILL_INSTANCE_DOMAINS.some((domain) =>
-			url.hostname.endsWith(`.${domain}`),
-		);
-	return onThoughtSpotCloud || trustedOrigins.has(origin) ? origin : "";
+	const trusted =
+		trustedOrigins.has(origin) ||
+		PREFILL_INSTANCE_DOMAINS.some((domain) => origin.endsWith(`.${domain}`));
+	return trusted ? origin : "";
 }
 
 /**
