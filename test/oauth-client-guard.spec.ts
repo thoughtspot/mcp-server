@@ -2,12 +2,32 @@ import {
 	renderApprovalDialog,
 	renderTokenCallbackResponse,
 } from "@thoughtspot/mcp-auth";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withInstanceAllowlist } from "../src/instance-allowlist";
 import {
 	isSafeClientUri,
 	withOAuthClientGuard,
 } from "../src/oauth-client-guard";
+
+const span = vi.hoisted(() => ({
+	setAttribute: vi.fn(),
+	setAttributes: vi.fn(),
+}));
+vi.mock("../src/metrics/tracing/tracing-utils", () => ({
+	getActiveSpan: () => span,
+}));
+
+/** Everything the guard put on the span, merged. */
+function spanAttributes(): Record<string, unknown> {
+	const merged: Record<string, unknown> = {};
+	for (const [key, value] of span.setAttribute.mock.calls) {
+		merged[key] = value;
+	}
+	for (const [attributes] of span.setAttributes.mock.calls) {
+		Object.assign(merged, attributes);
+	}
+	return merged;
+}
 
 const ctx = {} as ExecutionContext;
 const HOST = "https://mcp.example.app";
@@ -503,6 +523,344 @@ describe("withOAuthClientGuard", () => {
 			expect(next).not.toHaveBeenCalled();
 			const mcp = await guard(jsonPost("/mcp", {}), env, ctx);
 			expect(mcp.status).toBe(200);
+		});
+	});
+
+	describe("redirect allowlist at the consent form submit", () => {
+		const INSTANCE = "https://acme.thoughtspot.cloud";
+		const CUSTOM = "https://chat.acme.com/oauth/callback";
+		const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+		const GENERIC_REFUSAL =
+			"This application can't sign in to the Spotter MCP Server. Contact your ThoughtSpot administrator.";
+		const ENFORCE = {
+			OAUTH_REDIRECT_ALLOWLIST_MODE: "enforce",
+			OAUTH_DEFAULT_ALLOWED_REDIRECTS: '["claude.ai", "localhost"]',
+		};
+		const WARN = { ...ENFORCE, OAUTH_REDIRECT_ALLOWLIST_MODE: "warn" };
+		const submit = (
+			fields: Record<string, string> = { state: "s1", instanceUrl: INSTANCE },
+		) =>
+			new Request(`${HOST}/authorize`, {
+				method: "POST",
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams(fields),
+			});
+
+		function envWithLogin(
+			config: Record<string, string>,
+			state: unknown = { oauthReqInfo: { redirectUri: CUSTOM } },
+		) {
+			const get = vi.fn(async (key: string) =>
+				key === "mcp_auth_state:s1" ? state : null,
+			);
+			return { ...config, OAUTH_KV: { get } };
+		}
+
+		function stubInstance(response: Response | (() => Response)) {
+			const fetchMock = vi.fn(async () =>
+				typeof response === "function" ? response() : response,
+			);
+			vi.stubGlobal("fetch", fetchMock);
+			return fetchMock;
+		}
+
+		beforeEach(() => {
+			span.setAttribute.mockClear();
+			span.setAttributes.mockClear();
+		});
+
+		afterEach(() => {
+			vi.unstubAllGlobals();
+			vi.restoreAllMocks();
+		});
+
+		// Stands in for mcp-auth: reads the form, then sends the user to sign in.
+		function signInHandler() {
+			return vi.fn(async (request: Request) => {
+				const form = await request.formData();
+				return new Response(null, {
+					status: 302,
+					headers: { Location: `${form.get("instanceUrl")}/saml/login` },
+				});
+			});
+		}
+
+		it("does nothing when the mode is off", async () => {
+			const fetchMock = stubInstance(Response.json({ allowed: false }));
+			const next = signInHandler();
+			const response = await withOAuthClientGuard(next)(
+				submit(),
+				envWithLogin({}),
+				ctx,
+			);
+			expect(response.status).toBe(302);
+			expect(fetchMock).not.toHaveBeenCalled();
+		});
+
+		it("sends the user to sign in when the instance allows the redirect", async () => {
+			const fetchMock = stubInstance(Response.json({ allowed: true }));
+			const next = signInHandler();
+			const response = await withOAuthClientGuard(next)(
+				submit(),
+				envWithLogin(ENFORCE),
+				ctx,
+			);
+			expect(response.status).toBe(302);
+			expect(response.headers.get("Location")).toBe(`${INSTANCE}/saml/login`);
+			expect(next).toHaveBeenCalledOnce();
+			const [url, init] = fetchMock.mock.calls[0] as unknown as [
+				string,
+				RequestInit,
+			];
+			expect(url).toBe(
+				`${INSTANCE}/callosum/v1/system/config/mcp/redirect/validate`,
+			);
+			expect(new Headers(init.headers).has("Authorization")).toBe(false);
+			expect(String(init.body)).toBe(
+				new URLSearchParams({ redirect_uri: CUSTOM }).toString(),
+			);
+		});
+
+		it("refuses before sign-in when the instance does not allow it", async () => {
+			stubInstance(Response.json({ allowed: false }));
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const next = signInHandler();
+			const response = await withOAuthClientGuard(next)(
+				submit(),
+				envWithLogin(ENFORCE),
+				ctx,
+			);
+			expect(response.status).toBe(403);
+			expect(next).not.toHaveBeenCalled();
+			expect(response.headers.get("Content-Type")).toContain("text/plain");
+			expect(await response.text()).toBe(GENERIC_REFUSAL);
+			expect(warn).toHaveBeenCalledWith(
+				expect.stringContaining(
+					"chat.acme.com for instance acme.thoughtspot.cloud",
+				),
+			);
+		});
+
+		it.each([
+			[404, "unsupported"],
+			[401, "unsupported"],
+			[500, "error"],
+		])("refuses when the instance answers %i", async (status, answer) => {
+			stubInstance(new Response("", { status }));
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const next = signInHandler();
+			const response = await withOAuthClientGuard(next)(
+				submit(),
+				envWithLogin(ENFORCE),
+				ctx,
+			);
+			expect(response.status).toBe(403);
+			expect(next).not.toHaveBeenCalled();
+			expect(await response.text()).toBe(GENERIC_REFUSAL);
+			expect(spanAttributes()).toMatchObject({
+				"oauth.redirect_allowlist.decision": "not_allowed",
+				"oauth.redirect_allowlist.instance_answer": answer,
+			});
+		});
+
+		it("gives an app that is not on the web the same message", async () => {
+			stubInstance(Response.json({ allowed: false }));
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const response = await withOAuthClientGuard(signInHandler())(
+				submit(),
+				envWithLogin(ENFORCE, { oauthReqInfo: { redirectUri: "myapp://cb" } }),
+				ctx,
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toBe(GENERIC_REFUSAL);
+		});
+
+		it("lets a default redirect through without asking the instance", async () => {
+			const fetchMock = stubInstance(Response.json({ allowed: false }));
+			for (const redirectUri of [CLAUDE, "http://localhost:6274/callback"]) {
+				const next = signInHandler();
+				const response = await withOAuthClientGuard(next)(
+					submit(),
+					envWithLogin(ENFORCE, { oauthReqInfo: { redirectUri } }),
+					ctx,
+				);
+				expect(response.status).toBe(302);
+				expect(next).toHaveBeenCalledOnce();
+			}
+			expect(fetchMock).not.toHaveBeenCalled();
+		});
+
+		it("only logs in warn mode", async () => {
+			stubInstance(Response.json({ allowed: false }));
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const next = signInHandler();
+			const response = await withOAuthClientGuard(next)(
+				submit(),
+				envWithLogin(WARN),
+				ctx,
+			);
+			expect(response.status).toBe(302);
+			expect(next).toHaveBeenCalledOnce();
+			expect(warn).toHaveBeenCalledWith(
+				expect.stringContaining(
+					"not on the allowlist (warn, instance answer: denied)",
+				),
+			);
+		});
+
+		it("asks the instance as mcp-auth will store it", async () => {
+			const fetchMock = stubInstance(Response.json({ allowed: true }));
+			await withOAuthClientGuard(signInHandler())(
+				submit({ state: "s1", instanceUrl: " ACME.thoughtspot.cloud/home " }),
+				envWithLogin(ENFORCE),
+				ctx,
+			);
+			expect(fetchMock.mock.calls[0]?.[0]).toBe(
+				`${INSTANCE}/callosum/v1/system/config/mcp/redirect/validate`,
+			);
+		});
+
+		it("leaves submissions mcp-auth rejects anyway to mcp-auth", async () => {
+			const fetchMock = stubInstance(Response.json({ allowed: false }));
+			const next = vi.fn(async () => new Response("rejected", { status: 400 }));
+			const guard = withOAuthClientGuard(next);
+			for (const request of [
+				submit({ instanceUrl: INSTANCE }),
+				submit({ state: "s1" }),
+				submit({ state: "s1", instanceUrl: "http://acme.thoughtspot.cloud" }),
+				submit({ state: "expired", instanceUrl: INSTANCE }),
+				new Request(`${HOST}/authorize`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: "{}",
+				}),
+			]) {
+				const response = await guard(request, envWithLogin(ENFORCE), ctx);
+				expect(response.status).toBe(400);
+			}
+			expect(next).toHaveBeenCalledTimes(5);
+			expect(fetchMock).not.toHaveBeenCalled();
+		});
+
+		it("refuses a login state it cannot read when enforcing", async () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const next = signInHandler();
+			const response = await withOAuthClientGuard(next)(
+				submit(),
+				envWithLogin(ENFORCE, { request: { redirectUri: CUSTOM } }),
+				ctx,
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toBe(GENERIC_REFUSAL);
+			expect(next).not.toHaveBeenCalled();
+		});
+
+		it("no longer checks the allowlist at store-token", async () => {
+			const fetchMock = stubInstance(Response.json({ allowed: false }));
+			const next = okHandler(
+				Response.json({ redirectTo: `${CUSTOM}?code=secret` }),
+			);
+			const response = await withOAuthClientGuard(next)(
+				jsonPost("/store-token", {
+					token: { data: { token: "user-token" } },
+					state: "s1",
+				}),
+				envWithLogin(ENFORCE),
+				ctx,
+			);
+			expect(response.status).toBe(200);
+			expect(fetchMock).not.toHaveBeenCalled();
+		});
+
+		it("fails closed on a malformed mode or default list", async () => {
+			vi.spyOn(console, "error").mockImplementation(() => {});
+			for (const config of [
+				{ OAUTH_REDIRECT_ALLOWLIST_MODE: "block" },
+				{ ...ENFORCE, OAUTH_DEFAULT_ALLOWED_REDIRECTS: "not json" },
+			]) {
+				const next = signInHandler();
+				const response = await withOAuthClientGuard(next)(
+					submit(),
+					envWithLogin(config),
+					ctx,
+				);
+				expect(response.status).toBe(500);
+				expect(next).not.toHaveBeenCalled();
+			}
+		});
+
+		it("traces the redirect and the decision on the request's span", async () => {
+			stubInstance(Response.json({ allowed: false }));
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			await withOAuthClientGuard(signInHandler())(
+				submit(),
+				envWithLogin(ENFORCE, {
+					oauthReqInfo: { redirectUri: `${CUSTOM}?tenant=1` },
+				}),
+				ctx,
+			);
+			expect(spanAttributes()).toEqual({
+				"oauth.redirect_allowlist.mode": "enforce",
+				"oauth.redirect_host": "chat.acme.com",
+				"oauth.redirect_uri": CUSTOM,
+				"oauth.instance_host": "acme.thoughtspot.cloud",
+				"oauth.redirect_allowlist.decision": "not_allowed",
+				"oauth.redirect_allowlist.blocked": true,
+				"oauth.redirect_allowlist.instance_answer": "denied",
+			});
+		});
+
+		it("traces default and instance-allowed redirects as not blocked", async () => {
+			stubInstance(() => Response.json({ allowed: true }));
+			for (const [redirectUri, decision] of [
+				[CLAUDE, "default"],
+				[CUSTOM, "instance_allowed"],
+			]) {
+				span.setAttributes.mockClear();
+				await withOAuthClientGuard(signInHandler())(
+					submit(),
+					envWithLogin(WARN, { oauthReqInfo: { redirectUri } }),
+					ctx,
+				);
+				expect(spanAttributes()).toMatchObject({
+					"oauth.redirect_uri": redirectUri,
+					"oauth.redirect_allowlist.decision": decision,
+					"oauth.redirect_allowlist.blocked": false,
+				});
+				expect(
+					spanAttributes()["oauth.redirect_allowlist.instance_answer"],
+				).toBe(decision === "default" ? undefined : "allowed");
+			}
+		});
+
+		it("traces the minted redirect without its code at store-token", async () => {
+			await withOAuthClientGuard(
+				okHandler(Response.json({ redirectTo: `${CUSTOM}?code=secret` })),
+			)(
+				jsonPost("/store-token", {
+					token: { data: { token: "user-token" } },
+					state: "s1",
+				}),
+				envWithLogin({}),
+				ctx,
+			);
+			expect(spanAttributes()).toEqual({
+				"oauth.redirect_host": "chat.acme.com",
+				"oauth.redirect_uri": CUSTOM,
+			});
+		});
+
+		it("traces an unreadable login state", async () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			await withOAuthClientGuard(signInHandler())(
+				submit(),
+				envWithLogin(WARN, { request: {} }),
+				ctx,
+			);
+			expect(spanAttributes()).toMatchObject({
+				"oauth.redirect_allowlist.decision": "unreadable_state",
+				"oauth.redirect_allowlist.blocked": false,
+			});
 		});
 	});
 });

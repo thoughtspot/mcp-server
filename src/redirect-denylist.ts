@@ -22,7 +22,7 @@ const HOST_ENTRY = /^(?:[^\s:/?#@\\[\]*%]+|\[[0-9a-f:.]+\])$/i;
  * lowercased and in punycode, without trailing dots. App-scheme URLs keep
  * their host as written, so both entries and candidates go through this.
  */
-function canonicalHost(host: string): string | undefined {
+export function canonicalHost(host: string): string | undefined {
 	let decoded = host;
 	try {
 		decoded = decodeURIComponent(host);

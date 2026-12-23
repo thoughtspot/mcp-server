@@ -50,6 +50,36 @@ To make sure authorization codes are never sent to certain destinations, list th
 - A registration, or a redirect URI update, that includes a blocked URI is refused as a whole, and the error names the URI. Clients registered before a host was blocked can no longer authorize to it, and logins already in progress are stopped before the code is sent.
 - If the value is malformed, registration and authorization fail with a 500 instead of letting blocked hosts through.
 
+### Allowed redirect domains
+
+ThoughtSpot admins list the domains their own apps redirect to under **Admin > ThoughtSpot AI > Spotter MCP Server allowed domains** (all orgs only). The server checks a login's redirect URI when the user submits their instance on the consent page, before they are sent to sign in. It asks the instance at `POST /callosum/v1/system/config/mcp/redirect/validate`, which needs no session and answers only whether the redirect is allowed.
+
+- `OAUTH_REDIRECT_ALLOWLIST_MODE`: `off` (default), `warn` or `enforce`.
+  - `warn` lets every redirect through and logs the ones `enforce` would block.
+  - `enforce` refuses a redirect that is neither on the default list nor allowed by the instance, so the user never reaches sign-in. They see one generic error, whatever the reason: "This application can't sign in to the Spotter MCP Server. Contact your ThoughtSpot administrator."
+- `OAUTH_DEFAULT_ALLOWED_REDIRECTS`: redirect destinations every instance accepts, as a JSON array of hosts and app schemes:
+
+  ```json
+  ["claude.ai", "claude.com", "chatgpt.com", "vscode.dev", "global.consent.azure-apim.net", "localhost", "127.0.0.1", "[::1]"]
+  ```
+
+  A host must match exactly (subdomains are not included), on any port. Copilot Studio redirects to `global.consent.azure-apim.net`, with a path of its own for each connector. An app scheme such as `cursor://` allows every redirect URI using it. No ports, paths, full URLs or wildcards.
+- Any other redirect is allowed only if the instance says so. Instances without the setting (an older release answers 404 or 401), or that can't be reached, count as not allowing it.
+- The deny list above still applies to every redirect, allowed or not.
+- Only new logins are checked. Connections made before enforcement keep working.
+- If either value is malformed, logins fail with a 500 instead of skipping the check.
+- Traces record the redirect:
+  - Every `/store-token` request, in every mode, and every consent-form submit (`POST /authorize`) in `warn` and `enforce`:
+    - `oauth.redirect_host`: the host, or the scheme and host of an app redirect.
+    - `oauth.redirect_uri`: the redirect URI without its query (the query carries the authorization code).
+  - Every consent-form submit:
+    - `oauth.redirect_allowlist.mode`: `off`, `warn` or `enforce`.
+  - Consent-form submits in `warn` and `enforce` only:
+    - `oauth.instance_host`: the instance the user chose.
+    - `oauth.redirect_allowlist.decision`: `default`, `instance_allowed`, `not_allowed` or `unreadable_state`.
+    - `oauth.redirect_allowlist.blocked`: whether the login was refused.
+    - `oauth.redirect_allowlist.instance_answer`, when the instance was asked: `allowed` or `denied` by its admin, `unsupported` (a release without the setting), `error` or `timeout`.
+
 ### Restrict instances per domain
 
 When the Worker serves several custom domains, you can limit which ThoughtSpot instances each domain accepts with the `INSTANCE_ALLOWLIST_BY_HOST` environment variable. Its value is a JSON object that maps a hostname to its allowed instance URLs:
