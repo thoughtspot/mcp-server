@@ -1002,8 +1002,8 @@ export const FinalizeModelOutputSchema = z.object({
 		.describe("Link to open the saved model (when saved)."),
 });
 
-// Base create_analysis_session (no analyst_id). Used where Analysts are unavailable (older API
-// versions, SpotterX).
+// Base create_analysis_session (no analyst_id). Served by API versions before Analysts
+// (toolDefinitionsV1 to V5) and on SpotterX.
 export const createAnalysisSessionToolDefinition = {
 	name: ToolName.CreateAnalysisSession,
 	description:
@@ -1406,8 +1406,8 @@ ${DASHBOARD_RESULT_CONTRACT_BRIEF}`,
 const ANALYST_SESSION_HINT =
 	"If the user asks to use a specific Analyst (a saved, purpose-built agent with its own instructions and data sources), pass its `analyst_id`; otherwise omit it.";
 
-// Analysts: create_analysis_session with `analyst_id`. Served only where Analysts are available;
-// elsewhere the base definition (no `analyst_id`) is used.
+// Analysts: create_analysis_session with `analyst_id`. Served by toolDefinitionsV6 onwards;
+// earlier versions use the base definition (no `analyst_id`).
 export const createAnalysisSessionToolDefinitionWithAnalyst = {
 	...createAnalysisSessionToolDefinition,
 	description: `${createAnalysisSessionToolDefinition.description} ${ANALYST_SESSION_HINT}`,
@@ -1415,7 +1415,7 @@ export const createAnalysisSessionToolDefinitionWithAnalyst = {
 	outputSchema: z.toJSONSchema(CreateAnalysisSessionWithAnalystOutputSchema),
 };
 
-// list_analysts is not offered where Analysts are unavailable (SpotterX, older API versions).
+// list_analysts is served by toolDefinitionsV6 onwards, and is not offered on SpotterX.
 export const listAnalystsToolDefinition = {
 	name: ToolName.ListAnalysts,
 	description: `List the Analysts the user can access, with each Analyst's ID, name and description. An Analyst is a saved, purpose-built agent with its own instructions and data sources. Only call this when the user explicitly asks to see, find or choose Analysts; do not call it for ordinary data questions. Results are paginated: if \`next_cursor\` is returned and the user wants more, call again with it as \`cursor\`. To use an Analyst the user picks, call \`create_analysis_session\` with its \`id\` as \`analyst_id\`. ${MCP_CONNECTORS_UNSUPPORTED_NOTICE}`,
@@ -1432,21 +1432,31 @@ export const listAnalystsToolDefinition = {
 /**
  * Adds the dashboard designer: `create_dashboard` gains a design pass and a description-only mode,
  * and `modify_dashboard` / `get_dashboard_status` are new. Earlier versions keep the original
- * `create_dashboard` contract. `create_analysis_session` also accepts `analyst_id`, and
- * `list_analysts` is added.
+ * `create_dashboard` contract.
  */
 export const toolDefinitionsV5 = [
 	...toolDefinitionsV4.map((tool) => {
 		if (tool.name === ToolName.CreateDashboard) {
 			return createDashboardToolDefinition;
 		}
+		return tool;
+	}),
+	modifyDashboardToolDefinition,
+	getDashboardStatusToolDefinition,
+];
+
+/**
+ * Adds Analysts: `create_analysis_session` accepts `analyst_id`, and `list_analysts` is added.
+ * Earlier versions keep the original `create_analysis_session` contract and have no
+ * `list_analysts`.
+ */
+export const toolDefinitionsV6 = [
+	...toolDefinitionsV5.map((tool) => {
 		if (tool.name === ToolName.CreateAnalysisSession) {
 			return createAnalysisSessionToolDefinitionWithAnalyst;
 		}
 		return tool;
 	}),
-	modifyDashboardToolDefinition,
-	getDashboardStatusToolDefinition,
 	listAnalystsToolDefinition,
 ];
 

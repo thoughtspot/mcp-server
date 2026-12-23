@@ -493,6 +493,30 @@ describe("MCP Server", () => {
 			},
 		);
 
+		it.each([{ isSpotterXEnabled: false }, { isSpotterXEnabled: true }])(
+			"serves the base create_analysis_session and no list_analysts on 2026-10-14 (isSpotterXEnabled=$isSpotterXEnabled)",
+			async ({ isSpotterXEnabled }) => {
+				const testServer = new MCPServer({
+					props: { ...mockProps, apiVersion: "2026-10-14" },
+					env: {} as any,
+				});
+				await testServer.init();
+				(testServer as any).sessionInfo.configInfo.isSpotterXEnabled =
+					isSpotterXEnabled;
+				const { listTools } = connect(testServer);
+
+				const tools = (await listTools()).tools ?? [];
+				expect(tools.some((t) => t.name === "list_analysts")).toBe(false);
+				const sessionTool = tools.find(
+					(t) => t.name === "create_analysis_session",
+				);
+				expect(sessionTool?.inputSchema?.properties).not.toHaveProperty(
+					"analyst_id",
+				);
+				expect(sessionTool?.description).not.toMatch(/analyst/i);
+			},
+		);
+
 		it("leaves an older API version's tool list unchanged, with no Analyst tools", async () => {
 			const testServer = new MCPServer({
 				props: { ...mockProps, apiVersion: "2026-10-02" },
@@ -2476,6 +2500,7 @@ describe("MCP Server", () => {
 
 		it.each([
 			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
+			{ apiVersion: "2026-10-14", isSpotterXEnabled: false },
 			{ apiVersion: "beta", isSpotterXEnabled: true },
 		])(
 			"rejects analyst_id where Analysts are unavailable (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
@@ -2616,6 +2641,7 @@ describe("MCP Server", () => {
 
 		it.each([
 			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
+			{ apiVersion: "2026-10-14", isSpotterXEnabled: false },
 			{ apiVersion: "beta", isSpotterXEnabled: true },
 		])(
 			"rejects list_analysts where Analysts are unavailable (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
