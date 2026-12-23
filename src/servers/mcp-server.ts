@@ -97,9 +97,6 @@ import {
 	SendSessionMessageSpotterXInputSchema,
 	SwitchOrgInputSchema,
 	ToolName,
-	createAnalysisSessionToolDefinition,
-	createAnalysisSessionToolDefinitionWithAnalyst,
-	listAnalystsToolDefinition,
 	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
 import {
@@ -495,19 +492,6 @@ export class MCPServer extends BaseMCPServer {
 					sendSessionMessageToolDefinitionSpotterX,
 				);
 			}
-		}
-
-		// Where Analysts are unavailable (see areAnalystsAvailable), do not offer list_analysts, and
-		// swap the analyst-aware create_analysis_session back to the base one so that the tool list
-		// matches what the call path accepts. Other versions' own create definitions are untouched.
-		if (!this.areAnalystsAvailable()) {
-			tools = tools
-				.filter((tool) => tool.name !== ToolName.ListAnalysts)
-				.map((tool) =>
-					tool === createAnalysisSessionToolDefinitionWithAnalyst
-						? createAnalysisSessionToolDefinition
-						: tool,
-				);
 		}
 
 		// Select which get_session_updates tool to expose based on raw session updates flag (for

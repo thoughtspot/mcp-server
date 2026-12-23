@@ -1003,8 +1003,8 @@ export const FinalizeModelOutputSchema = z.object({
 		.describe("Link to open the saved model (when saved)."),
 });
 
-// Base create_analysis_session (no analyst_id). Used where Analysts are unavailable (older API
-// versions).
+// Base create_analysis_session (no analyst_id). Served by API versions before Analysts
+// (toolDefinitionsV1 to V5).
 export const createAnalysisSessionToolDefinition = {
 	name: ToolName.CreateAnalysisSession,
 	description:
@@ -1416,7 +1416,7 @@ export const createAnalysisSessionToolDefinitionWithAnalyst = {
 	outputSchema: z.toJSONSchema(CreateAnalysisSessionWithAnalystOutputSchema),
 };
 
-// list_analysts is not offered where Analysts are unavailable (older API versions).
+// list_analysts is served by toolDefinitionsV6 onwards; earlier API versions do not have it.
 export const listAnalystsToolDefinition = {
 	name: ToolName.ListAnalysts,
 	description: `List the Analysts the user can access, with each Analyst's ID, name and description. An Analyst is a saved, purpose-built agent with its own instructions and data sources. Only call this when the user explicitly asks to see, find or choose Analysts; do not call it for ordinary data questions. Results are paginated: if \`next_cursor\` is returned and the user wants more, call again with it as \`cursor\`. To use an Analyst the user picks, call \`create_analysis_session\` with its \`id\` as \`analyst_id\`.`,
