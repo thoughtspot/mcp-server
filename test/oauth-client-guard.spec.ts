@@ -462,7 +462,7 @@ describe("withOAuthClientGuard", () => {
 		});
 	});
 
-	describe("redirect allowlist at store-token", () => {
+	describe("redirect allowlist at the consent form submit", () => {
 		const INSTANCE = "https://acme.thoughtspot.cloud";
 		const CUSTOM = "https://chat.acme.com/oauth/callback";
 		const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
@@ -473,15 +473,18 @@ describe("withOAuthClientGuard", () => {
 			OAUTH_DEFAULT_ALLOWED_REDIRECTS: '["claude.ai", "localhost"]',
 		};
 		const WARN = { ...ENFORCE, OAUTH_REDIRECT_ALLOWLIST_MODE: "warn" };
-		const storeToken = (token: unknown = { data: { token: "user-token" } }) =>
-			jsonPost("/store-token", { token, state: "s1" });
+		const submit = (
+			fields: Record<string, string> = { state: "s1", instanceUrl: INSTANCE },
+		) =>
+			new Request(`${HOST}/authorize`, {
+				method: "POST",
+				headers: { "Content-Type": "application/x-www-form-urlencoded" },
+				body: new URLSearchParams(fields),
+			});
 
 		function envWithLogin(
 			config: Record<string, string>,
-			state: unknown = {
-				oauthReqInfo: { redirectUri: CUSTOM },
-				instanceUrl: INSTANCE,
-			},
+			state: unknown = { oauthReqInfo: { redirectUri: CUSTOM } },
 		) {
 			const get = vi.fn(async (key: string) =>
 				key === "mcp_auth_state:s1" ? state : null,
@@ -489,8 +492,10 @@ describe("withOAuthClientGuard", () => {
 			return { ...config, OAUTH_KV: { get } };
 		}
 
-		function stubInstance(response: Response) {
-			const fetchMock = vi.fn(async () => response);
+		function stubInstance(response: Response | (() => Response)) {
+			const fetchMock = vi.fn(async () =>
+				typeof response === "function" ? response() : response,
+			);
 			vi.stubGlobal("fetch", fetchMock);
 			return fetchMock;
 		}
@@ -505,116 +510,115 @@ describe("withOAuthClientGuard", () => {
 			vi.restoreAllMocks();
 		});
 
-		function codeHandler() {
-			return okHandler(Response.json({ redirectTo: `${CUSTOM}?code=secret` }));
+		// Stands in for mcp-auth: reads the form, then sends the user to sign in.
+		function signInHandler() {
+			return vi.fn(async (request: Request) => {
+				const form = await request.formData();
+				return new Response(null, {
+					status: 302,
+					headers: { Location: `${form.get("instanceUrl")}/saml/login` },
+				});
+			});
 		}
 
 		it("does nothing when the mode is off", async () => {
 			const fetchMock = stubInstance(Response.json({ allowed: false }));
-			const next = codeHandler();
+			const next = signInHandler();
 			const response = await withOAuthClientGuard(next)(
-				storeToken(),
+				submit(),
 				envWithLogin({}),
 				ctx,
 			);
-			expect(response.status).toBe(200);
+			expect(response.status).toBe(302);
 			expect(fetchMock).not.toHaveBeenCalled();
 		});
 
-		it("mints the code for a redirect the instance allows", async () => {
+		it("sends the user to sign in when the instance allows the redirect", async () => {
 			const fetchMock = stubInstance(Response.json({ allowed: true }));
-			const next = codeHandler();
+			const next = signInHandler();
 			const response = await withOAuthClientGuard(next)(
-				storeToken(),
+				submit(),
 				envWithLogin(ENFORCE),
 				ctx,
 			);
-			expect(response.status).toBe(200);
+			expect(response.status).toBe(302);
+			expect(response.headers.get("Location")).toBe(`${INSTANCE}/saml/login`);
 			expect(next).toHaveBeenCalledOnce();
 			const [url, init] = fetchMock.mock.calls[0] as unknown as [
 				string,
 				RequestInit,
 			];
 			expect(url).toBe(`${INSTANCE}/callosum/v1/session/mcp/redirect/validate`);
-			expect(new Headers(init.headers).get("Authorization")).toBe(
-				"Bearer user-token",
+			expect(new Headers(init.headers).has("Authorization")).toBe(false);
+			expect(String(init.body)).toBe(
+				new URLSearchParams({ redirect_uri: CUSTOM }).toString(),
 			);
 		});
 
-		it("refuses before minting when the instance does not allow it", async () => {
+		it("refuses before sign-in when the instance does not allow it", async () => {
 			stubInstance(Response.json({ allowed: false }));
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-			const next = codeHandler();
+			const next = signInHandler();
 			const response = await withOAuthClientGuard(next)(
-				storeToken(),
+				submit(),
 				envWithLogin(ENFORCE),
 				ctx,
 			);
 			expect(response.status).toBe(403);
 			expect(next).not.toHaveBeenCalled();
-			const { error } = await response.json<{ error: string }>();
-			expect(error).toBe(GENERIC_REFUSAL);
-			expect(error).not.toContain("chat.acme.com");
+			expect(response.headers.get("Content-Type")).toContain("text/plain");
+			expect(await response.text()).toBe(GENERIC_REFUSAL);
 			expect(warn).toHaveBeenCalledWith(
 				expect.stringContaining(
 					"chat.acme.com for instance acme.thoughtspot.cloud",
 				),
 			);
-			expect(String(warn.mock.calls)).not.toContain("user-token");
 		});
 
-		it("refuses when the instance cannot answer", async () => {
-			stubInstance(new Response("Not found", { status: 404 }));
+		it.each([
+			[404, "unsupported"],
+			[401, "unsupported"],
+			[500, "error"],
+		])("refuses when the instance answers %i", async (status, answer) => {
+			stubInstance(new Response("", { status }));
 			vi.spyOn(console, "warn").mockImplementation(() => {});
-			const next = codeHandler();
+			const next = signInHandler();
 			const response = await withOAuthClientGuard(next)(
-				storeToken(),
+				submit(),
 				envWithLogin(ENFORCE),
 				ctx,
 			);
 			expect(response.status).toBe(403);
 			expect(next).not.toHaveBeenCalled();
-			expect((await response.json<{ error: string }>()).error).toBe(
-				GENERIC_REFUSAL,
-			);
+			expect(await response.text()).toBe(GENERIC_REFUSAL);
 			expect(spanAttributes()).toMatchObject({
 				"oauth.redirect_allowlist.decision": "not_allowed",
-				"oauth.redirect_allowlist.instance_answer": "unsupported",
+				"oauth.redirect_allowlist.instance_answer": answer,
 			});
 		});
 
 		it("gives an app that is not on the web the same message", async () => {
 			stubInstance(Response.json({ allowed: false }));
 			vi.spyOn(console, "warn").mockImplementation(() => {});
-			const response = await withOAuthClientGuard(codeHandler())(
-				storeToken(),
-				envWithLogin(ENFORCE, {
-					oauthReqInfo: { redirectUri: "myapp://cb" },
-					instanceUrl: INSTANCE,
-				}),
+			const response = await withOAuthClientGuard(signInHandler())(
+				submit(),
+				envWithLogin(ENFORCE, { oauthReqInfo: { redirectUri: "myapp://cb" } }),
 				ctx,
 			);
 			expect(response.status).toBe(403);
-			expect((await response.json<{ error: string }>()).error).toBe(
-				GENERIC_REFUSAL,
-			);
+			expect(await response.text()).toBe(GENERIC_REFUSAL);
 		});
 
 		it("lets a default redirect through without asking the instance", async () => {
 			const fetchMock = stubInstance(Response.json({ allowed: false }));
 			for (const redirectUri of [CLAUDE, "http://localhost:6274/callback"]) {
-				const next = okHandler(
-					Response.json({ redirectTo: `${redirectUri}?code=x` }),
-				);
+				const next = signInHandler();
 				const response = await withOAuthClientGuard(next)(
-					storeToken(),
-					envWithLogin(ENFORCE, {
-						oauthReqInfo: { redirectUri },
-						instanceUrl: INSTANCE,
-					}),
+					submit(),
+					envWithLogin(ENFORCE, { oauthReqInfo: { redirectUri } }),
 					ctx,
 				);
-				expect(response.status).toBe(200);
+				expect(response.status).toBe(302);
 				expect(next).toHaveBeenCalledOnce();
 			}
 			expect(fetchMock).not.toHaveBeenCalled();
@@ -623,13 +627,13 @@ describe("withOAuthClientGuard", () => {
 		it("only logs in warn mode", async () => {
 			stubInstance(Response.json({ allowed: false }));
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-			const next = codeHandler();
+			const next = signInHandler();
 			const response = await withOAuthClientGuard(next)(
-				storeToken(),
+				submit(),
 				envWithLogin(WARN),
 				ctx,
 			);
-			expect(response.status).toBe(200);
+			expect(response.status).toBe(302);
 			expect(next).toHaveBeenCalledOnce();
 			expect(warn).toHaveBeenCalledWith(
 				expect.stringContaining(
@@ -638,48 +642,68 @@ describe("withOAuthClientGuard", () => {
 			);
 		});
 
-		it("leaves requests mcp-auth rejects anyway to mcp-auth", async () => {
+		it("asks the instance as mcp-auth will store it", async () => {
+			const fetchMock = stubInstance(Response.json({ allowed: true }));
+			await withOAuthClientGuard(signInHandler())(
+				submit({ state: "s1", instanceUrl: " ACME.thoughtspot.cloud/home " }),
+				envWithLogin(ENFORCE),
+				ctx,
+			);
+			expect(fetchMock.mock.calls[0]?.[0]).toBe(
+				`${INSTANCE}/callosum/v1/session/mcp/redirect/validate`,
+			);
+		});
+
+		it("leaves submissions mcp-auth rejects anyway to mcp-auth", async () => {
 			const fetchMock = stubInstance(Response.json({ allowed: false }));
-			const guard = withOAuthClientGuard(codeHandler());
+			const next = vi.fn(async () => new Response("rejected", { status: 400 }));
+			const guard = withOAuthClientGuard(next);
 			for (const request of [
-				storeToken("not a token"),
-				jsonPost("/store-token", { token: { data: { token: "t" } } }),
-				jsonPost("/store-token", {
-					token: { data: { token: "t" } },
-					state: "expired",
+				submit({ instanceUrl: INSTANCE }),
+				submit({ state: "s1" }),
+				submit({ state: "s1", instanceUrl: "http://acme.thoughtspot.cloud" }),
+				submit({ state: "expired", instanceUrl: INSTANCE }),
+				new Request(`${HOST}/authorize`, {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					body: "{}",
 				}),
 			]) {
 				const response = await guard(request, envWithLogin(ENFORCE), ctx);
-				expect(response.status).toBe(200);
+				expect(response.status).toBe(400);
 			}
+			expect(next).toHaveBeenCalledTimes(5);
 			expect(fetchMock).not.toHaveBeenCalled();
 		});
 
 		it("refuses a login state it cannot read when enforcing", async () => {
 			vi.spyOn(console, "warn").mockImplementation(() => {});
-			const next = codeHandler();
+			const next = signInHandler();
 			const response = await withOAuthClientGuard(next)(
-				storeToken(),
+				submit(),
 				envWithLogin(ENFORCE, { request: { redirectUri: CUSTOM } }),
 				ctx,
 			);
-			expect(response.status).toBe(400);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toBe(GENERIC_REFUSAL);
 			expect(next).not.toHaveBeenCalled();
 		});
 
-		it("still applies the deny list to an allowed redirect", async () => {
-			stubInstance(Response.json({ allowed: true }));
-			vi.spyOn(console, "warn").mockImplementation(() => {});
-			const response = await withOAuthClientGuard(codeHandler())(
-				storeToken(),
-				envWithLogin({
-					...ENFORCE,
-					OAUTH_DENIED_REDIRECT_HOSTS: '["chat.acme.com"]',
+		it("no longer checks the allowlist at store-token", async () => {
+			const fetchMock = stubInstance(Response.json({ allowed: false }));
+			const next = okHandler(
+				Response.json({ redirectTo: `${CUSTOM}?code=secret` }),
+			);
+			const response = await withOAuthClientGuard(next)(
+				jsonPost("/store-token", {
+					token: { data: { token: "user-token" } },
+					state: "s1",
 				}),
+				envWithLogin(ENFORCE),
 				ctx,
 			);
-			expect(response.status).toBe(400);
-			expect(await response.text()).not.toContain("secret");
+			expect(response.status).toBe(200);
+			expect(fetchMock).not.toHaveBeenCalled();
 		});
 
 		it("fails closed on a malformed mode or default list", async () => {
@@ -688,9 +712,9 @@ describe("withOAuthClientGuard", () => {
 				{ OAUTH_REDIRECT_ALLOWLIST_MODE: "block" },
 				{ ...ENFORCE, OAUTH_DEFAULT_ALLOWED_REDIRECTS: "not json" },
 			]) {
-				const next = codeHandler();
+				const next = signInHandler();
 				const response = await withOAuthClientGuard(next)(
-					storeToken(),
+					submit(),
 					envWithLogin(config),
 					ctx,
 				);
@@ -702,16 +726,14 @@ describe("withOAuthClientGuard", () => {
 		it("traces the redirect and the decision on the request's span", async () => {
 			stubInstance(Response.json({ allowed: false }));
 			vi.spyOn(console, "warn").mockImplementation(() => {});
-			await withOAuthClientGuard(codeHandler())(
-				storeToken(),
+			await withOAuthClientGuard(signInHandler())(
+				submit(),
 				envWithLogin(ENFORCE, {
 					oauthReqInfo: { redirectUri: `${CUSTOM}?tenant=1` },
-					instanceUrl: INSTANCE,
 				}),
 				ctx,
 			);
-			const attributes = spanAttributes();
-			expect(attributes).toEqual({
+			expect(spanAttributes()).toEqual({
 				"oauth.redirect_allowlist.mode": "enforce",
 				"oauth.redirect_host": "chat.acme.com",
 				"oauth.redirect_uri": CUSTOM,
@@ -720,26 +742,18 @@ describe("withOAuthClientGuard", () => {
 				"oauth.redirect_allowlist.blocked": true,
 				"oauth.redirect_allowlist.instance_answer": "denied",
 			});
-			expect(JSON.stringify(attributes)).not.toContain("user-token");
 		});
 
 		it("traces default and instance-allowed redirects as not blocked", async () => {
-			stubInstance(Response.json({ allowed: true }));
+			stubInstance(() => Response.json({ allowed: true }));
 			for (const [redirectUri, decision] of [
 				[CLAUDE, "default"],
 				[CUSTOM, "instance_allowed"],
 			]) {
 				span.setAttributes.mockClear();
-				await withOAuthClientGuard(
-					okHandler(
-						Response.json({ redirectTo: `${redirectUri}?code=secret` }),
-					),
-				)(
-					storeToken(),
-					envWithLogin(WARN, {
-						oauthReqInfo: { redirectUri },
-						instanceUrl: INSTANCE,
-					}),
+				await withOAuthClientGuard(signInHandler())(
+					submit(),
+					envWithLogin(WARN, { oauthReqInfo: { redirectUri } }),
 					ctx,
 				);
 				expect(spanAttributes()).toMatchObject({
@@ -750,18 +764,21 @@ describe("withOAuthClientGuard", () => {
 				expect(
 					spanAttributes()["oauth.redirect_allowlist.instance_answer"],
 				).toBe(decision === "default" ? undefined : "allowed");
-				expect(JSON.stringify(spanAttributes())).not.toContain("secret");
 			}
 		});
 
-		it("traces the redirect without its code when the mode is off", async () => {
-			await withOAuthClientGuard(codeHandler())(
-				storeToken(),
+		it("traces the minted redirect without its code at store-token", async () => {
+			await withOAuthClientGuard(
+				okHandler(Response.json({ redirectTo: `${CUSTOM}?code=secret` })),
+			)(
+				jsonPost("/store-token", {
+					token: { data: { token: "user-token" } },
+					state: "s1",
+				}),
 				envWithLogin({}),
 				ctx,
 			);
 			expect(spanAttributes()).toEqual({
-				"oauth.redirect_allowlist.mode": "off",
 				"oauth.redirect_host": "chat.acme.com",
 				"oauth.redirect_uri": CUSTOM,
 			});
@@ -769,8 +786,8 @@ describe("withOAuthClientGuard", () => {
 
 		it("traces an unreadable login state", async () => {
 			vi.spyOn(console, "warn").mockImplementation(() => {});
-			await withOAuthClientGuard(codeHandler())(
-				storeToken(),
+			await withOAuthClientGuard(signInHandler())(
+				submit(),
 				envWithLogin(WARN, { request: {} }),
 				ctx,
 			);

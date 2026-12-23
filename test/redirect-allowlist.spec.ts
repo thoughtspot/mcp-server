@@ -121,12 +121,11 @@ describe("askInstance", () => {
 		return fetchMock;
 	}
 
-	it("asks the instance as the signed-in user", async () => {
+	it("asks the instance without any credentials", async () => {
 		const fetchMock = stubFetch(Response.json({ allowed: true }));
 		await expect(
 			askInstance(
 				"https://acme.thoughtspot.cloud/",
-				"tok",
 				"https://chat.acme.com/cb?x=1",
 			),
 		).resolves.toBe("allowed");
@@ -138,7 +137,8 @@ describe("askInstance", () => {
 			`https://acme.thoughtspot.cloud${INSTANCE_REDIRECT_CHECK_PATH}`,
 		);
 		expect(init.method).toBe("POST");
-		expect(new Headers(init.headers).get("Authorization")).toBe("Bearer tok");
+		expect(new Headers(init.headers).has("Authorization")).toBe(false);
+		expect(init.credentials).toBeUndefined();
 		expect(String(init.body)).toBe(
 			"redirect_uri=https%3A%2F%2Fchat.acme.com%2Fcb%3Fx%3D1",
 		);
@@ -156,6 +156,11 @@ describe("askInstance", () => {
 			new Response("Not found", { status: 404 }),
 			"unsupported",
 		],
+		[
+			"an older instance that wants a session",
+			new Response("Unauthorized", { status: 401 }),
+			"unsupported",
+		],
 		["an error", new Response("oops", { status: 500 }), "error"],
 		["a non-JSON body", new Response("<html>", { status: 200 }), "error"],
 		["a network failure", new Error("connection reset"), "error"],
@@ -163,7 +168,7 @@ describe("askInstance", () => {
 	])("answers %s with %s", async (_name, response, answer) => {
 		stubFetch(response);
 		await expect(
-			askInstance("https://acme.thoughtspot.cloud", "tok", "https://x/cb"),
+			askInstance("https://acme.thoughtspot.cloud", "https://x/cb"),
 		).resolves.toBe(answer);
 	});
 });

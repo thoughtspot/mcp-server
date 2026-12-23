@@ -1,3 +1,4 @@
+import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
 import { misconfiguredResponse } from "./env-config";
 import { escapeHtml, isHtml } from "./html-utils";
 import { getActiveSpan } from "./metrics/tracing/tracing-utils";
@@ -55,6 +56,7 @@ type GuardedRoute =
 	| "register"
 	| "redirect-update"
 	| "authorize"
+	| "authorize-submit"
 	| "store-token";
 
 export function isSafeClientUri(uri: unknown): boolean {
@@ -378,12 +380,11 @@ async function guardStoreToken(
 }
 
 // Where @thoughtspot/mcp-auth keeps an in-flight login (auth-state.ts). Read
-// here so the allowlist is checked before mcp-auth mints the code.
+// here for the login's redirect URI, which only that record holds.
 const AUTH_STATE_KEY_PREFIX = "mcp_auth_state:";
 
 interface StoredAuthState {
 	oauthReqInfo?: { redirectUri?: unknown };
-	instanceUrl?: unknown;
 }
 
 async function loadAuthState(
@@ -409,21 +410,44 @@ async function loadAuthState(
 const REDIRECT_NOT_ALLOWLISTED_MESSAGE =
 	"This application can't sign in to the Spotter MCP Server. Contact your ThoughtSpot administrator.";
 
+// The consent form posts here and the browser shows the answer as it is,
+// like the instance allowlist's refusal at the same step.
 function rejectNotAllowlisted(): Response {
-	const error = REDIRECT_NOT_ALLOWLISTED_MESSAGE;
-	return new Response(JSON.stringify({ error }), {
+	return new Response(REDIRECT_NOT_ALLOWLISTED_MESSAGE, {
 		status: 403,
 		headers: {
-			"Content-Type": "application/json; charset=utf-8",
+			"Content-Type": "text/plain; charset=utf-8",
 			"Cache-Control": "no-store",
 		},
 	});
 }
 
+/** The consent form's fields, read without consuming the request. */
+async function readApprovalForm(
+	request: Request,
+): Promise<URLSearchParams | FormData | undefined | typeof TOO_LARGE> {
+	const text = await readCappedText(request);
+	if (text === undefined) {
+		return TOO_LARGE;
+	}
+	try {
+		return await new Response(text, {
+			headers: {
+				"Content-Type": request.headers.get("Content-Type") ?? "",
+			},
+		}).formData();
+	} catch {
+		// Not a form: mcp-auth rejects it.
+		return undefined;
+	}
+}
+
 /**
- * Checks the login's redirect against the allowlist after the user signed in
- * to ThoughtSpot, and before mcp-auth mints the code. Requests mcp-auth will
- * reject anyway (no token, unknown or expired state) go on to it unchecked.
+ * Checks the login's redirect against the allowlist when the user submits the
+ * instance on the consent page, before they are sent to sign in. The instance
+ * is the one mcp-auth stores for the rest of the login, so every later step
+ * uses a checked pair. Submissions mcp-auth will reject anyway (no state or
+ * instance, unknown or expired state) go on to it unchecked.
  */
 async function checkRedirectAllowlist(
 	request: Request,
@@ -434,18 +458,25 @@ async function checkRedirectAllowlist(
 	if (config.mode === "off") {
 		return null;
 	}
-	const body = await readJson(request);
-	if (body === TOO_LARGE) {
+	const form = await readApprovalForm(request);
+	if (form === TOO_LARGE) {
 		return payloadTooLarge();
 	}
-	const accessToken = body?.token?.data?.token;
-	const stateId = body?.state;
+	const stateId = form?.get("state");
+	const rawInstanceUrl = form?.get("instanceUrl");
 	if (
-		typeof accessToken !== "string" ||
-		!accessToken ||
 		typeof stateId !== "string" ||
-		!stateId
+		!stateId ||
+		typeof rawInstanceUrl !== "string" ||
+		!rawInstanceUrl
 	) {
+		return null;
+	}
+	let instanceUrl: string;
+	try {
+		// The same sanitizing mcp-auth applies before it stores the instance.
+		instanceUrl = validateAndSanitizeUrl(rawInstanceUrl);
+	} catch {
 		return null;
 	}
 	const state = await loadAuthState(env, stateId);
@@ -453,34 +484,20 @@ async function checkRedirectAllowlist(
 		return null;
 	}
 	const redirectUri = state.oauthReqInfo?.redirectUri;
-	const instanceUrl = state.instanceUrl;
-	if (
-		typeof redirectUri !== "string" ||
-		!isSafeRedirectUri(redirectUri) ||
-		typeof instanceUrl !== "string" ||
-		!instanceUrl
-	) {
+	if (typeof redirectUri !== "string" || !isSafeRedirectUri(redirectUri)) {
 		// Not a shape mcp-auth writes: don't let it skip the check.
 		console.warn("OAuth redirect allowlist: unreadable login state");
 		getActiveSpan()?.setAttributes({
 			"oauth.redirect_allowlist.decision": "unreadable_state",
 			"oauth.redirect_allowlist.blocked": config.mode === "enforce",
 		});
-		return config.mode === "enforce"
-			? rejectStoreToken("invalid_request")
-			: null;
+		return config.mode === "enforce" ? rejectNotAllowlisted() : null;
 	}
-	// Hosts only: the rest of the instance URL is not needed to act on this.
-	let instanceHost = instanceUrl;
-	try {
-		instanceHost = new URL(instanceUrl).host;
-	} catch {
-		// Log it as stored.
-	}
+	const instanceHost = new URL(instanceUrl).host;
 	const isDefault = isDefaultAllowedRedirect(redirectUri, config.defaults);
 	const instanceAnswer = isDefault
 		? undefined
-		: await askInstance(instanceUrl, accessToken, redirectUri);
+		: await askInstance(instanceUrl, redirectUri);
 	const decision = isDefault
 		? "default"
 		: instanceAnswer === "allowed"
@@ -516,6 +533,9 @@ function resolveGuardedRoute(
 	}
 	if (method === "GET" && pathname === PUBLIC_ROUTES.authorize) {
 		return "authorize";
+	}
+	if (method === "POST" && pathname === PUBLIC_ROUTES.authorize) {
+		return "authorize-submit";
 	}
 	if (method === "POST" && pathname === PUBLIC_ROUTES.storeToken) {
 		return "store-token";
@@ -559,7 +579,7 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 				);
 			case "authorize":
 				return guardAuthorizePage(request, env, ctx, next, denylist);
-			case "store-token": {
+			case "authorize-submit": {
 				let allowlist: RedirectAllowlistConfig;
 				try {
 					allowlist = getRedirectAllowlistConfig(env);
@@ -568,9 +588,11 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 				}
 				return (
 					(await checkRedirectAllowlist(request, env, allowlist)) ??
-					guardStoreToken(await next(request, env, ctx), denylist)
+					next(request, env, ctx)
 				);
 			}
+			case "store-token":
+				return guardStoreToken(await next(request, env, ctx), denylist);
 		}
 	};
 }

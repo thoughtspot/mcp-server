@@ -125,10 +125,13 @@ export type InstanceAnswer =
 	| "error"
 	| "timeout";
 
-/** Asks the instance whether its admin allowed the redirect, as the user who just signed in. */
+/**
+ * Asks the instance whether its admin allowed the redirect. The endpoint needs
+ * no session and sends none: it is asked before the user signs in, and its
+ * answer never depends on who is asking.
+ */
 export async function askInstance(
 	instanceUrl: string,
-	accessToken: string,
 	redirectUri: string,
 ): Promise<InstanceAnswer> {
 	try {
@@ -138,7 +141,6 @@ export async function askInstance(
 				method: "POST",
 				headers: {
 					Accept: "application/json",
-					Authorization: `Bearer ${accessToken}`,
 					"Content-Type": "application/x-www-form-urlencoded",
 					"X-Requested-By": "ThoughtSpot",
 					"user-agent": "ThoughtSpot-ts-client",
@@ -148,7 +150,9 @@ export async function askInstance(
 				signal: AbortSignal.timeout(INSTANCE_CHECK_TIMEOUT_MS),
 			},
 		);
-		if (response.status === 404) {
+		// An older release answers 401: without a session, Callosum refuses
+		// every path it doesn't list as open before it looks for a route.
+		if (response.status === 404 || response.status === 401) {
 			return "unsupported";
 		}
 		if (!response.ok) {
