@@ -38,6 +38,8 @@ import type {
 import type {
 	GetDataParams,
 	GetDataResult,
+	SearchAnalystsParams,
+	SearchAnalystsResult,
 	SearchObjectsParams,
 	SearchObjectsResponse,
 	ThoughtSpotClient,
@@ -319,23 +321,17 @@ export class ThoughtSpotService {
 	 */
 	@WithSpan("create-spotter3-conversation")
 	async createSpotter3Conversation(
-		isSpotterDataSourceDiscoveryEnabled: boolean,
-		isSpotterChatHistoryEnabled: boolean,
-		dataSourceId?: string,
+		options: Parameters<ThoughtSpotClient["createSpotter3Conversation"]>[0],
 	): Promise<AgentConversation> {
 		const span = trace.getSpan(context.active());
-		span?.setAttribute("data_source_id", dataSourceId ?? "(none)");
+		span?.setAttribute("data_source_id", options.dataSourceId ?? "(none)");
+		span?.setAttribute("analyst_id", options.analystId ?? "(none)");
 
 		try {
 			// Use auto mode by default, but support passing an explicit data source context
 			const response = await this.observeUpstreamCall(
 				UPSTREAM_OPERATION_NAMES.createAgentConversation,
-				() =>
-					this.client.createSpotter3Conversation({
-						isSpotterDataSourceDiscoveryEnabled,
-						isSpotterChatHistoryEnabled,
-						dataSourceId,
-					}),
+				() => this.client.createSpotter3Conversation(options),
 			);
 
 			span?.setStatus({
@@ -994,6 +990,32 @@ export class ThoughtSpotService {
 		);
 
 		span?.setAttribute("results_count", result.results.length);
+		return result;
+	}
+
+	/**
+	 * List the Analysts (saved Spotter configurations) the caller can access
+	 */
+	@WithSpan("search-analysts")
+	async searchAnalysts(
+		params: SearchAnalystsParams,
+	): Promise<SearchAnalystsResult> {
+		const span = getActiveSpan();
+		span?.setAttributes({
+			page_size: params.pageSize,
+			has_cursor: params.cursor !== undefined,
+			has_query: !!params.query,
+		});
+
+		const result = await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.searchAnalysts,
+			() => this.client.searchAnalysts(params),
+		);
+
+		span?.setAttribute("results_count", result.analysts.length);
+		if (result.totalSize !== undefined) {
+			span?.setAttribute("total_size", result.totalSize);
+		}
 		return result;
 	}
 

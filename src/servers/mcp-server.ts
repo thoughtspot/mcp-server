@@ -14,9 +14,18 @@ import {
 import type { ToolMetricApiSurface } from "../metrics/runtime/tool-metrics";
 import { WithSpan } from "../metrics/tracing/tracing-utils";
 import { parseAnswerId } from "../services/answer-id-utils";
+import {
+	InvalidAnalystsCursorError,
+	isAnalystId,
+} from "../services/clients/analysts/analysts-client";
+import type { SearchAnalystsResult } from "../services/clients/analysts/analysts-types";
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
 import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
+import {
+	AnalystAccessDeniedError,
+	AnalystNotFoundError,
+} from "../services/clients/spotter-3/spotter-3-client";
 import {
 	MODEL_POLL_INTERVAL_MS,
 	MODEL_POLL_ITERATIONS,
@@ -64,6 +73,7 @@ import { BaseMCPServer, type Context } from "./mcp-server-base";
 import { getOrCreateLiveboardBachSession } from "./spotter-chat-utils";
 import {
 	CreateAnalysisSessionSpotter3InputSchema,
+	CreateAnalysisSessionWithAnalystInputSchema,
 	CreateDashboardInputSchema,
 	CreateDashboardLegacyInputSchema,
 	CreateLiveboardSchema,
@@ -81,6 +91,7 @@ import {
 	GetModelUpdatesInputSchema,
 	GetRelevantQuestionsSchema,
 	GetSessionUpdatesInputSchema,
+	ListAnalystsInputSchema,
 	MODEL_TOOL_NAMES,
 	ModifyDashboardInputSchema,
 	SearchObjectsInputSchema,
@@ -89,14 +100,24 @@ import {
 	SendSessionMessageSpotterXInputSchema,
 	SwitchOrgInputSchema,
 	ToolName,
+	createAnalysisSessionToolDefinition,
+	createAnalysisSessionToolDefinitionWithAnalyst,
 	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
-import { recordGetDataFailure } from "./upstream-error-utils";
+import {
+	recordGetDataFailure,
+	summarizeUpstreamError,
+} from "./upstream-error-utils";
 import {
 	type VersionConfig,
 	resolveApiVersion,
 	resolveApiVersionMetrics,
 } from "./version-registry";
+
+// Shared by the list_analysts and create_analysis_session rejections. Unbranded: it is returned
+// to the host agent of embed customers.
+const ANALYSTS_NOT_SUPPORTED =
+	"analysts_not_supported: Analysts are not available on this instance or API version.";
 
 export class MCPServer extends BaseMCPServer {
 	private activeOrgId: string | undefined;
@@ -465,7 +486,7 @@ export class MCPServer extends BaseMCPServer {
 
 		// If the cluster is using SpotterX and all required flags are enabled, then replace the
 		// Spotter 3 SendSessionMessage tool with the SpotterX version
-		if (versionConfig.version.includes("beta") && this.isSpotterXEnabled()) {
+		if (this.isSpotterXActive()) {
 			const toolIdxToReplace = tools.findIndex(
 				(tool) => tool.name === ToolName.SendSessionMessage,
 			);
@@ -476,6 +497,19 @@ export class MCPServer extends BaseMCPServer {
 					sendSessionMessageToolDefinitionSpotterX,
 				);
 			}
+		}
+
+		// Where Analysts are unavailable (see areAnalystsAvailable), do not offer list_analysts, and
+		// swap the analyst-aware create_analysis_session back to the base one so that the tool list
+		// matches what the call path accepts. Other versions' own create definitions are untouched.
+		if (!this.areAnalystsAvailable()) {
+			tools = tools
+				.filter((tool) => tool.name !== ToolName.ListAnalysts)
+				.map((tool) =>
+					tool === createAnalysisSessionToolDefinitionWithAnalyst
+						? createAnalysisSessionToolDefinition
+						: tool,
+				);
 		}
 
 		// Select which get_session_updates tool to expose based on raw session updates flag (for
@@ -717,6 +751,17 @@ export class MCPServer extends BaseMCPServer {
 
 			case ToolName.SearchObjects: {
 				return this.callSearchObjects(request, recorder);
+			}
+
+			case ToolName.ListAnalysts: {
+				await this.ensureSessionInfo();
+				if (!this.areAnalystsAvailable()) {
+					return this.createErrorResponse(
+						`${ANALYSTS_NOT_SUPPORTED} Do not retry; continue without an Analyst.`,
+						"list_analysts rejected: analysts not supported",
+					);
+				}
+				return this.callListAnalysts(request, recorder);
 			}
 
 			case ToolName.GetData: {
@@ -982,28 +1027,140 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		);
 	}
 
+	/**
+	 * Reject an `analyst_id` that is not an Analyst ID (a UUID), typically a name or a blank
+	 * string, before any upstream call. Returns undefined when the ID is well formed.
+	 */
+	private malformedAnalystIdResponse(analystId: string) {
+		if (isAnalystId(analystId)) {
+			return undefined;
+		}
+		return this.createErrorResponse(
+			`analyst_not_found: "${analystId}" is not an Analyst ID. Pass the Analyst's \`id\` (a UUID), not its name; use \`list_analysts\` (if available) to find it. The session was not created.`,
+			"Create analysis session rejected: analyst_id is not a UUID",
+		);
+	}
+
+	/**
+	 * Map a typed Analyst failure from conversation create to a clear, coded error. Returns
+	 * undefined for anything else, which the caller rethrows. That includes 401: the tool wrapper
+	 * turns a rethrown 401 into the reauthenticate response, so it is deliberately not handled here.
+	 */
+	private analystErrorResponse(error: unknown, analystId: string) {
+		if (error instanceof AnalystNotFoundError) {
+			return this.createErrorResponse(
+				`analyst_not_found: Analyst "${analystId}" was not found. Check the ID, or use \`list_analysts\` (if available) to find the Analysts the user can access. The session was not created.`,
+				"Create analysis session rejected: analyst not found",
+			);
+		}
+		if (error instanceof AnalystAccessDeniedError) {
+			return this.createErrorResponse(
+				`analyst_forbidden: The user does not have access to Analyst "${analystId}". Ask the Analyst's owner or an administrator to share it, or use \`list_analysts\` (if available) to find the Analysts the user can access. The session was not created.`,
+				"Create analysis session rejected: analyst access denied",
+			);
+		}
+		return undefined;
+	}
+
+	@WithSpan("call-list-analysts")
+	async callListAnalysts(
+		request: z.infer<typeof CallToolRequestSchema>,
+		recorder: MetricsRecorder,
+	) {
+		const { query, type, page_size, cursor } = ListAnalystsInputSchema.parse(
+			request.params.arguments ?? {},
+		);
+
+		let result: SearchAnalystsResult;
+		try {
+			result = await this.getThoughtSpotService(recorder).searchAnalysts({
+				pageSize: page_size,
+				cursor,
+				query,
+				type,
+			});
+		} catch (error) {
+			if (error instanceof InvalidAnalystsCursorError) {
+				return this.createErrorResponse(
+					"Invalid `cursor`. Pass the `next_cursor` value from a previous `list_analysts` response unchanged, or omit it to start from the first page.",
+					"list_analysts rejected: invalid cursor",
+				);
+			}
+			if (this.apiErrorStatus(error) === 401) {
+				throw error;
+			}
+			console.error("Error listing analysts:", error);
+			return this.createErrorResponse(
+				`Failed to list Analysts: ${summarizeUpstreamError(error)}`,
+				"list_analysts failed",
+			);
+		}
+
+		return this.createStructuredContentSuccessResponse(
+			{
+				analysts: result.analysts.map(({ id, name, description }) => ({
+					id,
+					name,
+					description,
+				})),
+				...(result.nextCursor !== undefined && {
+					next_cursor: result.nextCursor,
+				}),
+				...(result.totalSize !== undefined && { total_size: result.totalSize }),
+			},
+			`${result.analysts.length} analyst(s) listed`,
+		);
+	}
+
 	@WithSpan("call-create-analysis-session")
 	async callCreateAnalysisSession(
 		request: z.infer<typeof CallToolRequestSchema>,
 		recorder: MetricsRecorder,
 	) {
-		// Alternate path if we are using SpotterX
 		await this.ensureSessionInfo();
+
+		// Never silently drop analyst_id: where Analysts are unavailable (SpotterX or an API version
+		// without them), a session on the default agent would not be what the caller asked for.
+		// Checked on the raw arguments, before any schema parse strips the field.
 		if (
-			resolveApiVersion(this.ctx.props.apiVersion).version.includes("beta") &&
-			this.isSpotterXEnabled()
+			request.params.arguments?.analyst_id !== undefined &&
+			!this.areAnalystsAvailable()
 		) {
+			return this.createErrorResponse(
+				`${ANALYSTS_NOT_SUPPORTED} \`analyst_id\` cannot be used. The session was not created. Omit \`analyst_id\` to use the default agent.`,
+				"Create analysis session rejected: analysts not supported",
+			);
+		}
+
+		// Alternate path if we are using SpotterX
+		if (this.isSpotterXActive()) {
 			return this.callCreateAnalysisSessionSpotterX(request, recorder);
 		}
 
 		const span = trace.getSpan(context.active());
-		const { data_source_id } = CreateAnalysisSessionSpotter3InputSchema.parse(
-			request.params.arguments,
-		);
+		const { data_source_id, analyst_id } =
+			CreateAnalysisSessionWithAnalystInputSchema.parse(
+				request.params.arguments,
+			);
 		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
 
-		// A data source is required if auto mode is not available on the cluster
-		if (!data_source_id && !this.isSpotterDataSourceDiscoveryEnabled()) {
+		if (analyst_id !== undefined) {
+			const malformed = this.malformedAnalystIdResponse(analyst_id);
+			if (malformed) {
+				return malformed;
+			}
+			if (data_source_id) {
+				return this.createErrorResponse(
+					"`analyst_id` cannot be combined with `data_source_id`: the Analyst brings its own data sources. Pass only `analyst_id` to use the Analyst, or only `data_source_id` to use the default Analytics Agent on that data source.",
+					"Create analysis session rejected: analyst_id combined with data_source_id",
+				);
+			}
+		}
+
+		// A data source is required if auto mode is not available on the cluster. An Analyst brings
+		// its own data sources, so it does not need one.
+		const discovery = this.isSpotterDataSourceDiscoveryEnabled();
+		if (!data_source_id && !analyst_id && !discovery) {
 			return this.createErrorResponse(
 				"This ThoughtSpot instance does not select a data source automatically, so `data_source_id` is required. Find data sources using `search_objects` tool.",
 				"Create analysis session rejected: no data_source_id and data source discovery is disabled",
@@ -1014,20 +1171,22 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		try {
 			response = await this.getThoughtSpotService(
 				recorder,
-			).createSpotter3Conversation(
-				this.isSpotterDataSourceDiscoveryEnabled(),
-				this.isSpotterChatHistoryEnabled(),
-				data_source_id,
-			);
+			).createSpotter3Conversation({
+				isSpotterDataSourceDiscoveryEnabled: discovery,
+				isSpotterChatHistoryEnabled: this.isSpotterChatHistoryEnabled(),
+				dataSourceId: data_source_id,
+				analystId: analyst_id,
+			});
 		} catch (error) {
-			if (this.apiErrorStatus(error) !== 401) {
-				throw error;
+			// Other failures, including 401, are rethrown: the callTool wrapper turns a 401 into the
+			// reauthenticate response.
+			const analystError =
+				analyst_id !== undefined &&
+				this.analystErrorResponse(error, analyst_id);
+			if (analystError) {
+				return analystError;
 			}
-
-			return this.createErrorResponse(
-				"Your authentication has expired, please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
-				"User authentication has expired, prompting them to reauthenticate",
-			);
+			throw error;
 		}
 		recorder.setAnalyticsContext({
 			analyticalSessionId: response.conversation_id,
@@ -1038,7 +1197,10 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		// the common entrypoint for both initial messages and followup messages.
 
 		return this.createStructuredContentSuccessResponse(
-			{ analytical_session_id: response.conversation_id },
+			{
+				analytical_session_id: response.conversation_id,
+				...(analyst_id && { analyst: { id: analyst_id } }),
+			},
 			"Conversation created successfully",
 		);
 	}
@@ -1282,9 +1444,14 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 	 * keep the original `create_dashboard` contract.
 	 */
 	private hasDashboardDesigner(): boolean {
+		return this.versionHasTool(ToolName.ModifyDashboard);
+	}
+
+	/** Whether this request's API version ships the given tool. */
+	private versionHasTool(name: ToolName): boolean {
 		try {
 			return resolveApiVersion(this.ctx.props.apiVersion).tools.some(
-				(tool) => tool?.name === ToolName.ModifyDashboard,
+				(tool) => tool?.name === name,
 			);
 		} catch {
 			return false;
@@ -1302,6 +1469,30 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		return this.hasDashboardDesigner() && this.isSpotterVizEnabled()
 			? "designer"
 			: "legacy";
+	}
+
+	/** Whether this request is served by the SpotterX (beta) flow. */
+	private isSpotterXActive(): boolean {
+		try {
+			return (
+				resolveApiVersion(this.ctx.props.apiVersion).version.includes("beta") &&
+				this.isSpotterXEnabled()
+			);
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * Whether Analysts (list_analysts and analyst_id on create_analysis_session) are available.
+	 * list_analysts and the analyst_id create schema ship together in an API version, so the
+	 * presence of list_analysts stands for both. Analysts are Spotter 3 only, so not on SpotterX.
+	 * Call after ensureSessionInfo().
+	 */
+	private areAnalystsAvailable(): boolean {
+		return (
+			this.versionHasTool(ToolName.ListAnalysts) && !this.isSpotterXActive()
+		);
 	}
 
 	private toolResponse(result: DashboardToolResult) {

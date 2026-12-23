@@ -1,5 +1,9 @@
 import { createBearerAuthenticationConfig } from "@thoughtspot/rest-api-sdk";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	AnalystAccessDeniedError,
+	AnalystNotFoundError,
+} from "../../../../src/services/clients/spotter-3/spotter-3-client";
 import { ThoughtSpotClient } from "../../../../src/services/clients/thoughtspot-client";
 
 // Mock the ThoughtSpot REST API SDK
@@ -140,6 +144,35 @@ describe("spotter-3-client", () => {
 			});
 		});
 
+		it.each([
+			// A bound Analyst turns discovery off even when the cluster enables it
+			{ analystId: "analyst-1", spotIds: ["analyst-1"], discovery: false },
+			{ analystId: undefined, spotIds: undefined, discovery: true },
+		])(
+			"should send spot_ids=$spotIds and discovery=$discovery for analystId=$analystId",
+			async ({ analystId, spotIds, discovery }) => {
+				(fetch as any).mockResolvedValue({
+					ok: true,
+					json: vi.fn().mockResolvedValue({ conversation_id: "conv-1" }),
+				});
+
+				await client.createSpotter3Conversation({
+					isSpotterDataSourceDiscoveryEnabled: true,
+					isSpotterChatHistoryEnabled: false,
+					analystId,
+				});
+
+				const body = JSON.parse((fetch as any).mock.calls[0][1].body);
+				expect(body.spot_ids).toEqual(spotIds);
+				expect("spot_ids" in body).toBe(!!analystId);
+				expect(body.conv_settings).toMatchObject({
+					enable_search_datasets: discovery,
+					enable_auto_select_dataset: discovery,
+					tags: ["mcp-server"],
+				});
+			},
+		);
+
 		it("should handle HTTP error responses", async () => {
 			(fetch as any).mockResolvedValue({
 				ok: false,
@@ -153,6 +186,65 @@ describe("spotter-3-client", () => {
 					message: "createSpotter3Conversation failed with status 401",
 				},
 			);
+		});
+
+		describe("Analyst errors", () => {
+			const analystId = "11111111-2222-3333-4444-555555555555";
+			const create = (id: string | null = analystId) =>
+				client.createSpotter3Conversation({
+					isSpotterDataSourceDiscoveryEnabled: true,
+					isSpotterChatHistoryEnabled: false,
+					analystId: id ?? undefined,
+				});
+			const failWith = (status: number, body: string) =>
+				(fetch as any).mockResolvedValue({
+					ok: false,
+					status,
+					text: vi.fn().mockResolvedValue(body),
+				});
+
+			it.each([
+				{ status: 404, body: "Not Found" },
+				{ status: 400, body: `Spot ${analystId} not found` },
+				{ status: 400, body: `{"detail":"Spot ${analystId} not found"}` },
+			])(
+				"maps $status $body to AnalystNotFoundError",
+				async ({ status, body }) => {
+					failWith(status, body);
+					await expect(create()).rejects.toBeInstanceOf(AnalystNotFoundError);
+				},
+			);
+
+			it.each([
+				`{"error_code":"SPOT_ACCESS_DENIED"}`,
+				`{"detail":{"error_code":"SPOT_ACCESS_DENIED"}}`,
+			])("maps a 403 with %s to AnalystAccessDeniedError", async (body) => {
+				failWith(403, body);
+				await expect(create()).rejects.toBeInstanceOf(AnalystAccessDeniedError);
+			});
+
+			it.each([
+				{ status: 403, body: "Forbidden: spot analyst gateway" },
+				{ status: 403, body: `{"error_code":"PRIVILEGE_REQUIRED"}` },
+				{ status: 400, body: `Failed to load spot ${analystId}` },
+				{ status: 500, body: `Spot ${analystId} not found` },
+			])(
+				"leaves $status $body as a plain ThoughtSpotApiError",
+				async ({ status, body }) => {
+					failWith(status, body);
+					const error = await create().catch((e: unknown) => e);
+					expect(error).not.toBeInstanceOf(AnalystNotFoundError);
+					expect(error).not.toBeInstanceOf(AnalystAccessDeniedError);
+					expect(error).toMatchObject({ status });
+				},
+			);
+
+			it("does not map errors when no analystId was sent", async () => {
+				failWith(404, "Not Found");
+				const error = await create(null).catch((e: unknown) => e);
+				expect(error).not.toBeInstanceOf(AnalystNotFoundError);
+				expect(error).toMatchObject({ status: 404 });
+			});
 		});
 
 		it("should handle network errors", async () => {

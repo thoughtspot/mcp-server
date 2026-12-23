@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createAnalysisSessionToolDefinition } from "../../src/servers/tool-definitions";
 import {
 	VERSION_REGISTRY,
 	YYYY_MM_DD_DATE_REGEX,
@@ -26,6 +27,43 @@ describe("Version Registry", () => {
 		it("should return latest version when undefined is provided", () => {
 			const result = resolveApiVersion(undefined);
 			expect(result.version).toContain("latest");
+		});
+
+		it.each(["latest", "beta", "2026-12-28"])(
+			"should expose analyst_id on create_analysis_session and list_analysts for %s",
+			(version) => {
+				const tools = resolveApiVersion(version).tools;
+				const create = tools.find((t) => t.name === "create_analysis_session");
+				expect(create?.inputSchema.properties).toHaveProperty("analyst_id");
+				expect(tools.map((t) => t.name)).toContain("list_analysts");
+			},
+		);
+
+		it.each([
+			"2026-10-14",
+			"2026-10-02",
+			"2026-10-01",
+			"2026-05-01",
+			"2025-01-01",
+		])("should not expose Analysts on %s", (version) => {
+			const tools = resolveApiVersion(version).tools;
+			const create = tools.find((t) => t.name === "create_analysis_session");
+			// The original tool set predates create_analysis_session entirely
+			if (create) {
+				expect(create).toBe(createAnalysisSessionToolDefinition);
+			}
+			expect(create?.inputSchema?.properties ?? {}).not.toHaveProperty(
+				"analyst_id",
+			);
+			expect(tools.map((t) => t.name)).not.toContain("list_analysts");
+		});
+
+		it("should resolve latest to the 2026-12-28 entry", () => {
+			expect(resolveApiVersion("latest")).toBe(resolveApiVersion("2026-12-28"));
+			expect(resolveApiVersion("latest").version).toEqual([
+				"latest",
+				"2026-12-28",
+			]);
 		});
 
 		it("should return beta version when 'beta' is specified", () => {
@@ -135,7 +173,7 @@ describe("Version Registry", () => {
 		it("maps requested selectors onto canonical metrics labels and release dates", () => {
 			expect(resolveApiVersionMetrics("latest")).toEqual({
 				apiVersion: "latest",
-				apiReleaseDate: "2026-10-14",
+				apiReleaseDate: "2026-12-28",
 			});
 			expect(resolveApiVersionMetrics("2025-03-15")).toEqual({
 				apiVersion: "backwards-compatibility-default",
@@ -254,7 +292,7 @@ describe("Version Registry", () => {
 			},
 			{
 				apiVersion: "2030-01-01",
-				expectedVersionDate: "2026-10-14",
+				expectedVersionDate: "2026-12-28",
 				label: "far future date",
 			},
 		])(
