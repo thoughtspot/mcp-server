@@ -612,7 +612,9 @@ describe("withOAuthClientGuard", () => {
 				string,
 				RequestInit,
 			];
-			expect(url).toBe(`${INSTANCE}/callosum/v1/session/mcp/redirect/validate`);
+			expect(url).toBe(
+				`${INSTANCE}/callosum/v1/system/config/mcp/redirect/validate`,
+			);
 			expect(new Headers(init.headers).has("Authorization")).toBe(false);
 			expect(String(init.body)).toBe(
 				new URLSearchParams({ redirect_uri: CUSTOM }).toString(),
@@ -714,7 +716,7 @@ describe("withOAuthClientGuard", () => {
 				ctx,
 			);
 			expect(fetchMock.mock.calls[0]?.[0]).toBe(
-				`${INSTANCE}/callosum/v1/session/mcp/redirect/validate`,
+				`${INSTANCE}/callosum/v1/system/config/mcp/redirect/validate`,
 			);
 		});
 

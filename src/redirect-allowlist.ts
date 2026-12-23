@@ -25,11 +25,12 @@ export interface RedirectAllowlistConfig {
 }
 
 /**
- * Answers whether the instance's admin has allowed a redirect host. Needs a
- * signed-in user; the instance never reveals the list itself.
+ * Answers whether the instance's admin has allowed a redirect host. Like the
+ * rest of /system/config it needs no session; the instance never reveals the
+ * list itself.
  */
 export const INSTANCE_REDIRECT_CHECK_PATH =
-	"/callosum/v1/session/mcp/redirect/validate";
+	"/callosum/v1/system/config/mcp/redirect/validate";
 
 const INSTANCE_CHECK_TIMEOUT_MS = 5000;
 
@@ -150,8 +151,8 @@ export async function askInstance(
 				signal: AbortSignal.timeout(INSTANCE_CHECK_TIMEOUT_MS),
 			},
 		);
-		// An older release answers 401: without a session, Callosum refuses
-		// every path it doesn't list as open before it looks for a route.
+		// An older release answers 404, or 401 when its session filter, which
+		// doesn't know the path, asks for a login before routing.
 		if (response.status === 404 || response.status === 401) {
 			return "unsupported";
 		}

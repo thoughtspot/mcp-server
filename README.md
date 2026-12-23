@@ -52,7 +52,7 @@ To make sure authorization codes are never sent to certain destinations, list th
 
 ### Allowed redirect domains
 
-ThoughtSpot admins list the domains their own apps redirect to under **Admin > ThoughtSpot AI > Spotter MCP Server allowed domains** (all orgs only). The server checks a login's redirect URI when the user submits their instance on the consent page, before they are sent to sign in. It asks the instance at `POST /callosum/v1/session/mcp/redirect/validate`, which needs no session and answers only whether the redirect is allowed.
+ThoughtSpot admins list the domains their own apps redirect to under **Admin > ThoughtSpot AI > Spotter MCP Server allowed domains** (all orgs only). The server checks a login's redirect URI when the user submits their instance on the consent page, before they are sent to sign in. It asks the instance at `POST /callosum/v1/system/config/mcp/redirect/validate`, which needs no session and answers only whether the redirect is allowed.
 
 - `OAUTH_REDIRECT_ALLOWLIST_MODE`: `off` (default), `warn` or `enforce`.
   - `warn` lets every redirect through and logs the ones `enforce` would block.
