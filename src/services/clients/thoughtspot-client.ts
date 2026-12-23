@@ -32,6 +32,7 @@ import {
 	saveBachPinboard,
 } from "./spotter-viz/spotter-viz-client";
 import {
+	createSpotterXAnalystSession,
 	createSpotterXConversation,
 	fetchSpotterXAnswerRecipe,
 	remintSpotterXAnswer,
@@ -148,6 +149,12 @@ export class ThoughtSpotClient extends ThoughtSpotRestApi {
 		params: Params<typeof createSpotterXConversation>,
 	) {
 		return createSpotterXConversation(this.ctx, params);
+	}
+
+	createSpotterXAnalystSession(
+		params: Params<typeof createSpotterXAnalystSession>,
+	) {
+		return createSpotterXAnalystSession(this.ctx, params);
 	}
 
 	sendSpotterXMessageStreaming(

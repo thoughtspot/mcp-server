@@ -6,12 +6,17 @@ import { ANALYTICS_ENGINE_SCHEMA_VERSION } from "../../src/metrics/runtime/analy
 import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
 import { NOOP_METRICS_RECORDER } from "../../src/metrics/runtime/metrics-recorder";
 import { MCPServer } from "../../src/servers/mcp-server";
+import {
+	MCP_CONNECTORS_UNSUPPORTED_NOTICE,
+	createAnalysisSessionToolDefinitionWithAnalyst,
+	listAnalystsToolDefinition,
+} from "../../src/servers/tool-definitions";
 import { VERSION_REGISTRY } from "../../src/servers/version-registry";
-import { InvalidAnalystsCursorError } from "../../src/services/clients/analysts/analysts-client";
 import {
 	AnalystAccessDeniedError,
 	AnalystNotFoundError,
-} from "../../src/services/clients/spotter-3/spotter-3-client";
+	InvalidAnalystsCursorError,
+} from "../../src/services/clients/analysts/analysts-client";
 import { SpotterXAnswerAccessDeniedError } from "../../src/services/clients/spotter-x/spotter-x-client";
 import * as thoughtspotClient from "../../src/services/clients/thoughtspot-client";
 import { ThoughtSpotService } from "../../src/services/thoughtspot-service";
@@ -461,11 +466,9 @@ describe("MCP Server", () => {
 				expect(tools.map((t) => t.name).indexOf("send_session_message")).toBe(
 					3,
 				);
-				// list_analysts is Spotter 3 only: hidden when the SpotterX swap is active
-				expect(tools.some((t) => t.name === "list_analysts")).toBe(
-					!expectSpotterX,
-				);
-				expect(tools).toHaveLength(expectSpotterX ? 13 : 14);
+				// Analysts are offered on both Spotter 3 and SpotterX
+				expect(tools.some((t) => t.name === "list_analysts")).toBe(true);
+				expect(tools).toHaveLength(14);
 
 				const [messageTool] = messageTools;
 				const properties = (messageTool.inputSchema as any).properties;
@@ -483,13 +486,23 @@ describe("MCP Server", () => {
 					);
 				}
 
-				// create_analysis_session never takes a dashboard; analyst_id is Spotter 3 only
+				// create_analysis_session never takes a dashboard; analyst_id is offered on both
 				const sessionTool = tools.find(
 					(t) => t.name === "create_analysis_session",
 				);
 				const sessionProperties = (sessionTool?.inputSchema as any).properties;
 				expect(sessionProperties).not.toHaveProperty("dashboard_id");
-				expect("analyst_id" in sessionProperties).toBe(!expectSpotterX);
+				expect(sessionProperties).toHaveProperty("analyst_id");
+
+				// The Analyst tools are the same on Spotter 3 and SpotterX, notice included
+				const listTool = tools.find((t) => t.name === "list_analysts");
+				expect(sessionTool).toBe(
+					createAnalysisSessionToolDefinitionWithAnalyst,
+				);
+				expect(listTool).toBe(listAnalystsToolDefinition);
+				expect(sessionProperties.analyst_id.description).toContain(
+					MCP_CONNECTORS_UNSUPPORTED_NOTICE,
+				);
 			},
 		);
 
@@ -2349,14 +2362,18 @@ describe("MCP Server", () => {
 				createSpotter3 = vi
 					.fn()
 					.mockResolvedValue({ conversation_id: "conv-analyst-1" }),
+				createSpotterX = vi
+					.fn()
+					.mockResolvedValue({ conversation_id: "conv-x-1" }),
+				createSpotterXAnalyst = vi
+					.fn()
+					.mockResolvedValue({ conversation_id: "conv-x-1" }),
 			} = {},
 		) {
-			const createSpotterX = vi
-				.fn()
-				.mockResolvedValue({ conversation_id: "conv-x-1" });
 			Object.assign(new (thoughtspotClient.ThoughtSpotClient as any)(), {
 				createSpotter3Conversation: createSpotter3,
 				createSpotterXConversation: createSpotterX,
+				createSpotterXAnalystSession: createSpotterXAnalyst,
 			});
 			const testServer = new MCPServer({
 				props: { ...mockProps, apiVersion },
@@ -2375,7 +2392,7 @@ describe("MCP Server", () => {
 				},
 				NOOP_METRICS_RECORDER,
 			)) as any;
-			return { result, createSpotter3, createSpotterX };
+			return { result, createSpotter3, createSpotterX, createSpotterXAnalyst };
 		}
 
 		it.each(["latest", "beta"])(
@@ -2402,11 +2419,19 @@ describe("MCP Server", () => {
 
 		it.each([
 			{
-				error: new AnalystNotFoundError(400, "Spot abc not found"),
+				error: new AnalystNotFoundError(
+					400,
+					"createSpotter3Conversation",
+					"Spot abc not found",
+				),
 				code: "analyst_not_found",
 			},
 			{
-				error: new AnalystAccessDeniedError(403, "{}"),
+				error: new AnalystAccessDeniedError(
+					403,
+					"createSpotter3Conversation",
+					"{}",
+				),
 				code: "analyst_forbidden",
 			},
 		])(
@@ -2498,35 +2523,156 @@ describe("MCP Server", () => {
 			expect(createSpotter3).not.toHaveBeenCalled();
 		});
 
-		it.each([
-			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
-			{ apiVersion: "2026-10-14", isSpotterXEnabled: false },
-			{ apiVersion: "beta", isSpotterXEnabled: true },
-		])(
-			"rejects analyst_id where Analysts are unavailable (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
-			async (options) => {
-				const { result, createSpotter3, createSpotterX } = await call(
+		it("rejects analyst_id on 2026-10-14, which predates Analysts", async () => {
+			const { result, createSpotter3, createSpotterX } = await call(
+				{ analyst_id: ANALYST_ID },
+				{ apiVersion: "2026-10-14" },
+			);
+
+			expect(result.isError).toBe(true);
+			expect(result.content[0].text).toContain("analysts_not_supported");
+			expect(result.content[0].text).toContain("session was not created");
+			expect(createSpotter3).not.toHaveBeenCalled();
+			expect(createSpotterX).not.toHaveBeenCalled();
+		});
+
+		it("rejects analyst_id where Analysts are unavailable", async () => {
+			const { result, createSpotter3, createSpotterX } = await call(
+				{ analyst_id: ANALYST_ID },
+				{ apiVersion: "2026-10-02" },
+			);
+
+			expect(result.isError).toBe(true);
+			expect(result.content[0].text).toContain("analysts_not_supported");
+			expect(result.content[0].text).toContain("session was not created");
+			expect(result.content[0].text).not.toMatch(/spotter|thoughtspot/i);
+			expect(createSpotter3).not.toHaveBeenCalled();
+			expect(createSpotterX).not.toHaveBeenCalled();
+		});
+
+		describe("on SpotterX", () => {
+			const spotterX = { apiVersion: "beta", isSpotterXEnabled: true };
+
+			it("binds the conversation to the Analyst in a single create call", async () => {
+				const {
+					result,
+					createSpotterX,
+					createSpotterXAnalyst,
+					createSpotter3,
+				} = await call({ analyst_id: ANALYST_ID }, spotterX);
+
+				expect(result.isError).toBeUndefined();
+				expect(result.structuredContent).toEqual({
+					analytical_session_id: "conv-x-1",
+					analyst: { id: ANALYST_ID },
+				});
+				expect(createSpotterXAnalyst).toHaveBeenCalledTimes(1);
+				expect(createSpotterXAnalyst).toHaveBeenCalledWith({
+					analystId: ANALYST_ID,
+					saved: false,
+				});
+				expect(createSpotterX).not.toHaveBeenCalled();
+				expect(createSpotter3).not.toHaveBeenCalled();
+			});
+
+			it.each([
+				{
+					error: new AnalystNotFoundError(
+						404,
+						"createSpotterXAnalystSession",
+						`analyst "${ANALYST_ID}" not found`,
+					),
+					code: "analyst_not_found",
+				},
+				{
+					error: new AnalystAccessDeniedError(
+						403,
+						"createSpotterXAnalystSession",
+						`access to analyst "${ANALYST_ID}" denied`,
+					),
+					code: "analyst_forbidden",
+				},
+			])("maps $code from the typed client error", async ({ error, code }) => {
+				const createSpotterXAnalyst = vi.fn().mockRejectedValue(error);
+				const { result } = await call(
 					{ analyst_id: ANALYST_ID },
-					options,
+					{ ...spotterX, createSpotterXAnalyst },
 				);
 
 				expect(result.isError).toBe(true);
-				expect(result.content[0].text).toContain("analysts_not_supported");
-				expect(result.content[0].text).toContain("session was not created");
-				expect(result.content[0].text).not.toMatch(/spotter|thoughtspot/i);
-				expect(createSpotter3).not.toHaveBeenCalled();
-				expect(createSpotterX).not.toHaveBeenCalled();
-			},
-		);
+				expect(result.content[0].text).toContain(code);
+				expect(createSpotterXAnalyst).toHaveBeenCalledTimes(1);
+			});
 
-		it("still creates a SpotterX session without analyst_id", async () => {
-			const { result, createSpotterX } = await call(
-				{},
-				{ apiVersion: "beta", isSpotterXEnabled: true },
+			it.each([404, 403, 500])(
+				"rethrows an untyped %s from create",
+				async (status) => {
+					const createSpotterXAnalyst = apiError(
+						status,
+						"createSpotterXAnalystSession",
+						`analyst "${ANALYST_ID}" not found`,
+					);
+
+					await expect(
+						call(
+							{ analyst_id: ANALYST_ID },
+							{ ...spotterX, createSpotterXAnalyst },
+						),
+					).rejects.toBeInstanceOf(ThoughtSpotApiError);
+				},
 			);
 
-			expect(result.isError).toBeUndefined();
-			expect(createSpotterX).toHaveBeenCalledTimes(1);
+			it.each(["Revenue Analyst", "not-a-uuid", ""])(
+				"rejects analyst_id %j as analyst_not_found without an upstream call",
+				async (analystId) => {
+					const { result, createSpotterX } = await call(
+						{ analyst_id: analystId },
+						spotterX,
+					);
+
+					expect(result.isError).toBe(true);
+					expect(result.content[0].text).toContain("analyst_not_found");
+					expect(result.content[0].text).toContain("not an Analyst ID");
+					expect(createSpotterX).not.toHaveBeenCalled();
+				},
+			);
+
+			it("rejects analyst_id combined with data_source_id", async () => {
+				const { result, createSpotterX } = await call(
+					{ analyst_id: ANALYST_ID, data_source_id: "ds-123" },
+					spotterX,
+				);
+
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain("cannot be combined");
+				expect(createSpotterX).not.toHaveBeenCalled();
+			});
+
+			it("checks a malformed id before the data_source_id conflict", async () => {
+				const { result } = await call(
+					{ analyst_id: "not-a-uuid", data_source_id: "ds-123" },
+					spotterX,
+				);
+
+				expect(result.content[0].text).toContain("not an Analyst ID");
+			});
+
+			it("creates a plain session without analyst_id", async () => {
+				const { result, createSpotterX, createSpotterXAnalyst } = await call(
+					{},
+					spotterX,
+				);
+
+				expect(result.structuredContent).toEqual({
+					analytical_session_id: "conv-x-1",
+				});
+				expect(createSpotterX).toHaveBeenCalledWith({
+					isSpotterDataSourceDiscoveryEnabled: true,
+					isSpotterChatHistoryEnabled: false,
+					dataSourceId: undefined,
+				});
+				expect(createSpotterXAnalyst).not.toHaveBeenCalled();
+			});
 		});
 
 		// list_analysts and the analyst_id create schema must ship together: areAnalystsAvailable()
@@ -2642,9 +2788,8 @@ describe("MCP Server", () => {
 		it.each([
 			{ apiVersion: "2026-10-02", isSpotterXEnabled: false },
 			{ apiVersion: "2026-10-14", isSpotterXEnabled: false },
-			{ apiVersion: "beta", isSpotterXEnabled: true },
 		])(
-			"rejects list_analysts where Analysts are unavailable (apiVersion=$apiVersion, SpotterX=$isSpotterXEnabled)",
+			"rejects list_analysts where Analysts are unavailable (apiVersion=$apiVersion)",
 			async ({ apiVersion, isSpotterXEnabled }) => {
 				const searchAnalysts = vi.fn();
 				Object.assign(new (thoughtspotClient.ThoughtSpotClient as any)(), {
@@ -2934,6 +3079,7 @@ describe("MCP Server", () => {
 					isSpotterDataSourceDiscoveryEnabled: true,
 					isSpotterChatHistoryEnabled: false,
 					dataSourceId: "ds-123",
+					analystId: undefined,
 				});
 				expect(createSpotter3).not.toHaveBeenCalled();
 			});
@@ -2983,32 +3129,24 @@ describe("MCP Server", () => {
 				);
 			});
 
-			it("returns an auth-expired error on 401 and rethrows other errors", async () => {
+			it("leaves a 401 to the callTool wrapper", async () => {
 				const createSpotterX = vi
 					.fn()
-					.mockRejectedValueOnce(
+					.mockRejectedValue(
 						new Error("createSpotterXConversation failed with status 401"),
-					)
-					.mockRejectedValueOnce(new Error("SpotterX unavailable"));
+					);
 				const { testServer } = setup({ createSpotterX });
 				await testServer.init();
-				const request = {
-					method: "tools/call" as const,
-					params: { name: "create_analysis_session", arguments: {} },
-				};
 
-				const result = (await testServer.callCreateAnalysisSession(
-					request,
-					NOOP_METRICS_RECORDER,
-				)) as any;
+				const result = await connect(testServer).callTool(
+					"create_analysis_session",
+					{},
+				);
+
 				expect(result.isError).toBe(true);
 				expect((result.content[0] as any).text).toContain(
 					"Your authentication has expired",
 				);
-
-				await expect(
-					testServer.callCreateAnalysisSession(request, NOOP_METRICS_RECORDER),
-				).rejects.toThrow("SpotterX unavailable");
 			});
 		});
 

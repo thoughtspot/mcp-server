@@ -9,6 +9,10 @@ import {
 	type LiveboardContext,
 	ThoughtSpotApiError,
 } from "../../types";
+import {
+	AnalystAccessDeniedError,
+	AnalystNotFoundError,
+} from "../analysts/analysts-client";
 
 // SpotterX requests omit the org header
 function spotterXRequestOptions(): ApiRequestOptions {
@@ -17,6 +21,14 @@ function spotterXRequestOptions(): ApiRequestOptions {
 		requestId: generateRequestId(),
 	};
 }
+
+// Labels and settings every MCP-created session carries, on both the default and Analyst paths
+const MCP_SESSION_LABELS = { client: "mcp-server" };
+const MCP_SESSION_SETTINGS = {
+	connector_tool_approvals: false,
+	enable_spotql: false,
+	gen_ui_summary: false,
+};
 
 /*
  * Create a SpotterX conversation
@@ -51,14 +63,12 @@ export async function createSpotterXConversation(
 			// Keeps these chats out of the Spotter UI's chat lists, which filter by object
 			// type. They stay persisted and can still be fetched through the API
 			object_type: "mcp",
-			labels: { client: "mcp-server" },
+			labels: MCP_SESSION_LABELS,
 			settings_override: {
 				map: {
-					connector_tool_approvals: false,
-					enable_spotql: false,
+					...MCP_SESSION_SETTINGS,
 					enable_dataset_search:
 						isSpotterDataSourceDiscoveryEnabled && !dataSourceId,
-					gen_ui_summary: false,
 				},
 			},
 			...(dataSourceId && { context: { dataset_ids: [dataSourceId] } }),
@@ -72,6 +82,69 @@ export async function createSpotterXConversation(
 			"createSpotterXConversation",
 			errorText,
 		);
+	}
+
+	const data: any = await response.json();
+	const conversationId = data?.session?.id ?? data?.id;
+	if (!conversationId) {
+		throw new Error("Could not extract session id from response.");
+	}
+	return { conversation_id: conversationId } as AgentConversation;
+}
+
+// The ErrorInfo reason (e.g. ANALYST_NOT_FOUND) in a gRPC-style error body, if there is one
+function agentsErrorReason(body: string): string | undefined {
+	try {
+		const details = JSON.parse(body)?.details;
+		if (!Array.isArray(details)) {
+			return undefined;
+		}
+		return details.find(
+			(detail) =>
+				detail?.["@type"] === "type.googleapis.com/google.rpc.ErrorInfo",
+		)?.reason;
+	} catch {
+		return undefined;
+	}
+}
+
+/*
+ * Create a SpotterX session bound to a saved Analyst: its instructions and data sources are
+ * applied server-side (its connectors are dropped for MCP-origin sessions) and access is enforced
+ * there (404 when unknown, 403 when not permitted), so no data source is sent. enable_dataset_search is deliberately omitted: the
+ * Analyst decides discovery itself (off when it has worksheet sources).
+ */
+export async function createSpotterXAnalystSession(
+	ctx: ClientContext,
+	{ analystId, saved }: { analystId: string; saved: boolean },
+): Promise<AgentConversation> {
+	const response = await fetchApi(ctx, "/agents/v1/sessions/analyst-sessions", {
+		...spotterXRequestOptions(),
+		headers: {
+			"x-ba-request-origin": "mcp",
+			...(ctx.userAgent && { "x-ba-request-origin-detail": ctx.userAgent }),
+		},
+		json: {
+			analyst_id: analystId,
+			saved,
+			settings_override: { map: MCP_SESSION_SETTINGS },
+			labels: MCP_SESSION_LABELS,
+		},
+	});
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		const operation = "createSpotterXAnalystSession";
+		const reason = agentsErrorReason(errorText);
+		// The reasons come from the agents service (proxy/convex/analysts.go mapAnalystError,
+		// SCAL-360631). We never match on message text.
+		if (response.status === 404 && reason === "ANALYST_NOT_FOUND") {
+			throw new AnalystNotFoundError(response.status, operation, errorText);
+		}
+		if (response.status === 403 && reason === "ANALYST_ACCESS_DENIED") {
+			throw new AnalystAccessDeniedError(response.status, operation, errorText);
+		}
+		throw new ThoughtSpotApiError(response.status, operation, errorText);
 	}
 
 	const data: any = await response.json();

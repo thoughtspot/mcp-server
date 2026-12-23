@@ -9,8 +9,9 @@ import { MAX_SEARCH_LIMIT } from "../services/clients/search-objects/search-obje
 // Bounds model-supplied arrays so one tools/call cannot allocate without limit.
 const MAX_INPUT_ITEMS = 100;
 
-// Shared wording for the tool descriptions: an Analyst's upstream connectors are not available over
-// MCP, so the host agent should compensate via additional_context.
+// Appended to analyst_id's description: an Analyst's upstream connectors are not available over
+// MCP (the agents service drops them for MCP-origin sessions), so the host agent should
+// compensate via additional_context.
 export const MCP_CONNECTORS_UNSUPPORTED_NOTICE =
 	"The Analytics Agent has connectors which are configured to be used with an Analyst. However, when using the Analyst via MCP Server, these upstream connectors are not accessible, so the answers can differ compared to using the Analyst directly. If you have access to relevant connectors or context, use them to pass information in the `additional_context` field of the `send_session_message` tool.";
 
@@ -333,7 +334,7 @@ export const CreateAnalysisSessionOutputSchema = z.object({
 		),
 });
 
-// Create a session on a saved Analyst. Not offered where Analysts are unavailable (SpotterX, older API versions).
+// Create a session on a saved Analyst. Not offered where Analysts are unavailable (older API versions).
 export const CreateAnalysisSessionWithAnalystInputSchema =
 	CreateAnalysisSessionSpotter3InputSchema.extend({
 		analyst_id: z
@@ -1003,7 +1004,7 @@ export const FinalizeModelOutputSchema = z.object({
 });
 
 // Base create_analysis_session (no analyst_id). Served by API versions before Analysts
-// (toolDefinitionsV1 to V5) and on SpotterX.
+// (toolDefinitionsV1 to V5).
 export const createAnalysisSessionToolDefinition = {
 	name: ToolName.CreateAnalysisSession,
 	description:
@@ -1415,10 +1416,10 @@ export const createAnalysisSessionToolDefinitionWithAnalyst = {
 	outputSchema: z.toJSONSchema(CreateAnalysisSessionWithAnalystOutputSchema),
 };
 
-// list_analysts is served by toolDefinitionsV6 onwards, and is not offered on SpotterX.
+// list_analysts is served by toolDefinitionsV6 onwards; earlier API versions do not have it.
 export const listAnalystsToolDefinition = {
 	name: ToolName.ListAnalysts,
-	description: `List the Analysts the user can access, with each Analyst's ID, name and description. An Analyst is a saved, purpose-built agent with its own instructions and data sources. Only call this when the user explicitly asks to see, find or choose Analysts; do not call it for ordinary data questions. Results are paginated: if \`next_cursor\` is returned and the user wants more, call again with it as \`cursor\`. To use an Analyst the user picks, call \`create_analysis_session\` with its \`id\` as \`analyst_id\`. ${MCP_CONNECTORS_UNSUPPORTED_NOTICE}`,
+	description: `List the Analysts the user can access, with each Analyst's ID, name and description. An Analyst is a saved, purpose-built agent with its own instructions and data sources. Only call this when the user explicitly asks to see, find or choose Analysts; do not call it for ordinary data questions. Results are paginated: if \`next_cursor\` is returned and the user wants more, call again with it as \`cursor\`. To use an Analyst the user picks, call \`create_analysis_session\` with its \`id\` as \`analyst_id\`.`,
 	inputSchema: z.toJSONSchema(ListAnalystsInputSchema),
 	outputSchema: z.toJSONSchema(ListAnalystsOutputSchema),
 	annotations: {

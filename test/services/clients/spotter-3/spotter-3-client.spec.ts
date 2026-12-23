@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	AnalystAccessDeniedError,
 	AnalystNotFoundError,
-} from "../../../../src/services/clients/spotter-3/spotter-3-client";
+} from "../../../../src/services/clients/analysts/analysts-client";
 import { ThoughtSpotClient } from "../../../../src/services/clients/thoughtspot-client";
 
 // Mock the ThoughtSpot REST API SDK
@@ -204,9 +204,12 @@ describe("spotter-3-client", () => {
 				});
 
 			it.each([
-				{ status: 404, body: "Not Found" },
-				{ status: 400, body: `Spot ${analystId} not found` },
-				{ status: 400, body: `{"detail":"Spot ${analystId} not found"}` },
+				{ status: 400, body: `{"error_code":"SPOT_NOT_FOUND"}` },
+				{ status: 400, body: `{"detail":{"error_code":"SPOT_NOT_FOUND"}}` },
+				{
+					status: 400,
+					body: `{"error":{},"message":"Spot ${analystId} not found","error_code":"SPOT_NOT_FOUND"}`,
+				},
 			])(
 				"maps $status $body to AnalystNotFoundError",
 				async ({ status, body }) => {
@@ -227,6 +230,16 @@ describe("spotter-3-client", () => {
 				{ status: 403, body: "Forbidden: spot analyst gateway" },
 				{ status: 403, body: `{"error_code":"PRIVILEGE_REQUIRED"}` },
 				{ status: 400, body: `Failed to load spot ${analystId}` },
+				{ status: 400, body: `Spot ${analystId} not found` },
+				{ status: 400, body: `{"detail":"Spot ${analystId} not found"}` },
+				{
+					status: 400,
+					body: `{"message":"Spot ${analystId} not found","error_code":"BAD_REQUEST"}`,
+				},
+				{ status: 404, body: `{"error_code":"SPOT_NOT_FOUND"}` },
+				{ status: 404, body: "Not Found" },
+				{ status: 404, body: `Spot ${analystId} not found` },
+				{ status: 404, body: `{"detail":"Spot ${analystId} not found"}` },
 				{ status: 500, body: `Spot ${analystId} not found` },
 			])(
 				"leaves $status $body as a plain ThoughtSpotApiError",
