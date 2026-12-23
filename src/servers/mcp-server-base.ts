@@ -85,6 +85,9 @@ const DATA_MODELING_PRIVILEGES = [
 	"ADMINISTRATION",
 ];
 
+/** Privileges that let a user create or edit Liveboards when RBAC v2 is on. */
+const LIVEBOARD_CREATE_PRIVILEGES = ["CAN_CREATE_LIVEBOARD", "ADMINISTRATION"];
+
 export interface Context {
 	props: Props;
 	env: Env;
@@ -191,40 +194,61 @@ export abstract class BaseMCPServer extends Server {
 	}
 
 	/**
-	 * Whether the user can create or edit data models, which gates the Spotter Model tools.
-	 *
-	 * Unlike the feature-flag helpers above, this fails CLOSED: without session info we cannot prove
-	 * the privilege, and offering a tool the user will only get a permission error from is worse than
-	 * hiding one they could have used. Call ensureSessionInfo() first if repair is worth attempting.
+	 * Whether SpotterViz is on for the current org, read from the same setting the Liveboard UI uses
+	 * (`enableKaiosAgent`). Fails closed like the UI: without session info we treat it as off, so an
+	 * org that turned SpotterViz off is never routed to it.
 	 */
-	protected canManageDataModels(): boolean {
-		const privileges = this.sessionInfo?.privileges;
-		if (!Array.isArray(privileges)) {
-			console.warn(
-				"Session info not available when checking data modeling privileges",
-			);
+	protected isSpotterVizEnabled(): boolean {
+		if (!this.sessionInfo) {
+			console.warn("Session info not available when checking SpotterViz flag");
 			return false;
 		}
-		return privileges.some((privilege) =>
-			DATA_MODELING_PRIVILEGES.includes(String(privilege)),
+		return this.sessionInfo.configInfo?.enableKaiosAgent === true;
+	}
+
+	/**
+	 * Whether the user holds any of the given privileges. Fails CLOSED: without session info we
+	 * cannot prove a privilege, and offering a tool the user will only get a permission error from is
+	 * worse than hiding one they could have used. Call ensureSessionInfo() first if repair is worth
+	 * attempting.
+	 */
+	protected hasAnyPrivilege(accepted: string[]): boolean {
+		const privileges = this.sessionInfo?.privileges;
+		if (!Array.isArray(privileges)) {
+			console.warn("Privileges not available when checking for", accepted);
+			return false;
+		}
+		return privileges.some((privilege) => accepted.includes(String(privilege)));
+	}
+
+	/**
+	 * Whether the user can create or edit Liveboards, which gates the dashboard tools. The privilege
+	 * is only required when the org has RBAC v2 Liveboard privileges on. Without session info we
+	 * cannot tell whether it is, so this fails closed like the other privilege gates (the Liveboard
+	 * UI's `canCreateLiveboard()` stays open instead).
+	 */
+	protected canCreateLiveboards(): boolean {
+		if (!this.sessionInfo) {
+			return false;
+		}
+		return (
+			this.sessionInfo.configInfo?.liveboardRBACPrivilegesV2Enabled !== true ||
+			this.hasAnyPrivilege(LIVEBOARD_CREATE_PRIVILEGES)
 		);
+	}
+
+	/**
+	 * Whether the user can create or edit data models, which gates the Spotter Model tools.
+	 */
+	protected canManageDataModels(): boolean {
+		return this.hasAnyPrivilege(DATA_MODELING_PRIVILEGES);
 	}
 
 	/**
 	 * Whether the user can download data (gates the get_data tool)
 	 */
 	protected canDownloadData(): boolean {
-		// Permission gate: fail CLOSED. If session info (hence privileges) is
-		// unavailable — e.g. an unauthorized token where getSessionInfo failed —
-		// we cannot confirm the privilege, so hide get_data rather than expose it.
-		if (!this.sessionInfo) {
-			return false;
-		}
-		const privileges = this.sessionInfo.privileges;
-		if (!Array.isArray(privileges)) {
-			return false;
-		}
-		return privileges.some((p) => DATA_DOWNLOAD_PRIVILEGES.includes(p));
+		return this.hasAnyPrivilege(DATA_DOWNLOAD_PRIVILEGES);
 	}
 
 	/**
