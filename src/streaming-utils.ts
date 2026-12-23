@@ -54,7 +54,13 @@ async function closeStreamOnFatalError(
  * - `tsmcpMessageId`: Spotter 3 only, the answer's message in that conversation. SpotterX
  *   answers have none and are rebuilt from the recipe keyed by the hash's session ids
  * - `tsmcpCreatedAt`: when the answer was produced, in epoch milliseconds
+ *
+ * A SpotQL answer is loaded differently from a search answer, so its hash also says
+ * `answerKind=spotql`. It has no AC session; those two ids are then empty.
  */
+// The `answer_kind` the Analytics Agent gives an answer made from a SpotQL query
+const SPOTQL_ANSWER_KIND = "spotql";
+
 function buildAnswerIframeUrl(
 	instanceUrl: string,
 	shortLivedAnswerMetadata: {
@@ -62,6 +68,7 @@ function buildAnswerIframeUrl(
 		gen_no?: number;
 		transaction_id?: string;
 		generation_number?: number;
+		answer_kind?: string;
 	},
 	answerReloadMetadata: {
 		conversationId: string;
@@ -80,14 +87,25 @@ function buildAnswerIframeUrl(
 	queryParams.set("tsmcpCreatedAt", String(answerReloadMetadata.createdAt));
 
 	// Hash params (after the hash, at the end of the URL)
+	const isSpotqlAnswer =
+		shortLivedAnswerMetadata.answer_kind === SPOTQL_ANSWER_KIND;
 	const hashParams = new URLSearchParams(queryParams);
 	hashParams.set("sessionId", String(shortLivedAnswerMetadata.session_id));
 	hashParams.set("genNo", String(shortLivedAnswerMetadata.gen_no));
+	// Written empty, not left out: ThoughtSpot releases up to 26.11 fail on a missing acGenNo
+	const hasNoAcSession =
+		isSpotqlAnswer && !shortLivedAnswerMetadata.transaction_id;
 	hashParams.set(
 		"acSessionId",
-		String(shortLivedAnswerMetadata.transaction_id),
+		hasNoAcSession ? "" : String(shortLivedAnswerMetadata.transaction_id),
 	);
-	hashParams.set("acGenNo", String(shortLivedAnswerMetadata.generation_number));
+	hashParams.set(
+		"acGenNo",
+		hasNoAcSession ? "" : String(shortLivedAnswerMetadata.generation_number),
+	);
+	if (isSpotqlAnswer) {
+		hashParams.set("answerKind", SPOTQL_ANSWER_KIND);
+	}
 
 	// All params should be read from after the hash. The pre-hash params are copies kept only for
 	// backwards compatibility, and will be removed in the future.
@@ -370,6 +388,7 @@ interface SpotterXNlsAnswerResponse {
 	generation_number?: number;
 	worksheet_id?: string;
 	sage_query?: string;
+	answer_kind?: string;
 }
 
 // A question from the ask_user_disambiguation tool. Options are usually plain strings, but
