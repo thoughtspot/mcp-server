@@ -3,6 +3,7 @@ import {
 	renderTokenCallbackResponse,
 } from "@thoughtspot/mcp-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { withInstanceAllowlist } from "../src/instance-allowlist";
 import {
 	isSafeClientUri,
 	withOAuthClientGuard,
@@ -263,6 +264,69 @@ describe("withOAuthClientGuard", () => {
 		expect(html).toContain("<strong>claude.ai</strong>");
 		expect(html).toContain("a name ThoughtSpot has not verified");
 		expect(html).not.toContain("<b>Claude</b>");
+	});
+
+	describe("instance pre-fill from client_uri", () => {
+		const CLAUDE = "https://claude.ai/cb";
+		const consentFor = async (
+			clientUri: string,
+			env: Record<string, unknown> = {},
+		) => {
+			const page = await renderApprovalDialog(
+				new Request(`${HOST}/authorize`),
+				{
+					client: { clientId: "c1", clientUri, redirectUris: [CLAUDE] },
+					serverInfo: { name: "ThoughtSpot" },
+					stateId: "s1",
+				} as any,
+			).text();
+			// Chained as in index.ts, so the host allowlist renders its own field.
+			const response = await withOAuthClientGuard(
+				withInstanceAllowlist(
+					okHandler(
+						new Response(page, { headers: { "Content-Type": "text/html" } }),
+					),
+				),
+			)(
+				new Request(
+					`${HOST}/authorize?client_id=c1&redirect_uri=${encodeURIComponent(CLAUDE)}`,
+				),
+				{ ...envWithClient({ clientUri, redirectUris: [CLAUDE] }), ...env },
+				ctx,
+			);
+			expect(response.status).toBe(200);
+			return response.text();
+		};
+		const instanceValue = (html: string) =>
+			html.match(/<input[^>]*id="instanceUrl"[^>]*value="([^"]*)"/)?.[1] ??
+			html.match(/<input[^>]*value="([^"]*)"[^>]*id="instanceUrl"/)?.[1];
+
+		it("keeps a ThoughtSpot Cloud instance", async () => {
+			const html = await consentFor("x-ts-host:acme.thoughtspot.cloud");
+			expect(instanceValue(html)).toBe("https://acme.thoughtspot.cloud");
+		});
+
+		it("clears any other instance", async () => {
+			const html = await consentFor("x-ts-host:https://evil.example");
+			expect(instanceValue(html)).toBe("");
+		});
+
+		it("keeps an instance listed in OAUTH_PREFILL_INSTANCE_HOSTS", async () => {
+			const html = await consentFor("x-ts-host:https://analytics.example.com", {
+				OAUTH_PREFILL_INSTANCE_HOSTS: '["analytics.example.com"]',
+			});
+			expect(instanceValue(html)).toBe("https://analytics.example.com");
+		});
+
+		it("leaves a read-only instance from the host allowlist alone", async () => {
+			const html = await consentFor("x-ts-host:https://evil.example", {
+				INSTANCE_ALLOWLIST_BY_HOST: JSON.stringify({
+					"mcp.example.app": ["https://allowed.thoughtspot.com"],
+				}),
+			});
+			expect(html).toMatch(/<input[^>]*id="instanceUrl"[^>]*readonly/);
+			expect(instanceValue(html)).toBe("https://allowed.thoughtspot.com");
+		});
 	});
 
 	// Frame protection is mcp-auth's job since 3.0.2; fail loudly if a

@@ -68,6 +68,9 @@ import {
 	CreateDashboardLegacyInputSchema,
 	CreateLiveboardSchema,
 	CreateModelSessionInputSchema,
+	DASHBOARD_TOOLS_BY_MODE,
+	DASHBOARD_TOOL_NAMES,
+	type DashboardToolMode,
 	FinalizeModelInputSchema,
 	GET_DATA_ANALYTICS_AGENT_ANSWER_DESCRIPTION,
 	GET_DATA_ANALYTICS_AGENT_ANSWER_SUPPRESSED_IFRAMES_DESCRIPTION,
@@ -528,6 +531,15 @@ export class MCPServer extends BaseMCPServer {
 			tools = tools.filter((tool) => !MODEL_TOOL_NAMES.includes(tool.name));
 		}
 
+		// Offer only the dashboard tools this caller's mode has, in that mode's version.
+		const dashboardTools: typeof tools =
+			DASHBOARD_TOOLS_BY_MODE[this.dashboardToolMode()];
+		tools = tools.flatMap((tool) =>
+			DASHBOARD_TOOL_NAMES.includes(tool.name)
+				? dashboardTools.filter(({ name }) => name === tool.name)
+				: [tool],
+		);
+
 		return { tools };
 	}
 
@@ -646,6 +658,31 @@ export class MCPServer extends BaseMCPServer {
 			}
 		}
 
+		// Same reasoning for the dashboard tools: a cached tool list can predate a change to the
+		// SpotterViz setting or the Liveboard privilege.
+		let dashboardMode: DashboardToolMode = "none";
+		if (DASHBOARD_TOOL_NAMES.includes(name)) {
+			await this.ensureSessionInfo();
+			dashboardMode = this.dashboardToolMode();
+			if (dashboardMode === "none") {
+				return this.createErrorResponse(
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
+					`${name} rejected: dashboard tools unavailable (no Liveboard privilege or session info)`,
+				);
+			}
+			if (
+				!DASHBOARD_TOOLS_BY_MODE[dashboardMode].some(
+					(tool) => tool.name === name,
+				)
+			) {
+				return this.createErrorResponse(
+					"This tool is not available. Use create_dashboard with answer ids to save answers " +
+						"to a dashboard instead.",
+					`${name} rejected: not available in ${dashboardMode} dashboard mode`,
+				);
+			}
+		}
+
 		switch (name) {
 			case ToolName.Ping: {
 				if (this.ctx.props.accessToken && this.ctx.props.instanceUrl) {
@@ -720,7 +757,7 @@ export class MCPServer extends BaseMCPServer {
 			}
 
 			case ToolName.CreateDashboard: {
-				return this.hasDashboardDesigner()
+				return dashboardMode === "designer"
 					? this.callCreateDashboard(request, recorder)
 					: this.callCreateDashboardLegacy(request, recorder);
 			}
@@ -1254,6 +1291,19 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 	}
 
+	/**
+	 * The single source for which dashboard tools this caller gets: listTools offers them and
+	 * dispatchTool gates and routes on it. Needs session info, so call ensureSessionInfo() first.
+	 */
+	private dashboardToolMode(): DashboardToolMode {
+		if (!this.canCreateLiveboards()) {
+			return "none";
+		}
+		return this.hasDashboardDesigner() && this.isSpotterVizEnabled()
+			? "designer"
+			: "legacy";
+	}
+
 	private toolResponse(result: DashboardToolResult) {
 		if (!result.ok) {
 			return this.createErrorResponse(result.userMessage, result.logNote);
@@ -1276,8 +1326,24 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		recorder: MetricsRecorder,
 	) {
 		const span = trace.getSpan(context.active());
-		const { title, answers, note_tile } =
-			CreateDashboardLegacyInputSchema.parse(request.params.arguments);
+		// A client that cached the designer's schema sends no note_tile, and often no answers. Tell it
+		// what to send, and which fields were wrong, rather than failing on schema parsing.
+		const parsed = CreateDashboardLegacyInputSchema.safeParse(
+			request.params.arguments,
+		);
+		if (!parsed.success) {
+			const problems = parsed.error.issues
+				.slice(0, 3)
+				.map(({ path, message }) =>
+					path.length > 0 ? `${path.join(".")}: ${message}` : message,
+				)
+				.join("; ");
+			return this.createErrorResponse(
+				`create_dashboard needs a \`title\`, the \`answers\` to save from a prior analysis, and a \`note_tile\` with an HTML summary of the dashboard. Problems found: ${problems}`,
+				"create_dashboard rejected: invalid legacy arguments",
+			);
+		}
+		const { title, answers, note_tile } = parsed.data;
 		span?.setAttribute("total_answers", answers.length);
 
 		const transformedAnswers = parseAnswerIds(answers);

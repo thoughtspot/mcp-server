@@ -979,6 +979,24 @@ const GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION = {
 	},
 };
 
+/**
+ * The original `create_dashboard`: saves existing answers to a Liveboard. It predates SpotterViz, so
+ * it is also what orgs with SpotterViz turned off get in later versions.
+ */
+export const createDashboardLegacyToolDefinition = {
+	name: ToolName.CreateDashboard,
+	description:
+		"Create a dashboard from a list of answers, allowing the user to revisit the results later. You can use this if the user asks for a dashboard or liveboard, or asks to save the results from the analysis. This can be a useful way to save the results to revisit later, or present them to other users.",
+	inputSchema: z.toJSONSchema(CreateDashboardLegacyInputSchema),
+	outputSchema: z.toJSONSchema(CreateDashboardLegacyOutputSchema),
+	annotations: {
+		title: "Create Dashboard",
+		readOnlyHint: false,
+		destructiveHint: false,
+		openWorldHint: false,
+	},
+};
+
 export const toolDefinitionsV2 = [
 	{
 		name: ToolName.CheckConnectivity,
@@ -1059,19 +1077,7 @@ export const toolDefinitionsV2 = [
 		description: `${GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION.description} The \`session_updates\` are returned in their raw and unmodified form. The shape of each update may be different, and there are no guarantees on what fields may be present. For \`answer\` updates, an \`answer_id\` field is added: pass it verbatim to the \`create_dashboard\` tool, or to \`get_data\` with \`object_type\` \`ANALYTICS_AGENT_ANSWER\`.`,
 		outputSchema: z.toJSONSchema(GetSessionUpdatesRawOutputSchema),
 	},
-	{
-		name: ToolName.CreateDashboard,
-		description:
-			"Create a dashboard from a list of answers, allowing the user to revisit the results later. You can use this if the user asks for a dashboard or liveboard, or asks to save the results from the analysis. This can be a useful way to save the results to revisit later, or present them to other users.",
-		inputSchema: z.toJSONSchema(CreateDashboardLegacyInputSchema),
-		outputSchema: z.toJSONSchema(CreateDashboardLegacyOutputSchema),
-		annotations: {
-			title: "Create Dashboard",
-			readOnlyHint: false,
-			destructiveHint: false,
-			openWorldHint: false,
-		},
-	},
+	createDashboardLegacyToolDefinition,
 	{
 		name: ToolName.ListOrgs,
 		description:
@@ -1312,6 +1318,27 @@ export const toolDefinitionsV5 = [
 	modifyDashboardToolDefinition,
 	getDashboardStatusToolDefinition,
 ];
+
+/**
+ * What the dashboard tools can do for this caller: `designer` builds and edits with SpotterViz,
+ * `legacy` only saves existing answers to a new Liveboard, `none` offers nothing.
+ */
+export type DashboardToolMode = "designer" | "legacy" | "none";
+
+/** The dashboard tools each mode offers. */
+export const DASHBOARD_TOOLS_BY_MODE = {
+	designer: [
+		createDashboardToolDefinition,
+		modifyDashboardToolDefinition,
+		getDashboardStatusToolDefinition,
+	],
+	legacy: [createDashboardLegacyToolDefinition],
+	none: [],
+} satisfies Record<DashboardToolMode, { name: ToolName }[]>;
+
+/** Every dashboard tool, whatever the mode. */
+export const DASHBOARD_TOOL_NAMES: string[] =
+	DASHBOARD_TOOLS_BY_MODE.designer.map((tool) => tool.name);
 
 // SendSessionMessage has a slightly different contract for SpotterX
 export const sendSessionMessageToolDefinitionSpotterX = {

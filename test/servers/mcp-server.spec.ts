@@ -47,6 +47,7 @@ describe("MCP Server", () => {
 					},
 					selfClusterName: "test-cluster",
 					selfClusterId: "test-cluster-123",
+					enableKaiosAgent: true,
 					enableSpotterDataSourceDiscovery: true,
 				},
 				userName: "test-user",
@@ -190,6 +191,44 @@ describe("MCP Server", () => {
 		});
 	});
 
+	// A server whose session reports these org settings and privileges.
+	async function serverWith(
+		configInfo: Record<string, unknown>,
+		privileges?: unknown,
+		props: Record<string, unknown> = {},
+	) {
+		vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+			getSessionInfo: vi.fn().mockResolvedValue({
+				clusterId: "test-cluster-123",
+				clusterName: "test-cluster",
+				releaseVersion: "10.13.0.cl-110",
+				userGUID: "test-user-123",
+				configInfo: {
+					mixpanelConfig: {
+						devSdkKey: "test-dev-token",
+						prodSdkKey: "test-prod-token",
+						production: false,
+					},
+					selfClusterName: "test-cluster",
+					selfClusterId: "test-cluster-123",
+					...configInfo,
+				},
+				userName: "test-user",
+				currentOrgId: "test-org",
+				privileges,
+			}),
+			searchMetadata: vi.fn().mockResolvedValue([]),
+			instanceUrl: "https://test.thoughtspot.cloud",
+		} as any);
+
+		const testServer = new MCPServer({
+			props: { ...mockProps, ...props },
+			env: {} as any,
+		});
+		await testServer.init();
+		return testServer;
+	}
+
 	describe("Initialization", () => {
 		it("should initialize successfully with valid props", async () => {
 			await expect(server.init()).resolves.not.toThrow();
@@ -213,6 +252,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 				}),
@@ -371,34 +411,10 @@ describe("MCP Server", () => {
 		});
 
 		it("should return 13 tools regardless of enableSpotterDataSourceDiscovery when using latest", async () => {
-			// Mock the ThoughtSpotClient constructor with enableSpotterDataSourceDiscovery set to false
-			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
-				getSessionInfo: vi.fn().mockResolvedValue({
-					clusterId: "test-cluster-123",
-					clusterName: "test-cluster",
-					releaseVersion: "10.13.0.cl-110",
-					userGUID: "test-user-123",
-					configInfo: {
-						mixpanelConfig: {
-							devSdkKey: "test-dev-token",
-							prodSdkKey: "test-prod-token",
-							production: false,
-						},
-						selfClusterName: "test-cluster",
-						selfClusterId: "test-cluster-123",
-						enableSpotterDataSourceDiscovery: false,
-					},
-					userName: "test-user",
-					currentOrgId: "test-org",
-					privileges: ["DATADOWNLOADING", "DATAMANAGEMENT"],
-				}),
-				searchMetadata: vi.fn().mockResolvedValue([]),
-				instanceUrl: "https://test.thoughtspot.cloud",
-			} as any);
-
-			// Create a new server instance to pick up the new mock
-			const testServer = new MCPServer({ props: mockProps, env: {} as any });
-			await testServer.init();
+			const testServer = await serverWith(
+				{ enableKaiosAgent: true, enableSpotterDataSourceDiscovery: false },
+				["DATADOWNLOADING", "DATAMANAGEMENT"],
+			);
 			const { listTools } = connect(testServer);
 
 			const result = await listTools();
@@ -537,36 +553,11 @@ describe("MCP Server", () => {
 			"finalize_model",
 		];
 
-		// A server whose session info reports exactly these privileges.
-		async function serverWithPrivileges(privileges: unknown) {
-			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
-				getSessionInfo: vi.fn().mockResolvedValue({
-					clusterId: "test-cluster-123",
-					clusterName: "test-cluster",
-					releaseVersion: "10.13.0.cl-110",
-					userGUID: "test-user-123",
-					configInfo: {
-						mixpanelConfig: {
-							devSdkKey: "test-dev-token",
-							prodSdkKey: "test-prod-token",
-							production: false,
-						},
-						selfClusterName: "test-cluster",
-						selfClusterId: "test-cluster-123",
-						enableSpotterDataSourceDiscovery: true,
-					},
-					userName: "test-user",
-					currentOrgId: "test-org",
-					privileges,
-				}),
-				searchMetadata: vi.fn().mockResolvedValue([]),
-				instanceUrl: "https://test.thoughtspot.cloud",
-			} as any);
-
-			const testServer = new MCPServer({ props: mockProps, env: {} as any });
-			await testServer.init();
-			return testServer;
-		}
+		const serverWithPrivileges = (privileges: unknown) =>
+			serverWith(
+				{ enableKaiosAgent: true, enableSpotterDataSourceDiscovery: true },
+				privileges,
+			);
 
 		it("hides the model tools from a user who cannot manage data models", async () => {
 			const testServer = await serverWithPrivileges(["DATADOWNLOADING"]);
@@ -639,6 +630,218 @@ describe("MCP Server", () => {
 			expect(result.isError).toBe(true);
 			expect((result.content as any[])[0].text).toContain(
 				"should ask the user which",
+			);
+		});
+	});
+
+	describe("Dashboard tool gates (SpotterViz setting, Liveboard privilege)", () => {
+		const DASHBOARD_TOOLS = [
+			"create_dashboard",
+			"modify_dashboard",
+			"get_dashboard_status",
+		];
+
+		async function dashboardTools(testServer: MCPServer) {
+			const { listTools } = connect(testServer);
+			const tools = (await listTools()).tools ?? [];
+			return tools.filter((t) => DASHBOARD_TOOLS.includes(t.name));
+		}
+
+		it("offers the SpotterViz dashboard tools when SpotterViz is on", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+			const create = tools.find((t) => t.name === "create_dashboard");
+			expect((create?.inputSchema as any).properties).toHaveProperty(
+				"instructions",
+			);
+		});
+
+		it.each([
+			["off", { enableKaiosAgent: false }],
+			["missing", {}],
+		])(
+			"falls back to the answers-only create_dashboard when SpotterViz is %s",
+			async (_label, configInfo) => {
+				const tools = await dashboardTools(await serverWith(configInfo));
+
+				expect(tools.map((t) => t.name)).toEqual(["create_dashboard"]);
+				const props = (tools[0].inputSchema as any).properties;
+				expect(props).toHaveProperty("answers");
+				expect(props).not.toHaveProperty("instructions");
+				expect(props).not.toHaveProperty("task_id");
+			},
+		);
+
+		it.each(["modify_dashboard", "get_dashboard_status"])(
+			"rejects a %s call when SpotterViz is off",
+			async (toolName) => {
+				const testServer = await serverWith({ enableKaiosAgent: false });
+				const { callTool } = connect(testServer);
+
+				const result = await callTool(toolName, {
+					task_id: "task-1",
+					dashboard_id: "lb-1",
+					instructions: "add a chart",
+				});
+
+				expect(result.isError).toBe(true);
+				const text = (result.content as any[])[0].text;
+				expect(text).toContain("This tool is not available.");
+				// With SpotterViz off it is simply not a path; don't mention it.
+				expect(text).not.toMatch(/spotterviz/i);
+			},
+		);
+
+		it("hides all dashboard tools from a user without CAN_CREATE_LIVEBOARD under RBAC v2", async () => {
+			const tools = await dashboardTools(
+				await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					["DATADOWNLOADING"],
+				),
+			);
+
+			expect(tools).toEqual([]);
+		});
+
+		it.each(["CAN_CREATE_LIVEBOARD", "ADMINISTRATION"])(
+			"offers the dashboard tools under RBAC v2 to a user with %s",
+			async (privilege) => {
+				const tools = await dashboardTools(
+					await serverWith(
+						{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+						[privilege],
+					),
+				);
+
+				expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+			},
+		);
+
+		it("does not gate on the privilege when RBAC v2 is off", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }, []),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+		});
+
+		it("fails closed under RBAC v2 when the privilege list is not loaded", async () => {
+			const tools = await dashboardTools(
+				await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					null,
+				),
+			);
+
+			expect(tools).toEqual([]);
+		});
+
+		it.each([
+			["create_dashboard", { title: "Sales", answers: [] }],
+			[
+				"modify_dashboard",
+				{ dashboard_id: "lb-1", instructions: "add a chart" },
+			],
+			["get_dashboard_status", { task_id: "task-1" }],
+		])(
+			"rejects a %s call from a user without CAN_CREATE_LIVEBOARD",
+			async (toolName, args) => {
+				const testServer = await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					[],
+				);
+				const { callTool } = connect(testServer);
+
+				const result = await callTool(toolName, args);
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toContain(
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
+				);
+			},
+		);
+
+		describe("when session info is unavailable", () => {
+			async function serverWithoutSession() {
+				vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+					getSessionInfo: vi.fn().mockRejectedValue(new Error("unauthorized")),
+					instanceUrl: "https://test.thoughtspot.cloud",
+				} as any);
+				const testServer = new MCPServer({ props: mockProps, env: {} as any });
+				await testServer.init();
+				return testServer;
+			}
+
+			it("offers no dashboard tools", async () => {
+				expect(await dashboardTools(await serverWithoutSession())).toEqual([]);
+			});
+
+			it("rejects a create_dashboard call", async () => {
+				const { callTool } = connect(await serverWithoutSession());
+
+				const result = await callTool("create_dashboard", {
+					title: "Sales",
+					answers: [],
+					note_tile: "<p>Sales</p>",
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toContain(
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
+				);
+			});
+		});
+
+		it.each([
+			[
+				"instructions only",
+				{ title: "Sales", instructions: "Sales by region" },
+				["answers", "note_tile"],
+			],
+			[
+				"a task_id",
+				{ task_id: "task-1", instructions: "go ahead" },
+				["title", "answers", "note_tile"],
+			],
+			["no note_tile", { title: "Sales", answers: [] }, ["note_tile"]],
+			["no title", { answers: [], note_tile: "<p>Sales</p>" }, ["title"]],
+			[
+				"malformed answers",
+				{ title: "Sales", answers: "answer-1", note_tile: "<p>Sales</p>" },
+				["answers"],
+			],
+		])(
+			"says what create_dashboard needs, and which fields were wrong, when SpotterViz is off (%s)",
+			async (_label, args, badFields) => {
+				const testServer = await serverWith({ enableKaiosAgent: false });
+				const { callTool } = connect(testServer);
+
+				const result = await callTool("create_dashboard", args);
+
+				expect(result.isError).toBe(true);
+				const text: string = (result.content as any[])[0].text;
+				expect(text).toContain("create_dashboard needs a `title`");
+				expect(text).not.toMatch(/spotterviz/i);
+				const problems = text.split("Problems found: ")[1].split("; ");
+				expect(problems.map((problem) => problem.split(":")[0]).sort()).toEqual(
+					[...badFields].sort(),
+				);
+			},
+		);
+
+		it("keeps the original create_dashboard on versions before the designer, with SpotterViz on", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }, [], {
+					apiVersion: "2026-10-02",
+				}),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(["create_dashboard"]);
+			expect((tools[0].inputSchema as any).properties).not.toHaveProperty(
+				"instructions",
 			);
 		});
 	});

@@ -694,7 +694,7 @@ describe("thoughtspot-service", () => {
 					answer_title: "Revenue by Region",
 					answer_query: "revenue by region",
 					iframe_url:
-						"https://test.thoughtspot.com/?tsmcp=true&tsmcpConvId=conv-123&tsmcpCreatedAt=1764000000000#/embed/conv-assist-answer?sessionId=sess-abc&genNo=2&acSessionId=txn-xyz&acGenNo=1",
+						"https://test.thoughtspot.com/?tsmcp=true&tsmcpConvId=conv-123&tsmcpCreatedAt=1764000000000#/embed/conv-assist-answer?tsmcp=true&tsmcpConvId=conv-123&tsmcpCreatedAt=1764000000000&sessionId=sess-abc&genNo=2&acSessionId=txn-xyz&acGenNo=1",
 				},
 			]);
 			expect(appendStoredMessages).toHaveBeenLastCalledWith(

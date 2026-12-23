@@ -1,6 +1,7 @@
 import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
 import { misconfiguredResponse } from "./env-config";
 import { escapeHtml, isHtml } from "./html-utils";
+import { restrictInstancePrefill } from "./instance-prefill";
 import { getActiveSpan } from "./metrics/tracing/tracing-utils";
 import {
 	type RedirectAllowlistConfig,
@@ -339,7 +340,11 @@ async function guardAuthorizePage(
 	}
 	const response = await next(request, env, ctx);
 	if (response.ok && isHtml(response)) {
-		return showClientOnConsentPage(response, client, redirectUri);
+		return showClientOnConsentPage(
+			restrictInstancePrefill(response, env),
+			client,
+			redirectUri,
+		);
 	}
 	return response;
 }
