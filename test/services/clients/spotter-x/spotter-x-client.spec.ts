@@ -513,10 +513,12 @@ describe("spotter-x-client", () => {
 					{ sessionIdentifier: "s2-edited", generationNumber: 5 },
 				],
 			]);
-			const [url] = (fetch as any).mock.calls[0];
+			const [url, init] = (fetch as any).mock.calls[0];
 			expect(url).toBe(
 				`${mockInstanceUrl}/agents/v1/agents/spotterx/sessions/cx%2Fconv-1`,
 			);
+			// A hung read must not hold up get_data
+			expect(init.signal).toBeInstanceOf(AbortSignal);
 		});
 
 		it("returns nothing for a session that keeps no artifacts", async () => {

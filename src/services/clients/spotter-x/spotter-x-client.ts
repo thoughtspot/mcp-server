@@ -236,7 +236,12 @@ export async function fetchSpotterXEditedAnswers(
 	{ conversationId }: { conversationId: string },
 ): Promise<Map<string, SpotterXAnswerIds>> {
 	const endpoint = `/agents/v1/agents/spotterx/sessions/${encodeURIComponent(conversationId)}`;
-	const response = await fetchApi(ctx, endpoint, spotterXRequestOptions());
+	const response = await fetchApi(ctx, endpoint, {
+		...spotterXRequestOptions(),
+		// As for a Spotter 3 conversation: a hung read must not hold up get_data. The
+		// caller falls back to the ids it already has.
+		signal: AbortSignal.timeout(10_000),
+	});
 
 	if (!response.ok) {
 		const errorText = await response.text();
