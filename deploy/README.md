@@ -20,9 +20,30 @@ docker run -d \
   ghcr.io/thoughtspot/thoughtspot-mcp-server:latest
 ```
 
-### 3. Test the Server
+### 3. Connect a Client
 
-Use the MCP inspector to connect to `http://localhost:3000`.
+Point your MCP client at the `/mcp` path, using the Streamable HTTP transport. With the Quick Start above, that's `http://localhost:3000/mcp`; otherwise, use your host and the port you mapped or set with `PORT`.
+
+Every request must carry a ThoughtSpot access token for your instance:
+
+```
+Authorization: Bearer <access token>
+```
+
+In the MCP Inspector, for example, set the token as the bearer token. To get a token, see [ThoughtSpot's REST API authentication docs](https://developers.thoughtspot.com/docs/api-authv2).
+
+## Authentication and Sessions
+
+- The server checks the token with your ThoughtSpot instance before it starts a session.
+- A session is tied to the token it started with. Requests that carry a different token, or none, get `404 Session not found`. To switch tokens, for example after refreshing one, start a new session.
+- A session with no requests for `MCP_SESSION_IDLE_TTL_MS` (1 hour by default) is closed. Later requests to it get `404`, and the client needs to start a new session.
+
+| Status | Meaning |
+|--------|---------|
+| `401` | The token is missing, or ThoughtSpot rejected it. |
+| `404` | The session doesn't exist: it was closed or timed out, or the request has the wrong token. Start a new session. |
+| `429` | This user is at the session limit and all their sessions are still starting. Try again shortly. |
+| `503` | The server is at capacity, ThoughtSpot can't be reached, or too many tokens are being checked at once. Try again later. |
 
 ## Configuration
 
@@ -32,6 +53,15 @@ Use the MCP inspector to connect to `http://localhost:3000`.
 |----------|-------------|----------|---------|
 | `THOUGHTSPOT_INSTANCE_URL` | Your ThoughtSpot instance URL | Yes | `https://mycompany.thoughtspot.cloud` |
 | `PORT` | Port to run the server on | No | `3000` (default) |
+| `MCP_MAX_SESSIONS` | Most sessions open at once; beyond that, new sessions get `503` | No | `1000` (default) |
+| `MCP_MAX_SESSIONS_PER_USER` | Most sessions per ThoughtSpot user; at the limit, a new session closes that user's least recently used one | No | `20` (default) |
+| `MCP_SESSION_IDLE_TTL_MS` | Close a session after this long without requests, in milliseconds | No | `3600000` (default, 1 hour) |
+| `MCP_SESSION_SWEEP_INTERVAL_MS` | How often to look for idle sessions, in milliseconds | No | `60000` (default, 1 minute) |
+| `MCP_EVENT_STORE_MAX_BYTES` | Messages kept per session so a client can resume a dropped stream, in bytes | No | `262144` (default, 256 KB) |
+| `MCP_EVENT_REPLAY_WINDOW_MS` | How long those messages are kept, in milliseconds | No | `300000` (default, 5 minutes) |
+| `MCP_MAX_PENDING_TOKEN_CHECKS` | Most token checks waiting on ThoughtSpot at once; beyond that, new sessions get `503` | No | `100` (default) |
+
+The `MCP_*` limits take positive numbers. A missing or invalid value uses the default.
 
 ### Example with Custom Port
 
@@ -43,6 +73,10 @@ docker run -d \
   -e PORT=8080 \
   ghcr.io/thoughtspot/thoughtspot-mcp-server:latest
 ```
+
+### Running in Production
+
+The server speaks plain HTTP and doesn't limit request rates. In production, put it behind a reverse proxy or API gateway that serves HTTPS (every request carries an access token) and rate-limits requests to `/mcp`.
 
 ## Monitoring and Logs
 

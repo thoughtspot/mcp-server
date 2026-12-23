@@ -11,6 +11,8 @@ export interface ClientContext {
 	tenantId: string;
 	orgId: string;
 	userId: string;
+	// Verbatim User-Agent of the inbound MCP client request, when known
+	userAgent?: string;
 }
 
 // Error from a ThoughtSpot HTTP call, carrying the numeric status so callers can
@@ -71,6 +73,9 @@ export interface SessionInfo {
 		};
 		showSpotterPastConversations?: boolean;
 		isSpotterXEnabled?: boolean;
+		isInsightTileEnabled?: boolean;
+		/** Stored as a string in Callosum; "inherit" follows SpotterViz. */
+		isChartSkillsEnabled?: "true" | "false" | "inherit";
 	};
 }
 

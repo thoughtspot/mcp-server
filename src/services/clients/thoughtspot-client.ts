@@ -214,9 +214,12 @@ export class ThoughtSpotClient extends ThoughtSpotRestApi {
 /*
  * Using custom handler because we don't have a public API for this
  */
-export async function getSessionInfo(ctx: ClientContext): Promise<SessionInfo> {
+export async function getSessionInfo(
+	ctx: ClientContext,
+	opts: { signal?: AbortSignal } = {},
+): Promise<SessionInfo> {
 	const endpoint = "/prism/preauth/info";
-	const response = await fetchApi(ctx, endpoint);
+	const response = await fetchApi(ctx, endpoint, { signal: opts.signal });
 
 	if (!response.ok) {
 		const errorText = await response.text();

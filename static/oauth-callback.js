@@ -12,6 +12,15 @@
         }
     }
 
+    // Refuse script-running schemes even if the server returns one.
+    function navigateToClient(redirectTo) {
+        const target = new URL(redirectTo, window.location.href);
+        if (['javascript:', 'data:', 'vbscript:', 'file:', 'blob:'].includes(target.protocol)) {
+            throw new Error('Refusing to redirect to an unsafe URL.');
+        }
+        window.location.href = target.href;
+    }
+
     let oauthFlow;
 
     // Ensure manual section is hidden initially
@@ -128,7 +137,7 @@
                             throw new Error(await readErrorMessage(storeResponse));
                         }
                         const responseData = await storeResponse.json();
-                        window.location.href = responseData.redirectTo;
+                        navigateToClient(responseData.redirectTo);
                     } catch (err) {
                         document.getElementById('status').textContent = err.message;
                         document.getElementById('status').style.color = '#dc3545';
@@ -176,7 +185,7 @@
         }
         const responseData = await storeResponse.json();
 
-        window.location.href = responseData.redirectTo;
+        navigateToClient(responseData.redirectTo);
         
     } catch (error) {
         console.error('Error:', error);

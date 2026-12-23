@@ -8,6 +8,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import { type Span, SpanStatusCode } from "@opentelemetry/api";
 import type { z } from "zod";
+import { installAgentInsights } from "../agent-insights";
 import { TrackEvent, type Tracker, Trackers } from "../metrics";
 import { MixpanelTracker } from "../metrics/mixpanel/mixpanel";
 import type { ApiVersionMode } from "../metrics/runtime/metric-types";
@@ -33,9 +34,18 @@ import { ThoughtSpotService } from "../services/thoughtspot-service";
 import type { SessionInfo } from "../services/types";
 import { SpotterVizClient } from "../spotterviz/spotterviz-client";
 import { SpotterVizService } from "../spotterviz/spotterviz-service";
+import {
+	DEFAULT_SPOTTERVIZ_TENANT_FLAGS,
+	type SpotterVizTenantFlags,
+} from "../spotterviz/types";
 import { OrgStorageServiceClient } from "../storage-service/org-storage-service";
 import { StorageServiceClient } from "../storage-service/storage-service";
 import type { Props } from "../utils";
+import { ToolName } from "./tool-definitions";
+
+// Client-chosen names stay out of metric labels to keep their cardinality bounded.
+const KNOWN_TOOL_NAMES: ReadonlySet<string> = new Set(Object.values(ToolName));
+const UNKNOWN_TOOL_LABEL = "unknown";
 
 // Response utility types
 export type ContentItem = {
@@ -157,6 +167,27 @@ export abstract class BaseMCPServer extends Server {
 			return false;
 		}
 		return this.sessionInfo.configInfo?.isSpotterXEnabled === true;
+	}
+
+	/**
+	 * The cluster flags SpotterViz forwards to Aurora's `/init`, read the way the Liveboard UI
+	 * reads them. Aurora only exposes some tools (e.g. insight tiles) when these say so.
+	 */
+	protected getSpotterVizTenantFlags(): SpotterVizTenantFlags {
+		if (!this.sessionInfo) {
+			console.warn(
+				"Session info not available when reading SpotterViz tenant flags",
+			);
+			return DEFAULT_SPOTTERVIZ_TENANT_FLAGS;
+		}
+		const { isChartSkillsEnabled, isInsightTileEnabled } =
+			this.sessionInfo.configInfo ?? {};
+		return {
+			// "inherit" follows SpotterViz, which is on if we got here.
+			isChartSkillsEnabled:
+				isChartSkillsEnabled === "true" || isChartSkillsEnabled === "inherit",
+			isInsightTileEnabled: isInsightTileEnabled === true,
+		};
 	}
 
 	/**
@@ -363,6 +394,7 @@ export abstract class BaseMCPServer extends Server {
 				tenantId: this.sessionInfo?.configInfo?.selfClusterId ?? "",
 				orgId: this.getActiveOrgId() ?? "",
 				userId: this.sessionInfo?.userGUID ?? "",
+				userAgent: this.ctx.props.userAgent,
 			}),
 			{
 				recorder,
@@ -385,7 +417,11 @@ export abstract class BaseMCPServer extends Server {
 			// Aurora must get the same token as every other upstream call: the grant's
 			// accessToken is frozen at login and 401s once it expires (~24h), even
 			// while the kept-warm token is still valid.
-			new SpotterVizClient(this.ctx.props.instanceUrl, this.getActiveToken()),
+			new SpotterVizClient(
+				this.ctx.props.instanceUrl,
+				this.getActiveToken(),
+				this.getSpotterVizTenantFlags(),
+			),
 			recorder,
 		);
 	}
@@ -509,7 +545,9 @@ export abstract class BaseMCPServer extends Server {
 			if (outcome) {
 				this.recordToolMetricsSafe(
 					recorder,
-					request.params.name,
+					KNOWN_TOOL_NAMES.has(request.params.name)
+						? request.params.name
+						: UNKNOWN_TOOL_LABEL,
 					outcome,
 					Date.now() - startedAt,
 				);
@@ -518,9 +556,11 @@ export abstract class BaseMCPServer extends Server {
 		}
 	}
 
-	protected async initializeService(): Promise<void> {
+	// Uses sessionInfo when given (see init()); otherwise fetches it.
+	protected async initializeService(sessionInfo?: SessionInfo): Promise<void> {
 		try {
-			this.sessionInfo = await this.getThoughtSpotService().getSessionInfo();
+			this.sessionInfo =
+				sessionInfo ?? (await this.getThoughtSpotService().getSessionInfo());
 			const mixpanel = new MixpanelTracker(
 				this.sessionInfo,
 				this.ctx.props.clientName,
@@ -586,7 +626,12 @@ export abstract class BaseMCPServer extends Server {
 		recorder: MetricsRecorder,
 	): Promise<any>;
 
-	async init() {
+	/**
+	 * @param opts.sessionInfo Session info the caller already fetched with this
+	 *   server's token, to skip fetching it again. The self-hosted server passes it
+	 *   after validating the token.
+	 */
+	async init(opts: { sessionInfo?: SessionInfo } = {}) {
 		// Runs before initializeService() so a subclass can load the token that
 		// getSessionInfo authenticates with (else the init fetch uses the frozen
 		// props token and fails after it expires). Best-effort.
@@ -597,7 +642,7 @@ export abstract class BaseMCPServer extends Server {
 		}
 
 		// Initialize the service-specific functionality
-		await this.initializeService();
+		await this.initializeService(opts.sessionInfo);
 
 		// Track initialization
 		this.trackers.track(TrackEvent.Init);
@@ -648,6 +693,13 @@ export abstract class BaseMCPServer extends Server {
 		} catch (error) {
 			console.error("postInit failed:", error);
 		}
+
+		await installAgentInsights(this, {
+			env: this.ctx.env,
+			instanceUrl: this.ctx.props.instanceUrl,
+			apiVersion: this.ctx.props.apiVersion,
+			getSessionInfo: () => this.sessionInfo,
+		});
 	}
 
 	/**
