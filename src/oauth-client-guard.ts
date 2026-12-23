@@ -1,5 +1,6 @@
 import { misconfiguredResponse } from "./env-config";
 import { escapeHtml, isHtml } from "./html-utils";
+import { restrictInstancePrefill } from "./instance-prefill";
 import {
 	type RedirectDenylist,
 	getRedirectDenylist,
@@ -296,7 +297,11 @@ async function guardAuthorizePage(
 	}
 	const response = await next(request, env, ctx);
 	if (response.ok && isHtml(response)) {
-		return showClientOnConsentPage(response, client, redirectUri);
+		return showClientOnConsentPage(
+			restrictInstancePrefill(response, env),
+			client,
+			redirectUri,
+		);
 	}
 	return response;
 }
