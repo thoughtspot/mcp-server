@@ -14,7 +14,8 @@ export default defineWorkersConfig({
                         "ajv",
                         "@opentelemetry/resources",
                         "@opentelemetry/api",
-                        "@microlabs/otel-cf-workers"
+                        "@microlabs/otel-cf-workers",
+                        "@modelcontextprotocol/server"
                     ]
                 }
             }

@@ -27,6 +27,7 @@ import {
 	resolveRequestedApiVersionMode,
 	withRequestMetrics,
 } from "./metrics/runtime/request-metrics";
+import { createModernMcpObject } from "./modern-mcp";
 import { withOAuthClientGuard } from "./oauth-client-guard";
 import { ConversationStorageServerSQLite as BaseConversationStorageServer } from "./servers/conversation-storage-server";
 import { MCPServer } from "./servers/mcp-server";
@@ -48,6 +49,14 @@ const config: ResolveConfigFn = (env: Env, _trigger) => {
 
 // Create the instrumented ThoughtSpotMCP for the main export
 export const ThoughtSpotMCP = instrumentedMCPServer(MCPServer, config);
+
+// Serves protocol 2026-07-28 requests, one object per user; see modern-mcp.ts.
+// Instrumented because MCPServer's tool spans need the tracing config in scope.
+const BaseModernMcpObject = createModernMcpObject(MCPServer);
+export const ModernMcpObject = instrumentDO(
+	BaseModernMcpObject,
+	config,
+) as unknown as typeof BaseModernMcpObject;
 
 // Instrumented so its fetch and storage operations are traced, joining the caller's trace via the
 // traceparent header propagated by StorageServiceClient. The export name must match the
