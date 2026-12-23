@@ -105,7 +105,7 @@ export const processSpotter3EventStream = async (
 		span.setAttribute("conversation_id", conversationId);
 		let nTextMessagesParsed = 0;
 		let nAnswerMessagesParsed = 0;
-		// Auto mode: data source id -> name, from search_datasets candidates
+		// Data source id -> name, for ThoughtSpot versions whose answers carry no name
 		const dataSourceNames = new Map<string, string>();
 		let nMessagesIgnored = 0;
 		let spanHasError = false;
@@ -238,9 +238,9 @@ export const processSpotter3EventStream = async (
 								answer_id: buildAnswerId(conversationId, item),
 								answer_title: item.metadata?.title,
 								answer_data_source_id: item.metadata?.worksheet_id,
-								answer_data_source_name: dataSourceNames.get(
-									item.metadata?.worksheet_id,
-								),
+								answer_data_source_name:
+									item.metadata?.worksheet_name ??
+									dataSourceNames.get(item.metadata?.worksheet_id),
 								answer_query: item.metadata?.sage_query,
 								// An answer without metadata has no session to embed
 								...(!suppressIframes &&
@@ -366,6 +366,8 @@ interface SpotterXNlsAnswerResponse {
 	transaction_id?: string;
 	generation_number?: number;
 	worksheet_id?: string;
+	// Null when unknown; older ThoughtSpot versions leave it out
+	worksheet_name?: string | null;
 	sage_query?: string;
 }
 
@@ -791,9 +793,9 @@ export const processSpotterXEventStream = async (
 								}),
 								answer_title: nlsAnswer.title,
 								answer_data_source_id: nlsAnswer.worksheet_id,
-								answer_data_source_name: dataSourceNames.get(
-									nlsAnswer.worksheet_id ?? "",
-								),
+								answer_data_source_name:
+									nlsAnswer.worksheet_name ??
+									dataSourceNames.get(nlsAnswer.worksheet_id ?? ""),
 								answer_query: nlsAnswer.sage_query,
 								...(!suppressIframes && {
 									iframe_url: buildAnswerIframeUrl(instanceUrl, nlsAnswer, {

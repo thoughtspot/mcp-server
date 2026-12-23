@@ -110,7 +110,7 @@ export interface AnswerMessage extends BaseMessage {
 	answer_data_source_id: string;
 	answer_query: string;
 	iframe_url: string;
-	// Set when the agent picked the data source itself (auto mode)
+	// Set when the name is known
 	answer_data_source_name?: string;
 }
 

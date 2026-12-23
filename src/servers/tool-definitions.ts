@@ -430,7 +430,7 @@ export const ConversationUpdateSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			"The name of the data source which the answer is created on. Only present when `type` is `answer` and the name is known, usually when the Analytics Agent chose the data source itself. Tell the user which data source was used, so they can check the numbers.",
+			"The name of the data source which the answer is created on. Only present when `type` is `answer` and the name is known. Tell the user which data source was used, so they can check the numbers.",
 		),
 	answer_query: z
 		.string()

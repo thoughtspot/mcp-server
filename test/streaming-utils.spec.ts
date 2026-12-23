@@ -1297,6 +1297,24 @@ describe("processSpotter3EventStream — data source names", () => {
 		expect(messages[1].answer_data_source_name).toBeUndefined();
 	});
 
+	it("names a follow-up answer from the answer itself, with no search in the stream", async () => {
+		const messages = await run([
+			{
+				id: "msg-1",
+				type: "answer",
+				metadata: {
+					session_id: "s1",
+					gen_no: 1,
+					worksheet_id: "ws-1",
+					worksheet_name: "Sales",
+				},
+			},
+		]);
+
+		expect(messages).toHaveLength(1);
+		expect(messages[0].answer_data_source_name).toBe("Sales");
+	});
+
 	it("handles a search_datasets event with no candidates", async () => {
 		const messages = await run([{ type: "search_datasets" }]);
 
@@ -1967,6 +1985,41 @@ describe("processSpotterXEventStream", () => {
 					{ is_thinking: true, ...withName },
 					{ is_thinking: false, ...withName },
 				]);
+			});
+
+			it("names a follow-up answer from the answer itself, with no agent state", async () => {
+				const storage = makeMockStorage();
+				const answer = { ...NLS_ANSWER, worksheet_name: "Retail" };
+
+				await processSimplified(
+					sse(withParts([nlsResponsePart("call-1", JSON.stringify(answer))])),
+					storage,
+				);
+
+				expect(storedMessages(storage)).toEqual([
+					{
+						is_thinking: true,
+						...EXPECTED_ANSWER,
+						answer_data_source_name: "Retail",
+					},
+				]);
+			});
+
+			it("uses the agent state when the answer's name is null", async () => {
+				const storage = makeMockStorage();
+				const answer = { ...NLS_ANSWER, worksheet_name: null };
+
+				await processSimplified(
+					sse(
+						withWorksheetNames({ "worksheet-1": "Retail" }),
+						withParts([nlsResponsePart("call-1", JSON.stringify(answer))]),
+					),
+					storage,
+				);
+
+				expect(storedMessages(storage)[0]).toMatchObject({
+					answer_data_source_name: "Retail",
+				});
 			});
 
 			it("reads data source names from a raw_event-only event", async () => {
