@@ -22,6 +22,7 @@ import {
 	processSpotterXEventStream,
 } from "../streaming-utils";
 import type { AnswerReloadIds } from "./answer-id-utils";
+import { isAiDisabled } from "./clients/ai-answers";
 import { GET_DATA_DEFAULT_MAX_ROWS } from "./clients/get-data/get-data-client";
 import type { GetDataViz } from "./clients/get-data/get-data-types";
 import {
@@ -904,7 +905,7 @@ export class ThoughtSpotService {
 		const results = resp
 			// Tables can also be used for spotter now
 			//.filter(d => d.metadata_header.type === "WORKSHEET" || d.metadata_header.subType === "WORKSHEET")
-			.filter((d) => d.metadata_header.aiAnswerGenerationDisabled === false)
+			.filter((d) => !isAiDisabled(d.metadata_header))
 			.map((d) => ({
 				name: d.metadata_header.name,
 				id: d.metadata_header.id,
@@ -988,68 +989,13 @@ export class ThoughtSpotService {
 		);
 		span?.setAttribute("limit", params.limit ?? 10);
 
-		const result = await this.dropSpotterDisabledDataSources(
-			await this.observeUpstreamCall(
-				UPSTREAM_OPERATION_NAMES.searchObjects,
-				() => this.client.searchObjects(params),
-			),
+		const result = await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.searchObjects,
+			() => this.client.searchObjects(params),
 		);
 
 		span?.setAttribute("results_count", result.results.length);
 		return result;
-	}
-
-	/**
-	 * Drop data sources with AI answers turned off: the Analytics Agent can't query them.
-	 * Fails open, since the lookup is only a refinement.
-	 */
-	private async dropSpotterDisabledDataSources(
-		result: SearchObjectsResponse,
-	): Promise<SearchObjectsResponse> {
-		if ("status" in result) {
-			return result;
-		}
-		const ids = result.results
-			.filter((r) => r.type === "DATA_MODEL")
-			.map((r) => r.object_id);
-		if (ids.length === 0) {
-			return result;
-		}
-
-		let disabled: Set<string>;
-		try {
-			const resp = await this.observeUpstreamCall(
-				UPSTREAM_OPERATION_NAMES.searchMetadata,
-				() =>
-					this.client.searchMetadata({
-						metadata: ids.map((id) => ({
-							identifier: id,
-							type: "LOGICAL_TABLE",
-						})),
-						record_size: ids.length,
-					}),
-			);
-			disabled = new Set(
-				resp
-					.filter((d) => d.metadata_header?.aiAnswerGenerationDisabled === true)
-					.map((d) => d.metadata_id ?? d.metadata_header?.id),
-			);
-		} catch (error) {
-			console.error("Failed to check AI answer status of data sources:", error);
-			return result;
-		}
-		if (disabled.size === 0) {
-			return result;
-		}
-
-		getActiveSpan()?.setAttribute("spotter_disabled_dropped", disabled.size);
-		const results = result.results.filter(
-			(r) => !(r.type === "DATA_MODEL" && disabled.has(r.object_id)),
-		);
-		if (results.length === 0 && result.next_cursor === null) {
-			return { status: "no_results", results: [], next_cursor: null };
-		}
-		return { ...result, results };
 	}
 
 	/**

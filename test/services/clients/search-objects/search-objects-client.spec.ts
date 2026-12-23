@@ -570,6 +570,146 @@ describe("search-objects-client", () => {
 			]);
 		});
 
+		describe("data models", () => {
+			const dataModelResult = (
+				id: string,
+				resultType = "WORKSHEET_RESULT",
+			) => ({
+				objectSecurityInfo: { objectType: "LOGICAL_TABLE", objectId: id },
+				searchWorksheet: { header: { id, title: id } },
+				resultType,
+			});
+			const metadataResponse = (headers: any[]) => ({
+				ok: true,
+				json: vi.fn().mockResolvedValue(headers),
+			});
+			const disabledHeader = (id: string) => ({
+				metadata_id: id,
+				metadata_header: { aiAnswerGenerationDisabled: true },
+			});
+			const ids = (result: any) => result.results.map((r: any) => r.object_id);
+
+			beforeEach(() => {
+				vi.spyOn(console, "error").mockImplementation(() => {});
+			});
+
+			it("reports worksheet and logical table results as DATA_MODEL", async () => {
+				(fetch as any)
+					.mockResolvedValueOnce(
+						pageResponse([
+							dataModelResult("ws", "WORKSHEET_RESULT"),
+							dataModelResult("lt", "LOGICAL_TABLE_RESULT"),
+						]),
+					)
+					.mockResolvedValueOnce(metadataResponse([]));
+
+				const result = await client.searchObjects({ query: "sales" });
+
+				expect(result.results.map((r: any) => r.type)).toEqual([
+					"DATA_MODEL",
+					"DATA_MODEL",
+				]);
+				const lookup = (fetch as any).mock.calls[1];
+				expect(lookup[0]).toContain("/api/rest/2.0/metadata/search");
+				expect(JSON.parse(lookup[1].body)).toEqual({
+					metadata: [
+						{ identifier: "ws", type: "LOGICAL_TABLE" },
+						{ identifier: "lt", type: "LOGICAL_TABLE" },
+					],
+					record_size: 2,
+				});
+			});
+
+			it("drops data models with AI answers off and refills the page", async () => {
+				(fetch as any)
+					.mockResolvedValueOnce(
+						pageResponse([dataModelResult("off"), dataModelResult("on")]),
+					)
+					.mockResolvedValueOnce(metadataResponse([disabledHeader("off")]))
+					.mockResolvedValueOnce(
+						pageResponse([dataModelResult("on2"), ownedResult("lb", "a")]),
+					)
+					.mockResolvedValueOnce(metadataResponse([]));
+
+				const result = await client.searchObjects({ query: "sales", limit: 2 });
+
+				expect(ids(result)).toEqual(["on", "on2"]);
+				expect(result.next_cursor).toBe("2");
+			});
+
+			it("keeps data models without the AI answer flag", async () => {
+				(fetch as any)
+					.mockResolvedValueOnce(pageResponse([dataModelResult("nf")]))
+					.mockResolvedValueOnce(
+						metadataResponse([{ metadata_id: "nf", metadata_header: {} }]),
+					);
+
+				const result = await client.searchObjects({ query: "sales" });
+
+				expect(ids(result)).toEqual(["nf"]);
+			});
+
+			it("fetches one page when nothing was dropped", async () => {
+				(fetch as any)
+					.mockResolvedValueOnce({
+						ok: true,
+						json: vi.fn().mockResolvedValue({
+							data: {
+								queryRequest: {
+									results: [dataModelResult("on")],
+									isFinalPage: false,
+								},
+							},
+						}),
+					})
+					.mockResolvedValueOnce(metadataResponse([]));
+
+				const result = await client.searchObjects({ query: "sales", limit: 2 });
+
+				expect((fetch as any).mock.calls.length).toBe(2);
+				expect(ids(result)).toEqual(["on"]);
+				expect(result.next_cursor).toBe("2");
+			});
+
+			it("returns no_results when every data model is disabled", async () => {
+				(fetch as any)
+					.mockResolvedValueOnce(pageResponse([dataModelResult("off")]))
+					.mockResolvedValueOnce(metadataResponse([disabledHeader("off")]));
+
+				const result = await client.searchObjects({ query: "sales" });
+
+				expect(result).toEqual({
+					status: "no_results",
+					results: [],
+					next_cursor: null,
+				});
+			});
+
+			it("keeps results when the lookup fails", async () => {
+				(fetch as any)
+					.mockResolvedValueOnce(pageResponse([dataModelResult("ws")]))
+					.mockResolvedValueOnce({
+						ok: false,
+						status: 500,
+						text: vi.fn().mockResolvedValue("boom"),
+					});
+
+				const result = await client.searchObjects({ query: "sales" });
+
+				expect(ids(result)).toEqual(["ws"]);
+			});
+
+			it("skips the lookup without data models", async () => {
+				(fetch as any).mockResolvedValueOnce(
+					pageResponse([ownedResult("lb", "a")]),
+				);
+
+				await client.searchObjects({ query: "sales" });
+
+				expect((fetch as any).mock.calls.length).toBe(1);
+			});
+		});
+
 		// A raw Eureka result with a given id and relevance score.
 		const scoredResult = (id: string, score: number) => ({
 			objectSecurityInfo: { objectType: "X", objectId: id },

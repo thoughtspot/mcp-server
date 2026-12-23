@@ -1581,6 +1581,20 @@ describe("thoughtspot-service", () => {
 			]);
 		});
 
+		it("keeps data sources without the AI answer flag", async () => {
+			mockClient.searchMetadata = vi
+				.fn()
+				.mockResolvedValue([
+					{ metadata_header: { name: "No flag", id: "nf1", description: "d" } },
+				]);
+
+			const result = await getDataSources(mockClient);
+
+			expect(result).toEqual([
+				{ name: "No flag", id: "nf1", description: "d" },
+			]);
+		});
+
 		it("should handle empty response", async () => {
 			mockClient.searchMetadata = vi.fn().mockResolvedValue([]);
 

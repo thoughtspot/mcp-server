@@ -43,18 +43,18 @@ describe("search-objects-types", () => {
 	});
 
 	describe("resolveResultTypeToCanonical", () => {
-		it("maps backend resultType strings to canonical concepts", () => {
-			expect(resolveResultTypeToCanonical("ANSWER_RESULT")).toBe("Answer");
-			expect(resolveResultTypeToCanonical("PINBOARD_RESULT")).toBe("Liveboard");
+		it("maps backend resultType strings to output types", () => {
+			expect(resolveResultTypeToCanonical("ANSWER_RESULT")).toBe("ANSWER");
+			expect(resolveResultTypeToCanonical("PINBOARD_RESULT")).toBe("LIVEBOARD");
 			expect(resolveResultTypeToCanonical("PINBOARD_VIZ_RESULT")).toBe(
-				"Liveboard viz",
+				"LIVEBOARD_VIZ",
 			);
 			expect(resolveResultTypeToCanonical("WORKSHEET_RESULT")).toBe(
-				"Data model",
+				"DATA_MODEL",
 			);
 			// A logical table surfaces as a data model too.
 			expect(resolveResultTypeToCanonical("LOGICAL_TABLE_RESULT")).toBe(
-				"Data model",
+				"DATA_MODEL",
 			);
 		});
 

@@ -1294,7 +1294,7 @@ describe("processSpotter3EventStream — data source names", () => {
 			answer_data_source_name: "Sales",
 		});
 		expect(messages[1].answer_data_source_id).toBe("ws-2");
-		expect(messages[1]).not.toHaveProperty("answer_data_source_name");
+		expect(messages[1].answer_data_source_name).toBeUndefined();
 	});
 
 	it("handles a search_datasets event with no candidates", async () => {

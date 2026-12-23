@@ -238,11 +238,9 @@ export const processSpotter3EventStream = async (
 								answer_id: buildAnswerId(conversationId, item),
 								answer_title: item.metadata?.title,
 								answer_data_source_id: item.metadata?.worksheet_id,
-								...(dataSourceNames.has(item.metadata?.worksheet_id) && {
-									answer_data_source_name: dataSourceNames.get(
-										item.metadata.worksheet_id,
-									),
-								}),
+								answer_data_source_name: dataSourceNames.get(
+									item.metadata?.worksheet_id,
+								),
 								answer_query: item.metadata?.sage_query,
 								// An answer without metadata has no session to embed
 								...(!suppressIframes &&
@@ -434,6 +432,23 @@ interface SpotterXStreamItem {
 	};
 }
 
+// Record data source names from the agent state, which SpotterX updates as it
+// searches data sources.
+function collectSpotterXDataSourceNames(
+	item: SpotterXStreamItem,
+	names: Map<string, string>,
+): void {
+	const event = item?.result?.event ?? item?.result?.raw_event;
+	const worksheetNames =
+		event?.actions?.state_delta?.worksheet_names ??
+		item?.result?.raw_event?.actions?.state_delta?.worksheet_names;
+	for (const [id, name] of Object.entries(worksheetNames ?? {})) {
+		if (typeof name === "string" && name) {
+			names.set(id, name);
+		}
+	}
+}
+
 /*
  * Answers are returned in a tool's response, as a resource item annotated `nls_answer`
  * whose text is the answer JSON. Returns the parsed answer, or undefined if the response
@@ -623,16 +638,10 @@ export const processSpotterXEventStream = async (
 
 					// For the simplified format, convert the ADK event into our message shapes
 
+					collectSpotterXDataSourceNames(item, dataSourceNames);
+
 					// Handle errors: either a stream-level error or an agent error on the event
 					const event = item?.result?.event ?? item?.result?.raw_event;
-					const worksheetNames =
-						event?.actions?.state_delta?.worksheet_names ??
-						item?.result?.raw_event?.actions?.state_delta?.worksheet_names;
-					for (const [id, name] of Object.entries(worksheetNames ?? {})) {
-						if (typeof name === "string" && name) {
-							dataSourceNames.set(id, name);
-						}
-					}
 					if (
 						item?.result?.error ||
 						event?.error_code ||
@@ -782,12 +791,9 @@ export const processSpotterXEventStream = async (
 								}),
 								answer_title: nlsAnswer.title,
 								answer_data_source_id: nlsAnswer.worksheet_id,
-								...(nlsAnswer.worksheet_id &&
-									dataSourceNames.has(nlsAnswer.worksheet_id) && {
-										answer_data_source_name: dataSourceNames.get(
-											nlsAnswer.worksheet_id,
-										),
-									}),
+								answer_data_source_name: dataSourceNames.get(
+									nlsAnswer.worksheet_id ?? "",
+								),
 								answer_query: nlsAnswer.sage_query,
 								...(!suppressIframes && {
 									iframe_url: buildAnswerIframeUrl(instanceUrl, nlsAnswer, {
