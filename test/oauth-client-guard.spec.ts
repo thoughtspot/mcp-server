@@ -466,6 +466,8 @@ describe("withOAuthClientGuard", () => {
 		const INSTANCE = "https://acme.thoughtspot.cloud";
 		const CUSTOM = "https://chat.acme.com/oauth/callback";
 		const CLAUDE = "https://claude.ai/api/mcp/auth_callback";
+		const GENERIC_REFUSAL =
+			"This application can't sign in to the Spotter MCP Server. Contact your ThoughtSpot administrator.";
 		const ENFORCE = {
 			OAUTH_REDIRECT_ALLOWLIST_MODE: "enforce",
 			OAUTH_DEFAULT_ALLOWED_REDIRECTS: '["claude.ai", "localhost"]',
@@ -551,8 +553,8 @@ describe("withOAuthClientGuard", () => {
 			expect(response.status).toBe(403);
 			expect(next).not.toHaveBeenCalled();
 			const { error } = await response.json<{ error: string }>();
-			expect(error).toContain("chat.acme.com");
-			expect(error).toContain("Spotter MCP Server allowed domains");
+			expect(error).toBe(GENERIC_REFUSAL);
+			expect(error).not.toContain("chat.acme.com");
 			expect(warn).toHaveBeenCalledWith(
 				expect.stringContaining(
 					"chat.acme.com for instance acme.thoughtspot.cloud",
@@ -572,13 +574,16 @@ describe("withOAuthClientGuard", () => {
 			);
 			expect(response.status).toBe(403);
 			expect(next).not.toHaveBeenCalled();
+			expect((await response.json<{ error: string }>()).error).toBe(
+				GENERIC_REFUSAL,
+			);
 			expect(spanAttributes()).toMatchObject({
 				"oauth.redirect_allowlist.decision": "not_allowed",
 				"oauth.redirect_allowlist.instance_answer": "unsupported",
 			});
 		});
 
-		it("names no admin setting for an app that is not on the web", async () => {
+		it("gives an app that is not on the web the same message", async () => {
 			stubInstance(Response.json({ allowed: false }));
 			vi.spyOn(console, "warn").mockImplementation(() => {});
 			const response = await withOAuthClientGuard(codeHandler())(
@@ -590,8 +595,8 @@ describe("withOAuthClientGuard", () => {
 				ctx,
 			);
 			expect(response.status).toBe(403);
-			expect((await response.json<{ error: string }>()).error).not.toContain(
-				"administrator",
+			expect((await response.json<{ error: string }>()).error).toBe(
+				GENERIC_REFUSAL,
 			);
 		});
 

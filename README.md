@@ -54,7 +54,7 @@ ThoughtSpot admins list the domains their own apps redirect to under **Admin > T
 
 - `OAUTH_REDIRECT_ALLOWLIST_MODE`: `off` (default), `warn` or `enforce`.
   - `warn` lets every redirect through and logs the ones `enforce` would block.
-  - `enforce` refuses a redirect that is neither on the default list nor allowed by the instance. The user sees an error asking their admin to add the domain.
+  - `enforce` refuses a redirect that is neither on the default list nor allowed by the instance. The user sees one generic error, whatever the reason: "This application can't sign in to the Spotter MCP Server. Contact your ThoughtSpot administrator."
 - `OAUTH_DEFAULT_ALLOWED_REDIRECTS`: redirect destinations every instance accepts, as a JSON array of hosts and app schemes:
 
   ```json

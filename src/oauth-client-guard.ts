@@ -404,12 +404,13 @@ async function loadAuthState(
 	}
 }
 
-function rejectNotAllowlisted(redirectUri: string): Response {
-	const url = new URL(redirectUri);
-	const error =
-		url.protocol === "https:"
-			? `Your ThoughtSpot administrator has not allowed ${url.hostname} to sign in to the Spotter MCP Server. Ask them to add it under Admin > ThoughtSpot AI > Spotter MCP Server allowed domains, then connect again.`
-			: "This application is not allowed to sign in to the Spotter MCP Server.";
+// One message for every refusal: it doesn't say whether the admin, the
+// instance or the check itself was the reason.
+const REDIRECT_NOT_ALLOWLISTED_MESSAGE =
+	"This application can't sign in to the Spotter MCP Server. Contact your ThoughtSpot administrator.";
+
+function rejectNotAllowlisted(): Response {
+	const error = REDIRECT_NOT_ALLOWLISTED_MESSAGE;
 	return new Response(JSON.stringify({ error }), {
 		status: 403,
 		headers: {
@@ -500,7 +501,7 @@ async function checkRedirectAllowlist(
 	console.warn(
 		`OAuth redirect not on the allowlist (${config.mode}, instance answer: ${instanceAnswer}): ${describeRedirectTarget(redirectUri)} for instance ${instanceHost}`,
 	);
-	return blocked ? rejectNotAllowlisted(redirectUri) : null;
+	return blocked ? rejectNotAllowlisted() : null;
 }
 
 function resolveGuardedRoute(
