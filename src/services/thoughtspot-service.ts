@@ -36,6 +36,7 @@ import type {
 	SaveModelResult,
 	SendModelMessageParams,
 } from "./clients/spotter-model/spotter-model-types";
+import { spotterXAnswerRefId } from "./clients/spotter-x/spotter-x-client";
 import type {
 	GetDataParams,
 	GetDataResult,
@@ -63,6 +64,26 @@ type ThoughtSpotServiceMetricsOptions = {
 	analyticsContext?: MetricAnalyticsContext;
 	eventIdentity?: MetricEventIdentity;
 };
+
+/** Edits found per conversation, so answers from the same one share a read */
+interface EditLookups {
+	spotter3: Map<string, Promise<Set<string>>>;
+	spotterX: Map<string, Promise<Map<string, AnswerSessionIds>>>;
+}
+
+function newEditLookups(): EditLookups {
+	return { spotter3: new Map(), spotterX: new Map() };
+}
+
+function readOnce<T>(
+	reads: Map<string, Promise<T>>,
+	conversationId: string,
+	read: () => Promise<T>,
+): Promise<T> {
+	const pending = reads.get(conversationId) ?? read();
+	reads.set(conversationId, pending);
+	return pending;
+}
 
 /**
  * Main ThoughtSpot service class using decorator pattern for tracing
@@ -1062,23 +1083,24 @@ export class ThoughtSpotService {
 	}
 
 	/**
-	 * Regenerate the answers going on a dashboard, in parallel. If any of them fails this rejects
-	 * with an error that names the answer and says what the user can do, with the original as its
-	 * `cause`.
+	 * Get the latest version of the answers going on a dashboard, in parallel. If any of them
+	 * fails this rejects with an error that names the answer and says what the user can do, with
+	 * the original as its `cause`.
 	 */
-	@WithSpan("regenerate-spotter-answers")
-	async regenerateSpotterAnswers(answers: ParsedAnswer[]): Promise<Answer[]> {
+	@WithSpan("get-latest-spotter-answers")
+	async getLatestSpotterAnswers(answers: ParsedAnswer[]): Promise<Answer[]> {
+		const edits = newEditLookups();
 		return Promise.all(
 			answers.map(async ({ title, ids }) => {
 				try {
-					const session = await this.regenerateSpotterAnswer(ids);
+					const session = await this.getLatestSpotterAnswer(ids, edits);
 					return {
 						title,
 						session_identifier: session.sessionIdentifier,
 						generation_number: session.generationNumber,
 					};
 				} catch (error) {
-					console.error(`Error regenerating answer "${title}":`, error);
+					console.error(`Error loading answer "${title}":`, error);
 					const status =
 						error instanceof ThoughtSpotApiError ? error.status : undefined;
 					throw new Error(
@@ -1091,13 +1113,96 @@ export class ThoughtSpotService {
 	}
 
 	/**
+	 * The session to read an Analytics Agent answer from, as last edited. The answer is used as
+	 * it is while its session is alive; regenerating re-runs the query and can change the chart,
+	 * so that is only for an expired session or an edited Spotter 3 answer.
+	 */
+	@WithSpan("get-latest-spotter-answer")
+	async getLatestSpotterAnswer(
+		ids: AnswerRegenerationIds,
+		edits: EditLookups = newEditLookups(),
+	): Promise<AnswerSessionIds> {
+		if (ids.kind === "spotter3") {
+			const { conversationId, messageId, session } = ids;
+			if (
+				session &&
+				!(await this.mayBeEdited(conversationId, messageId, edits)) &&
+				(await this.isAnswerSessionAlive(session))
+			) {
+				return session;
+			}
+			return this.regenerateSpotterAnswer(ids);
+		}
+
+		// Unlike Spotter 3, regenerating by the original ids gives the original. So when the
+		// session can't be read this fails, rather than return an answer that may be outdated.
+		const edited = await readOnce(edits.spotterX, ids.conversationId, () =>
+			this.observeUpstreamCall(UPSTREAM_OPERATION_NAMES.fetchAgentSession, () =>
+				this.client.fetchSpotterXEditedAnswers({
+					conversationId: ids.conversationId,
+				}),
+			),
+		);
+		const latest = edited.get(
+			spotterXAnswerRefId(ids.sessionId, ids.genNo),
+		) ?? { sessionIdentifier: ids.sessionId, generationNumber: ids.genNo };
+		if (await this.isAnswerSessionAlive(latest)) {
+			return latest;
+		}
+		return this.regenerateSpotterAnswer({
+			...ids,
+			sessionId: latest.sessionIdentifier,
+			genNo: latest.generationNumber,
+		});
+	}
+
+	/** Whether a Spotter 3 answer was edited, or that can't be told */
+	private async mayBeEdited(
+		conversationId: string,
+		messageId: string,
+		edits: EditLookups,
+	): Promise<boolean> {
+		try {
+			const edited = await readOnce(edits.spotter3, conversationId, () =>
+				this.observeUpstreamCall(
+					UPSTREAM_OPERATION_NAMES.getAgentConversation,
+					() => this.client.fetchSpotter3EditedMessageIds({ conversationId }),
+				),
+			);
+			return edited.has(messageId);
+		} catch (error) {
+			console.error("Could not check a conversation for edits:", error);
+			return true;
+		}
+	}
+
+	/** Whether an answer session can still be read. An expired one has no TML to export. */
+	private async isAnswerSessionAlive(
+		session: AnswerSessionIds,
+	): Promise<boolean> {
+		try {
+			await this.observeUpstreamCall(
+				UPSTREAM_OPERATION_NAMES.exportUnsavedAnswerTml,
+				() =>
+					this.client.exportUnsavedAnswerTML({
+						session_identifier: session.sessionIdentifier,
+						generation_number: session.generationNumber,
+					}),
+			);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
 	 * Regenerate an Analytics Agent answer, returning the ids of a new answer session. Spotter 3
 	 * answers load through their conversation message, which gives the latest version if the
-	 * user edited the answer. SpotterX answers are rebuilt from their stored recipe, which gives
-	 * the original.
+	 * user edited the answer. SpotterX answers are rebuilt from the recipe stored under the
+	 * given session, so pass the edited session to get the edit.
 	 */
 	@WithSpan("regenerate-spotter-answer")
-	async regenerateSpotterAnswer(
+	private async regenerateSpotterAnswer(
 		ids: AnswerRegenerationIds,
 	): Promise<AnswerSessionIds> {
 		const span = getActiveSpan();

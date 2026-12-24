@@ -23,6 +23,8 @@ vi.mock("../../src/metrics/mixpanel/mixpanel", () => ({
 	})),
 }));
 
+const EXPIRED_SESSIONS = ["session-9", "sess-123", "sess-456"];
+
 describe("MCP Server", () => {
 	let server: MCPServer;
 	let mockProps: any;
@@ -107,11 +109,18 @@ describe("MCP Server", () => {
 				sessionIdentifier: "session-reminted",
 				generationNumber: 7,
 			}),
-			exportUnsavedAnswerTML: vi.fn().mockResolvedValue({
-				answer: {
-					name: "Test Answer",
-				},
-			}),
+			fetchSpotter3EditedMessageIds: vi.fn().mockResolvedValue(new Set()),
+			fetchSpotterXEditedAnswers: vi.fn().mockResolvedValue(new Map()),
+			// The sessions Analytics Agent answers were handed out with have expired, unless
+			// a test says otherwise
+			exportUnsavedAnswerTML: vi
+				.fn()
+				.mockImplementation(async ({ session_identifier }) => {
+					if (EXPIRED_SESSIONS.includes(session_identifier)) {
+						throw new Error("Could not extract TML edoc from response.");
+					}
+					return { answer: { name: "Test Answer" } };
+				}),
 			getAnswerSession: vi.fn().mockResolvedValue({
 				sessionId: "session-123",
 				genNo: 1,
@@ -1243,6 +1252,53 @@ describe("MCP Server", () => {
 			});
 		});
 
+		it("uses a recent Spotter 3 answer as it is when nobody edited it", async () => {
+			mockClient().exportUnsavedAnswerTML.mockResolvedValueOnce({});
+			await server.init();
+			const { callTool } = connect(server);
+
+			await callTool("get_data", {
+				object_id: answerId,
+				object_type: "ANALYTICS_AGENT_ANSWER",
+			});
+
+			expect(mockClient().loadSpotter3Answer).not.toHaveBeenCalled();
+			expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
+				session_identifier: "session-9",
+				generation_number: 3,
+				file_format: "CSV",
+			});
+		});
+
+		it.each([
+			["was edited", () => Promise.resolve(new Set(["msg-1"]))],
+			[
+				"can't be checked for edits",
+				() => Promise.reject(new TypeError("fetch failed")),
+			],
+		])(
+			"loads the latest version of a recent Spotter 3 answer that %s",
+			async (_, readEdits) => {
+				mockClient().fetchSpotter3EditedMessageIds.mockImplementationOnce(
+					readEdits,
+				);
+				await server.init();
+				const { callTool } = connect(server);
+
+				await callTool("get_data", {
+					object_id: answerId,
+					object_type: "ANALYTICS_AGENT_ANSWER",
+				});
+
+				expect(mockClient().exportUnsavedAnswerTML).not.toHaveBeenCalled();
+				expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
+					session_identifier: "session-fresh",
+					generation_number: 5,
+					file_format: "CSV",
+				});
+			},
+		);
+
 		it.each([
 			["malformed", "not-json"],
 			[
@@ -1394,6 +1450,96 @@ describe("MCP Server", () => {
 							{ columns: ["Region", "Revenue"], data_rows: [["East", "100"]] },
 						],
 					});
+				});
+
+				it("uses a recent answer as it is when nobody edited it", async () => {
+					mockClient().exportUnsavedAnswerTML.mockResolvedValueOnce({});
+					await server.init();
+					const { callTool } = connect(server);
+
+					await callTool("get_data", {
+						object_id: spotterXAnswerId,
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
+					expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
+						session_identifier: "session-9",
+						generation_number: 3,
+						file_format: "CSV",
+					});
+				});
+
+				it("reads an edited answer from its edited session", async () => {
+					mockClient().fetchSpotterXEditedAnswers.mockResolvedValueOnce(
+						new Map([
+							[
+								"answer-session-9-3",
+								{ sessionIdentifier: "session-edited", generationNumber: 6 },
+							],
+						]),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					await callTool("get_data", {
+						object_id: spotterXAnswerId,
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(mockClient().fetchSpotterXEditedAnswers).toHaveBeenCalledWith({
+						conversationId: "cx-conv-1",
+					});
+					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
+					expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
+						session_identifier: "session-edited",
+						generation_number: 6,
+						file_format: "CSV",
+					});
+				});
+
+				it("rebuilds an expired edited answer from the edit's recipe", async () => {
+					mockClient().fetchSpotterXEditedAnswers.mockResolvedValueOnce(
+						new Map([
+							[
+								"answer-session-9-3",
+								{ sessionIdentifier: "session-edited", generationNumber: 6 },
+							],
+						]),
+					);
+					mockClient().exportUnsavedAnswerTML.mockRejectedValueOnce(
+						new Error("Could not extract TML edoc from response."),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					await callTool("get_data", {
+						object_id: spotterXAnswerId,
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(mockClient().fetchSpotterXAnswerRecipe).toHaveBeenCalledWith({
+						conversationId: "cx-conv-1",
+						sessionId: "session-edited",
+						genNo: 6,
+					});
+				});
+
+				it("fails rather than return the original when it can't look for an edit", async () => {
+					mockClient().fetchSpotterXEditedAnswers.mockRejectedValueOnce(
+						new ThoughtSpotApiError(500, "fetchSpotterXEditedAnswers"),
+					);
+					await server.init();
+					const { callTool } = connect(server);
+
+					const result = await callTool("get_data", {
+						object_id: spotterXAnswerId,
+						object_type: "ANALYTICS_AGENT_ANSWER",
+					});
+
+					expect(result.isError).toBe(true);
+					expect((result.content as any[])[0].text).toMatch(/try again later/);
+					expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
 				});
 
 				it("asks to re-ask when the answer has no stored recipe", async () => {
@@ -3865,6 +4011,42 @@ describe("MCP Server", () => {
 				expect(service.openStream).not.toHaveBeenCalled();
 			},
 		);
+
+		it("saves the edited version of an answer and reads each conversation once", async () => {
+			const fetchTML = vi
+				.spyOn(ThoughtSpotService.prototype, "fetchTMLAndCreateLiveboard")
+				.mockResolvedValue({
+					url: "https://test.thoughtspot.cloud/#/insights/pinboard/lb-9",
+					liveboardId: "lb-9",
+					error: null,
+				});
+			mockClient().fetchSpotterXEditedAnswers.mockResolvedValue(
+				new Map([
+					[
+						"answer-sess-456-2",
+						{ sessionIdentifier: "session-edited", generationNumber: 6 },
+					],
+				]),
+			);
+			stubDashboardWork();
+			await server.init();
+			const { callTool } = connect(server);
+
+			await callTool("create_dashboard", {
+				title: "Revenue Dashboard",
+				answers: [ANSWERS[1], { ...ANSWERS[1], title: "Again" }],
+			});
+
+			const edited = {
+				session_identifier: "session-edited",
+				generation_number: 6,
+			};
+			expect(fetchTML).toHaveBeenCalledWith("Revenue Dashboard", [
+				{ title: "Revenue by Region", ...edited },
+				{ title: "Again", ...edited },
+			]);
+			expect(mockClient().fetchSpotterXEditedAnswers).toHaveBeenCalledTimes(1);
+		});
 
 		it("creates no liveboard when the answers load after the time limit", async () => {
 			const fetchTML = vi.spyOn(
