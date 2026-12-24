@@ -16,6 +16,9 @@ const TOKEN = {
 	tokenExpiryDuration: 4102444800000,
 };
 
+const HOUR_MS = 60 * 60 * 1000;
+const NOW = 1_800_000_000_000;
+
 type FakeElement = {
 	style: Record<string, string>;
 	textContent: string;
@@ -121,6 +124,7 @@ async function runCallbackPage({
 
 describe("OAuth callback page", () => {
 	afterEach(() => {
+		vi.restoreAllMocks();
 		vi.stubGlobal("fetch", originalFetch);
 		vi.stubGlobal("window", undefined);
 		vi.stubGlobal("document", undefined);
@@ -142,6 +146,148 @@ describe("OAuth callback page", () => {
 		});
 		expect(location.href).toBe("https://client.example.com/oauth?code=1");
 		expect(location.replace).not.toHaveBeenCalled();
+	});
+
+	describe("with an SSO fallback", () => {
+		const SSO_URL = `${INSTANCE_URL}/callosum/v1/saml/login?targetURLPath=x`;
+		const withSso = JSON.stringify({
+			state: STATE_ID,
+			instanceUrl: INSTANCE_URL,
+			ssoUrl: SSO_URL,
+		});
+
+		it("uses the existing cluster session without going to SSO", async () => {
+			const { location, storeTokenCalls } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => json(TOKEN),
+			});
+
+			expect(storeTokenCalls).toHaveLength(1);
+			expect(location.href).toBe("https://client.example.com/oauth?code=1");
+		});
+
+		it("goes to SSO on a 401 instead of the manual token screen", async () => {
+			const { location, storeTokenCalls, elements } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => new Response("", { status: 401 }),
+			});
+
+			expect(location.href).toBe(SSO_URL);
+			expect(storeTokenCalls).toHaveLength(0);
+			expect(elements["manual-token-section"].style.display).toBe("none");
+		});
+
+		it("goes to SSO on a 403 (session without an OIDC token)", async () => {
+			const { location } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => new Response("", { status: 403 }),
+			});
+
+			expect(location.href).toBe(SSO_URL);
+		});
+
+		it("goes to SSO on a 500 (older clusters, session without an OIDC token)", async () => {
+			const { location, storeTokenCalls } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => json({ code: 10000, debug: "[null]" }, 500),
+			});
+
+			expect(location.href).toBe(SSO_URL);
+			expect(storeTokenCalls).toHaveLength(0);
+		});
+
+		it("shows other server errors instead of going to SSO", async () => {
+			const { location, elements } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => new Response("boom", { status: 503 }),
+			});
+
+			expect(location.href).not.toBe(SSO_URL);
+			expect(elements.status.textContent).toContain("Status: 503");
+		});
+
+		it.each([
+			["an expired access token", { tokenExpiryDuration: 2000 }],
+			[
+				"no refresh token and an access token about to expire",
+				{
+					refreshToken: undefined,
+					tokenExpiryDuration: NOW + 11 * HOUR_MS,
+				},
+			],
+		])("goes to SSO when the session has %s", async (_, overrides) => {
+			vi.spyOn(Date, "now").mockReturnValue(NOW);
+			const { location, storeTokenCalls } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => json({ ...TOKEN, ...overrides }),
+			});
+
+			expect(location.href).toBe(SSO_URL);
+			expect(storeTokenCalls).toHaveLength(0);
+		});
+
+		it.each([
+			[
+				"no refresh token but a fresh access token",
+				{
+					refreshToken: undefined,
+					tokenExpiryDuration: NOW + 24 * HOUR_MS,
+				},
+			],
+			[
+				"a refresh token and a short-lived access token",
+				{ tokenExpiryDuration: NOW + 3 * HOUR_MS },
+			],
+		])("uses the session when it has %s", async (_, overrides) => {
+			vi.spyOn(Date, "now").mockReturnValue(NOW);
+			const { location, storeTokenCalls } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => json({ ...TOKEN, ...overrides }),
+			});
+
+			expect(storeTokenCalls).toHaveLength(1);
+			expect(location.href).toBe("https://client.example.com/oauth?code=1");
+		});
+
+		// Clusters whose Okta app has no refresh grant never return one, so
+		// rejecting it here would lock every user out (SCAL-347081).
+		it("accepts a token without a refresh token on the way back from SSO", async () => {
+			vi.spyOn(Date, "now").mockReturnValue(NOW);
+			const { storeTokenCalls } = await runCallbackPage({
+				gettoken: () =>
+					json({
+						...TOKEN,
+						refreshToken: undefined,
+						tokenExpiryDuration: NOW + 3 * HOUR_MS,
+					}),
+			});
+
+			expect(storeTokenCalls).toHaveLength(1);
+		});
+
+		it("refuses an SSO URL with an unsafe scheme", async () => {
+			const { location } = await runCallbackPage({
+				oauthFlowJson: JSON.stringify({
+					state: STATE_ID,
+					instanceUrl: INSTANCE_URL,
+					ssoUrl: "javascript:alert(1)",
+				}),
+				gettoken: () => new Response("", { status: 401 }),
+			});
+
+			expect(location.href).not.toContain("javascript:");
+		});
+
+		it("goes to SSO when the token request fails", async () => {
+			const { location } = await runCallbackPage({
+				oauthFlowJson: withSso,
+				gettoken: () => {
+					throw new TypeError("Failed to fetch");
+				},
+			});
+
+			expect(location.href).toBe(SSO_URL);
+		});
 	});
 
 	it("shows the manual token screen on a 401", async () => {
