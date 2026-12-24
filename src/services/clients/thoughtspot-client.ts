@@ -22,6 +22,7 @@ import { fetchOrgBearerToken, listOrgs } from "./orgs/orgs-client";
 import { searchObjects } from "./search-objects/search-objects-client";
 import {
 	createSpotter3Conversation,
+	fetchSpotter3EditedMessageIds,
 	loadSpotter3Answer,
 	sendSpotter3MessageStreaming,
 } from "./spotter-3/spotter-3-client";
@@ -33,6 +34,7 @@ import {
 import {
 	createSpotterXConversation,
 	fetchSpotterXAnswerRecipe,
+	fetchSpotterXEditedAnswers,
 	remintSpotterXAnswer,
 	sendSpotterXMessageStreaming,
 } from "./spotter-x/spotter-x-client";
@@ -137,6 +139,12 @@ export class ThoughtSpotClient extends ThoughtSpotRestApi {
 		return loadSpotter3Answer(this.ctx, params);
 	}
 
+	fetchSpotter3EditedMessageIds(
+		params: Params<typeof fetchSpotter3EditedMessageIds>,
+	) {
+		return fetchSpotter3EditedMessageIds(this.ctx, params);
+	}
+
 	createSpotterXConversation(
 		params: Params<typeof createSpotterXConversation>,
 	) {
@@ -151,6 +159,12 @@ export class ThoughtSpotClient extends ThoughtSpotRestApi {
 
 	fetchSpotterXAnswerRecipe(params: Params<typeof fetchSpotterXAnswerRecipe>) {
 		return fetchSpotterXAnswerRecipe(this.ctx, params);
+	}
+
+	fetchSpotterXEditedAnswers(
+		params: Params<typeof fetchSpotterXEditedAnswers>,
+	) {
+		return fetchSpotterXEditedAnswers(this.ctx, params);
 	}
 
 	remintSpotterXAnswer(params: Params<typeof remintSpotterXAnswer>) {

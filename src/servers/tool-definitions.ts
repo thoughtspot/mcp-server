@@ -428,7 +428,7 @@ export const ConversationUpdateSchema = z.object({
 		.string()
 		.optional()
 		.describe(
-			"An embeddable URL for displaying the answer as an interactive visualization. Only present when `type` is `answer`, and only if embedded visualizations are enabled for this connection. If your environment supports iframes, you can use this URL as-is (do not modify it) to display an interactive chart or table. The URL can be stored and displayed again later: when it is rendered with the ThoughtSpot Visual Embed SDK, an answer older than its session lifetime is regenerated automatically. If your environment does not support iframes, you can share this URL unchanged with the user as a link to view the interactive visualization in a browser.",
+			"An embeddable URL for displaying the answer as an interactive visualization. Only present when `type` is `answer`, and only if embedded visualizations are enabled for this connection. If your environment supports iframes, you can use this URL as-is (do not modify it) to display an interactive chart or table. The URL can be stored and displayed again later: when it is rendered with the ThoughtSpot Visual Embed SDK, an answer older than its session lifetime is regenerated automatically. If your environment does not support iframes, you can share this URL unchanged with the user as a link to view the interactive visualization in a browser. The user may be able to edit the answer there. The URL stays the same and shows the saved edit, and `get_data`, if available, returns the edited rows.",
 		),
 });
 
@@ -1204,7 +1204,7 @@ export const toolDefinitionsV3 = [
 ];
 
 export const GET_DATA_ANALYTICS_AGENT_ANSWER_DESCRIPTION =
-	"It can also fetch the rows behind an answer from the Analytics Agent: pass the answer's `answer_id` from `get_session_updates` verbatim as `object_id`, with `object_type` `ANALYTICS_AGENT_ANSWER` (`visualization_ids` is ignored). By default, present the Agent's answer with the visualization it provides and do not build your own chart. Call this for an answer only when the user asks to chart it yourself, reshape or modify it, combine it with other answers or data, or build a dashboard or visualization of your own from the results.";
+	"It can also fetch the rows behind an answer from the Analytics Agent: pass the answer's `answer_id` from `get_session_updates` verbatim as `object_id`, with `object_type` `ANALYTICS_AGENT_ANSWER` (`visualization_ids` is ignored). By default, present the Agent's answer with the visualization it provides and do not build your own chart. Call this for an answer only when the user asks to chart it yourself, reshape or modify it, combine it with other answers or data, or build a dashboard or visualization of your own from the results, or when the user may have edited it. The user can edit an answer after you received it, in its visualization or by opening its `iframe_url` in a browser. You may not be told about the edit, and what you already have still shows the original, but this tool returns the answer with the latest saved edit for the same `answer_id`. So call it again, even if you fetched the answer before, when the user or the host app says the answer was changed, or the user asks about an answer whose link you shared with them.";
 
 // With the undocumented `suppress-iframes` URL flag, answers carry no
 // visualization, so get_data's description swaps this in for the default one.

@@ -1351,10 +1351,9 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 
 		const service = this.getThoughtSpotService(recorder);
-		let regeneratedAnswers: Answer[];
+		let latestAnswers: Answer[];
 		try {
-			regeneratedAnswers =
-				await service.regenerateSpotterAnswers(parsedAnswers);
+			latestAnswers = await service.getLatestSpotterAnswers(parsedAnswers);
 		} catch (error) {
 			const { cause, message } = error as Error;
 			if (this.apiErrorStatus(cause) === 401) {
@@ -1368,7 +1367,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 
 		const liveboard = await service.fetchTMLAndCreateLiveboard(
 			title,
-			regeneratedAnswers,
+			latestAnswers,
 			note_tile,
 		);
 
@@ -1453,13 +1452,13 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 							const service = this.getThoughtSpotService(recorder);
 							// Timed separately, so answers that load too late are not still turned
 							// into a liveboard after the task has failed
-							const regeneratedAnswers = await withTimeout(
-								service.regenerateSpotterAnswers(parsedAnswers),
+							const latestAnswers = await withTimeout(
+								service.getLatestSpotterAnswers(parsedAnswers),
 								UPSTREAM_CALL_TIMEOUT_MS * 2,
 								"Loading the answers",
 							);
 							const liveboard = await withTimeout(
-								service.fetchTMLAndCreateLiveboard(title, regeneratedAnswers),
+								service.fetchTMLAndCreateLiveboard(title, latestAnswers),
 								UPSTREAM_CALL_TIMEOUT_MS * 2,
 								"Building the dashboard from the answers",
 							);
@@ -1733,7 +1732,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 
 		const service = this.getThoughtSpotService(recorder);
 		try {
-			const session = await service.regenerateSpotterAnswer(ids);
+			const session = await service.getLatestSpotterAnswer(ids);
 			const result = await service.getSpotterAnswerData({
 				...session,
 				maxRows,

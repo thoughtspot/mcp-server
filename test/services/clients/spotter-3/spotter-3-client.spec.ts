@@ -344,6 +344,82 @@ describe("spotter-3-client", () => {
 		});
 	});
 
+	describe("fetchSpotter3EditedMessageIds", () => {
+		let client: any;
+
+		beforeEach(() => {
+			client = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				tenantId: "",
+				orgId: "",
+				userId: "",
+			}) as any;
+		});
+
+		it("returns the messages with more than one version, wherever they sit", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({
+					nodes: {
+						messages: [{ id: "user-1", versions: [{}] }],
+						children: [
+							{
+								messages: [
+									{ id: "edited", versions: [{}, {}] },
+									{ id: "original", versions: [{}] },
+								],
+								children: [
+									{ messages: [{ id: "deep-edit", versions: [{}, {}, {}] }] },
+								],
+							},
+						],
+					},
+				}),
+			});
+
+			const result = await client.fetchSpotter3EditedMessageIds({
+				conversationId: "conv/1",
+			});
+
+			expect([...result].sort()).toEqual(["deep-edit", "edited"]);
+			const [url, init] = (fetch as any).mock.calls[0];
+			expect(url).toBe(`${mockInstanceUrl}/conversation/v2/conv%2F1`);
+			expect(init.method).toBe("GET");
+			expect(init.headers["x-requested-by"]).toBe("ThoughtSpot");
+		});
+
+		it("stops at a fixed depth instead of overflowing the stack", async () => {
+			let deep: unknown = { id: "too-deep", versions: [{}, {}] };
+			for (let i = 0; i < 100000; i++) deep = { child: deep };
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({
+					messages: [{ id: "edited", versions: [{}, {}] }],
+					nodes: deep,
+				}),
+			});
+
+			const result = await client.fetchSpotter3EditedMessageIds({
+				conversationId: "c",
+			});
+
+			expect([...result]).toEqual(["edited"]);
+		});
+
+		it("throws a ThoughtSpotApiError with the status on failure", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: false,
+				status: 404,
+				text: vi.fn().mockResolvedValue("not found"),
+			});
+
+			await expect(
+				client.fetchSpotter3EditedMessageIds({ conversationId: "c" }),
+			).rejects.toMatchObject({ status: 404 });
+		});
+	});
+
 	describe("loadSpotter3Answer", () => {
 		let client: any;
 
