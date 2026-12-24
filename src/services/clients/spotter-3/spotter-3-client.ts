@@ -1,7 +1,11 @@
 import type { AgentConversation } from "@thoughtspot/rest-api-sdk";
 import { customAlphabet } from "nanoid";
 import { fetchApi } from "../../rest-utils";
-import { type ClientContext, ThoughtSpotApiError } from "../../types";
+import {
+	type AnswerSessionIds,
+	type ClientContext,
+	ThoughtSpotApiError,
+} from "../../types";
 
 /*
  * Create a Spotter3 conversation
@@ -114,9 +118,9 @@ export async function sendSpotter3MessageStreaming(
 }
 
 /*
- * Load one answer of a Spotter3 conversation again. Its session/generation ids expire
- * (about 8 hours); loading it re-runs the query and returns fresh ids. This is the call
- * the Visual Embed SDK makes when it replays a stored answer.
+ * Load one answer of a Spotter3 conversation again, as last edited by the user. This creates
+ * a new answer session and returns its ids. It is the call the Visual Embed SDK makes when it
+ * replays a stored answer.
  */
 export async function loadSpotter3Answer(
 	ctx: ClientContext,
@@ -127,7 +131,7 @@ export async function loadSpotter3Answer(
 		conversationId: string;
 		messageId: string;
 	},
-): Promise<{ sessionIdentifier: string; generationNumber: number }> {
+): Promise<AnswerSessionIds> {
 	const endpoint = `/conversation/v2/${encodeURIComponent(conversationId)}/message/${encodeURIComponent(messageId)}/load/public`;
 	const response = await fetchApi(ctx, endpoint, {
 		headers: { "x-requested-by": "ThoughtSpot" },

@@ -13,9 +13,9 @@ import {
 } from "../metrics/runtime/metrics-recorder";
 import type { ToolMetricApiSurface } from "../metrics/runtime/tool-metrics";
 import { WithSpan } from "../metrics/tracing/tracing-utils";
+import { answerErrorHint } from "../services/answer-error-hint";
 import { parseAnswerId } from "../services/answer-id-utils";
 import { ANALYTICS_AGENT_ANSWER_TYPE } from "../services/clients/get-data/get-data-constants";
-import type { GetDataResult } from "../services/clients/get-data/get-data-types";
 import { SpotterAnswerCsvError } from "../services/clients/get-data/spotter-answer-data";
 import {
 	MODEL_POLL_INTERVAL_MS,
@@ -31,7 +31,6 @@ import type {
 	ModelStreamSink,
 	ModelUpdate,
 } from "../services/clients/spotter-model/spotter-model-types";
-import { SpotterXAnswerAccessDeniedError } from "../services/clients/spotter-x/spotter-x-client";
 import type {
 	DataSource,
 	ThoughtSpotService,
@@ -1346,14 +1345,32 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const { title, answers, note_tile } = parsed.data;
 		span?.setAttribute("total_answers", answers.length);
 
-		const transformedAnswers = parseAnswerIds(answers);
-		if (!transformedAnswers) {
+		const parsedAnswers = parseAnswerIds(answers);
+		if (!parsedAnswers) {
 			return this.toolResponse(invalidAnswerIdResult(answers));
 		}
 
-		const liveboard = await this.getThoughtSpotService(
-			recorder,
-		).fetchTMLAndCreateLiveboard(title, transformedAnswers, note_tile);
+		const service = this.getThoughtSpotService(recorder);
+		let regeneratedAnswers: Answer[];
+		try {
+			regeneratedAnswers =
+				await service.regenerateSpotterAnswers(parsedAnswers);
+		} catch (error) {
+			const { cause, message } = error as Error;
+			if (this.apiErrorStatus(cause) === 401) {
+				throw cause;
+			}
+			return this.createErrorResponse(
+				`Failed to create the dashboard: ${message}`,
+				`Error creating dashboard: ${message}`,
+			);
+		}
+
+		const liveboard = await service.fetchTMLAndCreateLiveboard(
+			title,
+			regeneratedAnswers,
+			note_tile,
+		);
 
 		if (liveboard.error) {
 			return this.createErrorResponse(
@@ -1422,8 +1439,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		}
 
-		const transformedAnswers = parseAnswerIds(answers ?? []);
-		if (!transformedAnswers) {
+		const parsedAnswers = parseAnswerIds(answers ?? []);
+		if (!parsedAnswers) {
 			return this.toolResponse(invalidAnswerIdResult(answers ?? []));
 		}
 
@@ -1433,11 +1450,16 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				storage: await this.getStorageService(),
 				resolveLiveboard: hasAnswers
 					? async () => {
+							const service = this.getThoughtSpotService(recorder);
+							// Timed separately, so answers that load too late are not still turned
+							// into a liveboard after the task has failed
+							const regeneratedAnswers = await withTimeout(
+								service.regenerateSpotterAnswers(parsedAnswers),
+								UPSTREAM_CALL_TIMEOUT_MS * 2,
+								"Loading the answers",
+							);
 							const liveboard = await withTimeout(
-								this.getThoughtSpotService(recorder).fetchTMLAndCreateLiveboard(
-									title,
-									transformedAnswers,
-								),
+								service.fetchTMLAndCreateLiveboard(title, regeneratedAnswers),
 								UPSTREAM_CALL_TIMEOUT_MS * 2,
 								"Building the dashboard from the answers",
 							);
@@ -1701,51 +1723,21 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		maxRows: number | undefined,
 		recorder: MetricsRecorder,
 	) {
-		const answer = parseAnswerId(answerId);
-		if (!answer) {
+		const ids = parseAnswerId(answerId);
+		if (!ids) {
 			return this.createErrorResponse(
-				'Invalid answer_id for object_type ANALYTICS_AGENT_ANSWER. Pass the `answer_id` returned from the "get_session_updates" tool verbatim.',
+				'Invalid answer_id for object_type ANALYTICS_AGENT_ANSWER. Pass the `answer_id` returned from the "get_session_updates" tool verbatim. If you did, it is too old to use: ask the Analytics Agent the question again and pass the new answer\'s `answer_id`.',
 				`get_data: invalid answer_id ${answerId}`,
 			);
 		}
 
 		const service = this.getThoughtSpotService(recorder);
-		const fetchRows = (sessionIdentifier: string, generationNumber: number) =>
-			service.getSpotterAnswerData({
-				sessionIdentifier,
-				generationNumber,
+		try {
+			const session = await service.regenerateSpotterAnswer(ids);
+			const result = await service.getSpotterAnswerData({
+				...session,
 				maxRows,
 			});
-
-		try {
-			let result: GetDataResult;
-			try {
-				result = await fetchRows(
-					answer.sessionIdentifier,
-					answer.generationNumber,
-				);
-			} catch (error) {
-				// The answer's session ids expire after about 8 hours. Load it again
-				// through its conversation for fresh ids, unless auth was the problem.
-				// A CSV that won't parse is not an expiry, so don't re-run the query for it.
-				const status = this.apiErrorStatus(error);
-				if (
-					error instanceof SpotterAnswerCsvError ||
-					status === 401 ||
-					status === 403
-				) {
-					throw error;
-				}
-				if (!answer.reload) {
-					console.error("No answer reload ids in answer_id:", answerId);
-					throw error;
-				}
-				const fresh = await service.reloadSpotterAnswer(answer.reload);
-				result = await fetchRows(
-					fresh.sessionIdentifier,
-					fresh.generationNumber,
-				);
-			}
 			return this.createStructuredContentSuccessResponse(
 				result,
 				`Fetched data for Spotter answer ${answerId}`,
@@ -1761,19 +1753,13 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			if (status === 401) {
 				throw error;
 			}
-			const hint =
-				error instanceof SpotterXAnswerAccessDeniedError
-					? "You no longer have access to the data model behind this answer."
-					: status === 403
-						? "You may not have permission to download this answer's data."
-						: "The answer's conversation may have expired; ask the Analytics Agent the question again and pass the new answer's `answer_id`.";
 			const { summary, statusMessage } = recordGetDataFailure(
 				error,
 				status,
 				"get_data (ANALYTICS_AGENT_ANSWER)",
 			);
 			return this.createErrorResponse(
-				`Failed to fetch answer data: ${summary}. ${hint}`,
+				`Failed to fetch answer data: ${summary}. ${answerErrorHint(error, status)}`,
 				statusMessage,
 			);
 		}

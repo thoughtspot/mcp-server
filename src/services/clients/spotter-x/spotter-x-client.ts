@@ -5,6 +5,7 @@ import {
 	generateRequestId,
 } from "../../rest-utils";
 import {
+	type AnswerSessionIds,
 	type ClientContext,
 	type LiveboardContext,
 	ThoughtSpotApiError,
@@ -231,13 +232,13 @@ function remintErrorCode(body: string): string | undefined {
 }
 
 /*
- * Rebuild an expired SpotterX answer from its stored recipe (see fetchSpotterXAnswerRecipe).
+ * Rebuild a SpotterX answer from its stored recipe (see fetchSpotterXAnswerRecipe).
  * Re-runs the query and returns fresh session/generation ids.
  */
 export async function remintSpotterXAnswer(
 	ctx: ClientContext,
 	{ recipe }: { recipe: unknown },
-): Promise<{ sessionIdentifier: string; generationNumber: number }> {
+): Promise<AnswerSessionIds> {
 	const response = await fetchApi(ctx, "/conversation/v2/answer/remint", {
 		headers: {
 			"x-requested-by": "ThoughtSpot",

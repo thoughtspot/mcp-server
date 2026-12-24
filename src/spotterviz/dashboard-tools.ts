@@ -4,8 +4,7 @@
  * plain result; the handlers turn it into an MCP response.
  */
 
-import { parseAnswerId } from "../services/answer-id-utils";
-import type { Answer } from "../services/types";
+import { type ParsedAnswer, parseAnswerId } from "../services/answer-id-utils";
 import type { StorageServiceClient } from "../storage-service/storage-service";
 import {
 	DashboardTurnBusyError,
@@ -21,23 +20,19 @@ export type DashboardToolResult =
 	| { ok: false; userMessage: string; logNote: string };
 
 /**
- * Turn the `answer_id` values returned by get_session_updates into the answers TML export needs.
- * Returns undefined if any id is malformed.
+ * Parse the `answer_id` values returned by get_session_updates. Returns undefined if any id is
+ * invalid, so the tool can reject the call before doing any work.
  */
 export function parseAnswerIds(
 	answers: { answer_id: string; title: string }[],
-): Answer[] | undefined {
-	const parsed: Answer[] = [];
+): ParsedAnswer[] | undefined {
+	const parsed: ParsedAnswer[] = [];
 	for (const answer of answers) {
-		const answerId = parseAnswerId(answer.answer_id);
-		if (!answerId) {
+		const ids = parseAnswerId(answer.answer_id);
+		if (!ids) {
 			return undefined;
 		}
-		parsed.push({
-			title: answer.title,
-			session_identifier: answerId.sessionIdentifier,
-			generation_number: answerId.generationNumber,
-		});
+		parsed.push({ title: answer.title, ids });
 	}
 	return parsed;
 }
@@ -48,7 +43,7 @@ export function invalidAnswerIdResult(
 	return {
 		ok: false,
 		userMessage:
-			'Invalid answer_id format. Please provide the value returned from the "get_session_updates" tool.',
+			'Invalid answer_id format. Please provide the value returned from the "get_session_updates" tool. If it came from there, it is too old to use: ask the Analytics Agent the question again and pass the new answer\'s `answer_id`.',
 		logNote: `Error creating dashboard: invalid answer_id in ${JSON.stringify(answers.map((a) => a.answer_id))}`,
 	};
 }
