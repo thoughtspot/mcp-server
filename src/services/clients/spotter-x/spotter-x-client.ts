@@ -5,6 +5,7 @@ import {
 	generateRequestId,
 } from "../../rest-utils";
 import {
+	type AnswerSessionIds,
 	type ClientContext,
 	type LiveboardContext,
 	ThoughtSpotApiError,
@@ -48,6 +49,9 @@ export async function createSpotterXConversation(
 			tenant_id: ctx.tenantId,
 			org_id: ctx.orgId,
 			saved: isSpotterChatHistoryEnabled,
+			// Keeps these chats out of the Spotter UI's chat lists, which filter by object
+			// type. They stay persisted and can still be fetched through the API
+			object_type: "mcp",
 			labels: { client: "mcp-server" },
 			settings_override: {
 				map: {
@@ -228,13 +232,13 @@ function remintErrorCode(body: string): string | undefined {
 }
 
 /*
- * Rebuild an expired SpotterX answer from its stored recipe (see fetchSpotterXAnswerRecipe).
+ * Rebuild a SpotterX answer from its stored recipe (see fetchSpotterXAnswerRecipe).
  * Re-runs the query and returns fresh session/generation ids.
  */
 export async function remintSpotterXAnswer(
 	ctx: ClientContext,
 	{ recipe }: { recipe: unknown },
-): Promise<{ sessionIdentifier: string; generationNumber: number }> {
+): Promise<AnswerSessionIds> {
 	const response = await fetchApi(ctx, "/conversation/v2/answer/remint", {
 		headers: {
 			"x-requested-by": "ThoughtSpot",

@@ -339,7 +339,7 @@ export const SendSessionMessageInputSchema = z.object({
 	message: z
 		.string()
 		.describe(
-			"A natural language analytical question or follow-up to send to the Analytics Agent.",
+			"A natural language message to send to the Analytics Agent: an analytical question, a follow-up, or a request to remember something for future sessions.",
 		),
 	additional_context: z
 		.string()
@@ -993,6 +993,24 @@ const GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION = {
 	},
 };
 
+/**
+ * The original `create_dashboard`: saves existing answers to a Liveboard. It predates SpotterViz, so
+ * it is also what orgs with SpotterViz turned off get in later versions.
+ */
+export const createDashboardLegacyToolDefinition = {
+	name: ToolName.CreateDashboard,
+	description:
+		"Create a dashboard from a list of answers, allowing the user to revisit the results later. You can use this if the user asks for a dashboard or liveboard, or asks to save the results from the analysis. This can be a useful way to save the results to revisit later, or present them to other users.",
+	inputSchema: z.toJSONSchema(CreateDashboardLegacyInputSchema),
+	outputSchema: z.toJSONSchema(CreateDashboardLegacyOutputSchema),
+	annotations: {
+		title: "Create Dashboard",
+		readOnlyHint: false,
+		destructiveHint: false,
+		openWorldHint: false,
+	},
+};
+
 export const toolDefinitionsV2 = [
 	{
 		name: ToolName.CheckConnectivity,
@@ -1052,7 +1070,7 @@ export const toolDefinitionsV2 = [
 	{
 		name: ToolName.SendSessionMessage,
 		description:
-			"Send a message to a session with the Analytics Agent. The Agent may take some time to think and generate a response, so the response will not be returned immediately. Instead, you can use the `get_session_updates` tool to query for the latest updates on the session. After the Agent finishes responding (when `get_session_updates` returns `is_done: true`), you can send another message to the same session to ask follow-up questions without creating a new session. Do not send a new message until the Agent has finished responding to the previous message (when `get_session_updates` returns `is_done: true`). If the user wants to create a dashboard, do not send a message with that request; instead use the `create_dashboard` tool.",
+			"Send a message to a session with the Analytics Agent. The Agent may take some time to think and generate a response, so the response will not be returned immediately. Instead, you can use the `get_session_updates` tool to query for the latest updates on the session. After the Agent finishes responding (when `get_session_updates` returns `is_done: true`), you can send another message to the same session to ask follow-up questions without creating a new session. Do not send a new message until the Agent has finished responding to the previous message (when `get_session_updates` returns `is_done: true`). The Analytics Agent has its own memory that persists across sessions. When the user wants something remembered for future analyses (such as a definition, a preference, a correction, or how a question was answered), send a message asking the Agent to remember it. This can be as simple as 'Remember this' to save what was just discussed, or more specific, such as 'Remember that revenue should always exclude refunds'. The Agent decides what to save and confirms it in its response. If the user wants to create a dashboard, do not send a message with that request; instead use the `create_dashboard` tool.",
 		inputSchema: z.toJSONSchema(SendSessionMessageInputSchema),
 		outputSchema: z.toJSONSchema(SendSessionMessageOutputSchema),
 		annotations: {
@@ -1073,19 +1091,7 @@ export const toolDefinitionsV2 = [
 		description: `${GET_SESSION_UPDATES_SHARED_TOOL_DEFINITION.description} The \`session_updates\` are returned in their raw and unmodified form. The shape of each update may be different, and there are no guarantees on what fields may be present. For \`answer\` updates, an \`answer_id\` field is added: pass it verbatim to the \`create_dashboard\` tool, or to \`get_data\` with \`object_type\` \`ANALYTICS_AGENT_ANSWER\`.`,
 		outputSchema: z.toJSONSchema(GetSessionUpdatesRawOutputSchema),
 	},
-	{
-		name: ToolName.CreateDashboard,
-		description:
-			"Create a dashboard from a list of answers, allowing the user to revisit the results later. You can use this if the user asks for a dashboard or liveboard, or asks to save the results from the analysis. This can be a useful way to save the results to revisit later, or present them to other users.",
-		inputSchema: z.toJSONSchema(CreateDashboardLegacyInputSchema),
-		outputSchema: z.toJSONSchema(CreateDashboardLegacyOutputSchema),
-		annotations: {
-			title: "Create Dashboard",
-			readOnlyHint: false,
-			destructiveHint: false,
-			openWorldHint: false,
-		},
-	},
+	createDashboardLegacyToolDefinition,
 	{
 		name: ToolName.ListOrgs,
 		description:
@@ -1327,11 +1333,32 @@ export const toolDefinitionsV5 = [
 	getDashboardStatusToolDefinition,
 ];
 
+/**
+ * What the dashboard tools can do for this caller: `designer` builds and edits with SpotterViz,
+ * `legacy` only saves existing answers to a new Liveboard, `none` offers nothing.
+ */
+export type DashboardToolMode = "designer" | "legacy" | "none";
+
+/** The dashboard tools each mode offers. */
+export const DASHBOARD_TOOLS_BY_MODE = {
+	designer: [
+		createDashboardToolDefinition,
+		modifyDashboardToolDefinition,
+		getDashboardStatusToolDefinition,
+	],
+	legacy: [createDashboardLegacyToolDefinition],
+	none: [],
+} satisfies Record<DashboardToolMode, { name: ToolName }[]>;
+
+/** Every dashboard tool, whatever the mode. */
+export const DASHBOARD_TOOL_NAMES: string[] =
+	DASHBOARD_TOOLS_BY_MODE.designer.map((tool) => tool.name);
+
 // SendSessionMessage has a slightly different contract for SpotterX
 export const sendSessionMessageToolDefinitionSpotterX = {
 	name: ToolName.SendSessionMessage,
 	description:
-		"Send a message to a session with the Analytics Agent. The Agent may take some time to think and generate a response, so the response will not be returned immediately. Instead, you can use the `get_session_updates` tool to query for the latest updates on the session. After the Agent finishes responding (when `get_session_updates` returns `is_done: true`), you can send another message to the same session to ask follow-up questions without creating a new session. Do not send a new message until the Agent has finished responding to the previous message (when `get_session_updates` returns `is_done: true`). You can also send a message in the context of a dashboard by providing `dashboard_id`, to ask questions about that dashboard or a visualization within it. If sending followup messages, include the same `dashboard_id` for subsequent requests. If the user wants to create a dashboard, do not send a message with that request; instead use the `create_dashboard` tool.",
+		"Send a message to a session with the Analytics Agent. The Agent may take some time to think and generate a response, so the response will not be returned immediately. Instead, you can use the `get_session_updates` tool to query for the latest updates on the session. After the Agent finishes responding (when `get_session_updates` returns `is_done: true`), you can send another message to the same session to ask follow-up questions without creating a new session. Do not send a new message until the Agent has finished responding to the previous message (when `get_session_updates` returns `is_done: true`). You can also send a message in the context of a dashboard by providing `dashboard_id`, to ask questions about that dashboard or a visualization within it. If sending followup messages, include the same `dashboard_id` for subsequent requests. The Analytics Agent has its own memory that persists across sessions. When the user wants something remembered for future analyses (such as a definition, a preference, a correction, or how a question was answered), send a message asking the Agent to remember it. This can be as simple as 'Remember this' to save what was just discussed, or more specific, such as 'Remember that revenue should always exclude refunds'. The Agent decides what to save and confirms it in its response. If the user wants to create a dashboard, do not send a message with that request; instead use the `create_dashboard` tool.",
 	inputSchema: z.toJSONSchema(SendSessionMessageSpotterXInputSchema),
 	outputSchema: z.toJSONSchema(SendSessionMessageOutputSchema),
 	annotations: {

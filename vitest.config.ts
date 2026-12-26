@@ -1,7 +1,10 @@
 import { defineWorkersConfig } from "@cloudflare/vitest-pool-workers/config";
+import { configDefaults } from "vitest/config";
 
 export default defineWorkersConfig({
     test: {
+        // Runs on Node via vitest.deploy.config.ts (npm run test:deploy).
+        exclude: [...configDefaults.exclude, "test/deploy/server.spec.ts"],
         setupFiles: ["./test/setup.ts"],
         deps: {
             optimizer: {

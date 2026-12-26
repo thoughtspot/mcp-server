@@ -130,6 +130,7 @@ describe("spotter-x-client", () => {
 				tenant_id: "tenant-1",
 				org_id: "42",
 				saved: false,
+				object_type: "mcp",
 				labels: { client: "mcp-server" },
 				settings_override: {
 					map: {

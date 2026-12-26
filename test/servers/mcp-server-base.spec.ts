@@ -333,6 +333,28 @@ describe("MCP Server Base", () => {
 			expect(server.getTrackers().size).toBe(1);
 		});
 
+		it("uses the session info passed to init() instead of fetching it", async () => {
+			const getSessionInfo = vi.fn();
+			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+				getSessionInfo,
+				searchMetadata: vi.fn().mockResolvedValue([]),
+				instanceUrl: "https://test.thoughtspot.cloud",
+			} as any);
+			const sessionInfo = makeSessionInfo({
+				userGUID: "passed-in-user",
+			}) as any;
+
+			const testServer = new TestMCPServer({ props: mockProps, env: mockEnv });
+			await testServer.init({ sessionInfo });
+
+			expect(getSessionInfo).not.toHaveBeenCalled();
+			expect(testServer.getSessionInfo()).toBe(sessionInfo);
+			expect(MixpanelTracker).toHaveBeenCalledWith(
+				sessionInfo,
+				mockProps.clientName,
+			);
+		});
+
 		it("should catch and log error if getSessionInfo throws", async () => {
 			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
 				getSessionInfo: vi

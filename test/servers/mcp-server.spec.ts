@@ -13,6 +13,7 @@ import {
 	SpotterResponseFormat,
 	ThoughtSpotApiError,
 } from "../../src/services/types";
+import { UPSTREAM_CALL_TIMEOUT_MS } from "../../src/spotterviz/timeouts";
 import { makeRequest } from "./helpers";
 
 // Mock the MixpanelTracker
@@ -47,6 +48,7 @@ describe("MCP Server", () => {
 					},
 					selfClusterName: "test-cluster",
 					selfClusterId: "test-cluster-123",
+					enableKaiosAgent: true,
 					enableSpotterDataSourceDiscovery: true,
 				},
 				userName: "test-user",
@@ -190,6 +192,44 @@ describe("MCP Server", () => {
 		});
 	});
 
+	// A server whose session reports these org settings and privileges.
+	async function serverWith(
+		configInfo: Record<string, unknown>,
+		privileges?: unknown,
+		props: Record<string, unknown> = {},
+	) {
+		vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+			getSessionInfo: vi.fn().mockResolvedValue({
+				clusterId: "test-cluster-123",
+				clusterName: "test-cluster",
+				releaseVersion: "10.13.0.cl-110",
+				userGUID: "test-user-123",
+				configInfo: {
+					mixpanelConfig: {
+						devSdkKey: "test-dev-token",
+						prodSdkKey: "test-prod-token",
+						production: false,
+					},
+					selfClusterName: "test-cluster",
+					selfClusterId: "test-cluster-123",
+					...configInfo,
+				},
+				userName: "test-user",
+				currentOrgId: "test-org",
+				privileges,
+			}),
+			searchMetadata: vi.fn().mockResolvedValue([]),
+			instanceUrl: "https://test.thoughtspot.cloud",
+		} as any);
+
+		const testServer = new MCPServer({
+			props: { ...mockProps, ...props },
+			env: {} as any,
+		});
+		await testServer.init();
+		return testServer;
+	}
+
 	describe("Initialization", () => {
 		it("should initialize successfully with valid props", async () => {
 			await expect(server.init()).resolves.not.toThrow();
@@ -213,6 +253,7 @@ describe("MCP Server", () => {
 						},
 						selfClusterName: "test-cluster",
 						selfClusterId: "test-cluster-123",
+						enableKaiosAgent: true,
 						enableSpotterDataSourceDiscovery: true,
 					},
 				}),
@@ -371,34 +412,10 @@ describe("MCP Server", () => {
 		});
 
 		it("should return 13 tools regardless of enableSpotterDataSourceDiscovery when using latest", async () => {
-			// Mock the ThoughtSpotClient constructor with enableSpotterDataSourceDiscovery set to false
-			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
-				getSessionInfo: vi.fn().mockResolvedValue({
-					clusterId: "test-cluster-123",
-					clusterName: "test-cluster",
-					releaseVersion: "10.13.0.cl-110",
-					userGUID: "test-user-123",
-					configInfo: {
-						mixpanelConfig: {
-							devSdkKey: "test-dev-token",
-							prodSdkKey: "test-prod-token",
-							production: false,
-						},
-						selfClusterName: "test-cluster",
-						selfClusterId: "test-cluster-123",
-						enableSpotterDataSourceDiscovery: false,
-					},
-					userName: "test-user",
-					currentOrgId: "test-org",
-					privileges: ["DATADOWNLOADING", "DATAMANAGEMENT"],
-				}),
-				searchMetadata: vi.fn().mockResolvedValue([]),
-				instanceUrl: "https://test.thoughtspot.cloud",
-			} as any);
-
-			// Create a new server instance to pick up the new mock
-			const testServer = new MCPServer({ props: mockProps, env: {} as any });
-			await testServer.init();
+			const testServer = await serverWith(
+				{ enableKaiosAgent: true, enableSpotterDataSourceDiscovery: false },
+				["DATADOWNLOADING", "DATAMANAGEMENT"],
+			);
 			const { listTools } = connect(testServer);
 
 			const result = await listTools();
@@ -537,36 +554,11 @@ describe("MCP Server", () => {
 			"finalize_model",
 		];
 
-		// A server whose session info reports exactly these privileges.
-		async function serverWithPrivileges(privileges: unknown) {
-			vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
-				getSessionInfo: vi.fn().mockResolvedValue({
-					clusterId: "test-cluster-123",
-					clusterName: "test-cluster",
-					releaseVersion: "10.13.0.cl-110",
-					userGUID: "test-user-123",
-					configInfo: {
-						mixpanelConfig: {
-							devSdkKey: "test-dev-token",
-							prodSdkKey: "test-prod-token",
-							production: false,
-						},
-						selfClusterName: "test-cluster",
-						selfClusterId: "test-cluster-123",
-						enableSpotterDataSourceDiscovery: true,
-					},
-					userName: "test-user",
-					currentOrgId: "test-org",
-					privileges,
-				}),
-				searchMetadata: vi.fn().mockResolvedValue([]),
-				instanceUrl: "https://test.thoughtspot.cloud",
-			} as any);
-
-			const testServer = new MCPServer({ props: mockProps, env: {} as any });
-			await testServer.init();
-			return testServer;
-		}
+		const serverWithPrivileges = (privileges: unknown) =>
+			serverWith(
+				{ enableKaiosAgent: true, enableSpotterDataSourceDiscovery: true },
+				privileges,
+			);
 
 		it("hides the model tools from a user who cannot manage data models", async () => {
 			const testServer = await serverWithPrivileges(["DATADOWNLOADING"]);
@@ -639,6 +631,218 @@ describe("MCP Server", () => {
 			expect(result.isError).toBe(true);
 			expect((result.content as any[])[0].text).toContain(
 				"should ask the user which",
+			);
+		});
+	});
+
+	describe("Dashboard tool gates (SpotterViz setting, Liveboard privilege)", () => {
+		const DASHBOARD_TOOLS = [
+			"create_dashboard",
+			"modify_dashboard",
+			"get_dashboard_status",
+		];
+
+		async function dashboardTools(testServer: MCPServer) {
+			const { listTools } = connect(testServer);
+			const tools = (await listTools()).tools ?? [];
+			return tools.filter((t) => DASHBOARD_TOOLS.includes(t.name));
+		}
+
+		it("offers the SpotterViz dashboard tools when SpotterViz is on", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+			const create = tools.find((t) => t.name === "create_dashboard");
+			expect((create?.inputSchema as any).properties).toHaveProperty(
+				"instructions",
+			);
+		});
+
+		it.each([
+			["off", { enableKaiosAgent: false }],
+			["missing", {}],
+		])(
+			"falls back to the answers-only create_dashboard when SpotterViz is %s",
+			async (_label, configInfo) => {
+				const tools = await dashboardTools(await serverWith(configInfo));
+
+				expect(tools.map((t) => t.name)).toEqual(["create_dashboard"]);
+				const props = (tools[0].inputSchema as any).properties;
+				expect(props).toHaveProperty("answers");
+				expect(props).not.toHaveProperty("instructions");
+				expect(props).not.toHaveProperty("task_id");
+			},
+		);
+
+		it.each(["modify_dashboard", "get_dashboard_status"])(
+			"rejects a %s call when SpotterViz is off",
+			async (toolName) => {
+				const testServer = await serverWith({ enableKaiosAgent: false });
+				const { callTool } = connect(testServer);
+
+				const result = await callTool(toolName, {
+					task_id: "task-1",
+					dashboard_id: "lb-1",
+					instructions: "add a chart",
+				});
+
+				expect(result.isError).toBe(true);
+				const text = (result.content as any[])[0].text;
+				expect(text).toContain("This tool is not available.");
+				// With SpotterViz off it is simply not a path; don't mention it.
+				expect(text).not.toMatch(/spotterviz/i);
+			},
+		);
+
+		it("hides all dashboard tools from a user without CAN_CREATE_LIVEBOARD under RBAC v2", async () => {
+			const tools = await dashboardTools(
+				await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					["DATADOWNLOADING"],
+				),
+			);
+
+			expect(tools).toEqual([]);
+		});
+
+		it.each(["CAN_CREATE_LIVEBOARD", "ADMINISTRATION"])(
+			"offers the dashboard tools under RBAC v2 to a user with %s",
+			async (privilege) => {
+				const tools = await dashboardTools(
+					await serverWith(
+						{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+						[privilege],
+					),
+				);
+
+				expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+			},
+		);
+
+		it("does not gate on the privilege when RBAC v2 is off", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }, []),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(DASHBOARD_TOOLS);
+		});
+
+		it("fails closed under RBAC v2 when the privilege list is not loaded", async () => {
+			const tools = await dashboardTools(
+				await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					null,
+				),
+			);
+
+			expect(tools).toEqual([]);
+		});
+
+		it.each([
+			["create_dashboard", { title: "Sales", answers: [] }],
+			[
+				"modify_dashboard",
+				{ dashboard_id: "lb-1", instructions: "add a chart" },
+			],
+			["get_dashboard_status", { task_id: "task-1" }],
+		])(
+			"rejects a %s call from a user without CAN_CREATE_LIVEBOARD",
+			async (toolName, args) => {
+				const testServer = await serverWith(
+					{ enableKaiosAgent: true, liveboardRBACPrivilegesV2Enabled: true },
+					[],
+				);
+				const { callTool } = connect(testServer);
+
+				const result = await callTool(toolName, args);
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toContain(
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
+				);
+			},
+		);
+
+		describe("when session info is unavailable", () => {
+			async function serverWithoutSession() {
+				vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue({
+					getSessionInfo: vi.fn().mockRejectedValue(new Error("unauthorized")),
+					instanceUrl: "https://test.thoughtspot.cloud",
+				} as any);
+				const testServer = new MCPServer({ props: mockProps, env: {} as any });
+				await testServer.init();
+				return testServer;
+			}
+
+			it("offers no dashboard tools", async () => {
+				expect(await dashboardTools(await serverWithoutSession())).toEqual([]);
+			});
+
+			it("rejects a create_dashboard call", async () => {
+				const { callTool } = connect(await serverWithoutSession());
+
+				const result = await callTool("create_dashboard", {
+					title: "Sales",
+					answers: [],
+					note_tile: "<p>Sales</p>",
+				});
+
+				expect(result.isError).toBe(true);
+				expect((result.content as any[])[0].text).toContain(
+					"You do not have access to create or edit Liveboards in ThoughtSpot.",
+				);
+			});
+		});
+
+		it.each([
+			[
+				"instructions only",
+				{ title: "Sales", instructions: "Sales by region" },
+				["answers", "note_tile"],
+			],
+			[
+				"a task_id",
+				{ task_id: "task-1", instructions: "go ahead" },
+				["title", "answers", "note_tile"],
+			],
+			["no note_tile", { title: "Sales", answers: [] }, ["note_tile"]],
+			["no title", { answers: [], note_tile: "<p>Sales</p>" }, ["title"]],
+			[
+				"malformed answers",
+				{ title: "Sales", answers: "answer-1", note_tile: "<p>Sales</p>" },
+				["answers"],
+			],
+		])(
+			"says what create_dashboard needs, and which fields were wrong, when SpotterViz is off (%s)",
+			async (_label, args, badFields) => {
+				const testServer = await serverWith({ enableKaiosAgent: false });
+				const { callTool } = connect(testServer);
+
+				const result = await callTool("create_dashboard", args);
+
+				expect(result.isError).toBe(true);
+				const text: string = (result.content as any[])[0].text;
+				expect(text).toContain("create_dashboard needs a `title`");
+				expect(text).not.toMatch(/spotterviz/i);
+				const problems = text.split("Problems found: ")[1].split("; ");
+				expect(problems.map((problem) => problem.split(":")[0]).sort()).toEqual(
+					[...badFields].sort(),
+				);
+			},
+		);
+
+		it("keeps the original create_dashboard on versions before the designer, with SpotterViz on", async () => {
+			const tools = await dashboardTools(
+				await serverWith({ enableKaiosAgent: true }, [], {
+					apiVersion: "2026-10-02",
+				}),
+			);
+
+			expect(tools.map((t) => t.name)).toEqual(["create_dashboard"]);
+			expect((tools[0].inputSchema as any).properties).not.toHaveProperty(
+				"instructions",
 			);
 		});
 	});
@@ -949,7 +1153,12 @@ describe("MCP Server", () => {
 	});
 
 	describe("Spotter answer data and iframe suppression URL flags", () => {
-		const answerId = JSON.stringify({ session_id: "session-9", gen_no: 3 });
+		const answerId = JSON.stringify({
+			session_id: "session-9",
+			gen_no: 3,
+			conversation_id: "conv-1",
+			message_id: "msg-1",
+		});
 		const embedUrl =
 			"https://test.thoughtspot.cloud/?tsmcp=true#/embed/conv-assist-answer?sessionId=session-9&genNo=3";
 
@@ -999,7 +1208,7 @@ describe("MCP Server", () => {
 			);
 		});
 
-		it("fetches a Spotter answer's rows through the CSV export", async () => {
+		it("regenerates a Spotter 3 answer and exports the new session's rows", async () => {
 			mockClient().exportAnswerReport.mockResolvedValueOnce({
 				text: vi.fn().mockResolvedValue("Region,Revenue\nEast,100\nWest,50\n"),
 			});
@@ -1013,9 +1222,14 @@ describe("MCP Server", () => {
 			});
 
 			expect(result.isError).toBeUndefined();
+			expect(mockClient().loadSpotter3Answer).toHaveBeenCalledWith({
+				conversationId: "conv-1",
+				messageId: "msg-1",
+			});
+			expect(mockClient().exportAnswerReport).toHaveBeenCalledTimes(1);
 			expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
-				session_identifier: "session-9",
-				generation_number: 3,
+				session_identifier: "session-fresh",
+				generation_number: 5,
 				file_format: "CSV",
 			});
 			expect(result.structuredContent).toEqual({
@@ -1029,80 +1243,53 @@ describe("MCP Server", () => {
 			});
 		});
 
-		it("returns an error for a malformed answer_id", async () => {
-			mockProps.suppressIframes = true;
+		it.each([
+			["malformed", "not-json"],
+			[
+				"issued without a conversation id",
+				JSON.stringify({ session_id: "session-9", gen_no: 3 }),
+			],
+		])("returns an error for an answer_id that is %s", async (_, objectId) => {
 			await server.init();
 			const { callTool } = connect(server);
 
 			const result = await callTool("get_data", {
-				object_id: "not-json",
-				object_type: "ANALYTICS_AGENT_ANSWER",
-			});
-
-			expect(result.isError).toBe(true);
-			expect((result.content as any[])[0].text).toMatch(/Invalid answer_id/);
-		});
-
-		it("returns a re-ask hint when the export fails", async () => {
-			mockClient().exportAnswerReport.mockRejectedValueOnce(
-				new Error("session expired"),
-			);
-			await server.init();
-			const { callTool } = connect(server);
-
-			const result = await callTool("get_data", {
-				object_id: answerId,
+				object_id: objectId,
 				object_type: "ANALYTICS_AGENT_ANSWER",
 			});
 
 			expect(result.isError).toBe(true);
 			expect((result.content as any[])[0].text).toMatch(
-				/session expired.*ask the Analytics Agent the question again/s,
+				/Invalid answer_id.*ask the Analytics Agent the question again/s,
 			);
+			expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
 		});
 
-		describe("expired answers", () => {
-			const reloadableAnswerId = JSON.stringify({
-				session_id: "session-9",
-				gen_no: 3,
-				conversation_id: "conv-1",
-				message_id: "msg-1",
-			});
-
-			it("loads the answer again through its conversation and retries the export", async () => {
-				mockClient()
-					.exportAnswerReport.mockRejectedValueOnce(
-						new ThoughtSpotApiError(400, "exportAnswerReport"),
-					)
-					.mockResolvedValueOnce({
-						text: vi.fn().mockResolvedValue("Region,Revenue\nEast,100\n"),
-					});
+		it.each([
+			["a 500", new ThoughtSpotApiError(500, "loadAgentConversationAnswer")],
+			["a 429", new ThoughtSpotApiError(429, "loadAgentConversationAnswer")],
+			["a network error", new TypeError("fetch failed")],
+		])(
+			"suggests trying again later, not re-asking, on %s",
+			async (_, error) => {
+				mockClient().loadSpotter3Answer.mockRejectedValueOnce(error);
 				await server.init();
 				const { callTool } = connect(server);
 
 				const result = await callTool("get_data", {
-					object_id: reloadableAnswerId,
+					object_id: answerId,
 					object_type: "ANALYTICS_AGENT_ANSWER",
 				});
 
-				expect(result.isError).toBeUndefined();
-				expect(mockClient().loadSpotter3Answer).toHaveBeenCalledWith({
-					conversationId: "conv-1",
-					messageId: "msg-1",
-				});
-				expect(mockClient().exportAnswerReport).toHaveBeenLastCalledWith({
-					session_identifier: "session-fresh",
-					generation_number: 5,
-					file_format: "CSV",
-				});
-				expect(result.structuredContent).toMatchObject({
-					data: [
-						{ columns: ["Region", "Revenue"], data_rows: [["East", "100"]] },
-					],
-				});
-			});
+				expect(result.isError).toBe(true);
+				const text = (result.content as any[])[0].text;
+				expect(text).toMatch(/Something went wrong, please try again later/);
+				expect(text).not.toMatch(/may have expired/);
+			},
+		);
 
-			it("does not reload when the export's CSV cannot be parsed", async () => {
+		describe("answers that cannot be fetched", () => {
+			it("reports a CSV that cannot be parsed without suggesting to re-ask", async () => {
 				mockClient().exportAnswerReport.mockResolvedValueOnce({
 					text: vi.fn().mockResolvedValue(""),
 				});
@@ -1110,36 +1297,19 @@ describe("MCP Server", () => {
 				const { callTool } = connect(server);
 
 				const result = await callTool("get_data", {
-					object_id: reloadableAnswerId,
+					object_id: answerId,
 					object_type: "ANALYTICS_AGENT_ANSWER",
 				});
 
 				expect(result.isError).toBe(true);
-				expect(mockClient().loadSpotter3Answer).not.toHaveBeenCalled();
 				const text = (result.content as any[])[0].text;
 				expect(text).toMatch(/Could not parse the answer's CSV export/);
 				expect(text).not.toMatch(/may have expired/);
 			});
 
-			it("does not reload on a permission error", async () => {
-				mockClient().exportAnswerReport.mockRejectedValueOnce(
-					new ThoughtSpotApiError(403, "exportAnswerReport"),
-				);
-				await server.init();
-				const { callTool } = connect(server);
-
-				const result = await callTool("get_data", {
-					object_id: reloadableAnswerId,
-					object_type: "ANALYTICS_AGENT_ANSWER",
-				});
-
-				expect(result.isError).toBe(true);
-				expect(mockClient().loadSpotter3Answer).not.toHaveBeenCalled();
-			});
-
-			it("cannot reload an answer_id without conversation ids", async () => {
-				mockClient().exportAnswerReport.mockRejectedValueOnce(
-					new ThoughtSpotApiError(400, "exportAnswerReport"),
+			it("prompts to reauthenticate when regenerating returns a 401", async () => {
+				mockClient().loadSpotter3Answer.mockRejectedValueOnce(
+					new ThoughtSpotApiError(401, "loadAgentConversationAnswer"),
 				);
 				await server.init();
 				const { callTool } = connect(server);
@@ -1150,39 +1320,37 @@ describe("MCP Server", () => {
 				});
 
 				expect(result.isError).toBe(true);
-				expect(mockClient().loadSpotter3Answer).not.toHaveBeenCalled();
-				expect((result.content as any[])[0].text).toMatch(
-					/ask the Analytics Agent the question again/,
-				);
+				expect((result.content as any[])[0].text).toMatch(/reauthenticate/);
+				expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
 			});
 
-			it("asks to re-ask when the conversation itself is gone", async () => {
-				mockClient().exportAnswerReport.mockRejectedValueOnce(
-					new ThoughtSpotApiError(400, "exportAnswerReport"),
-				);
+			it.each([
+				["conversation", 400],
+				["message", 422],
+			])("asks to re-ask when the %s is gone", async (_, status) => {
 				mockClient().loadSpotter3Answer.mockRejectedValueOnce(
-					new ThoughtSpotApiError(404, "loadAgentConversationAnswer"),
+					new ThoughtSpotApiError(status, "loadAgentConversationAnswer"),
 				);
 				await server.init();
 				const { callTool } = connect(server);
 
 				const result = await callTool("get_data", {
-					object_id: reloadableAnswerId,
+					object_id: answerId,
 					object_type: "ANALYTICS_AGENT_ANSWER",
 				});
 
 				expect(result.isError).toBe(true);
+				expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
 				expect((result.content as any[])[0].text).toMatch(
 					/conversation may have expired.*ask the Analytics Agent the question again/s,
 				);
 				const span = trace.getSpan(context.active()) as any;
 				expect(span.setAttributes).toHaveBeenCalledWith(
-					expect.objectContaining({ upstream_status: 404 }),
+					expect.objectContaining({ upstream_status: status }),
 				);
 				expect(span.setStatus).toHaveBeenCalledWith({
 					code: SpanStatusCode.ERROR,
-					message:
-						"get_data (ANALYTICS_AGENT_ANSWER) upstream error (status 404)",
+					message: `get_data (ANALYTICS_AGENT_ANSWER) upstream error (status ${status})`,
 				});
 			});
 
@@ -1193,14 +1361,10 @@ describe("MCP Server", () => {
 					conversation_id: "cx-conv-1",
 				});
 
-				it("remints the answer from its stored recipe and retries the export", async () => {
-					mockClient()
-						.exportAnswerReport.mockRejectedValueOnce(
-							new ThoughtSpotApiError(400, "exportAnswerReport"),
-						)
-						.mockResolvedValueOnce({
-							text: vi.fn().mockResolvedValue("Region,Revenue\nEast,100\n"),
-						});
+				it("remints the answer from its stored recipe and exports the new session's rows", async () => {
+					mockClient().exportAnswerReport.mockResolvedValueOnce({
+						text: vi.fn().mockResolvedValue("Region,Revenue\nEast,100\n"),
+					});
 					await server.init();
 					const { callTool } = connect(server);
 
@@ -1219,7 +1383,8 @@ describe("MCP Server", () => {
 					expect(mockClient().remintSpotterXAnswer).toHaveBeenCalledWith({
 						recipe: { recipe_version: "recipe.v1" },
 					});
-					expect(mockClient().exportAnswerReport).toHaveBeenLastCalledWith({
+					expect(mockClient().exportAnswerReport).toHaveBeenCalledTimes(1);
+					expect(mockClient().exportAnswerReport).toHaveBeenCalledWith({
 						session_identifier: "session-reminted",
 						generation_number: 7,
 						file_format: "CSV",
@@ -1232,9 +1397,6 @@ describe("MCP Server", () => {
 				});
 
 				it("asks to re-ask when the answer has no stored recipe", async () => {
-					mockClient().exportAnswerReport.mockRejectedValueOnce(
-						new ThoughtSpotApiError(400, "exportAnswerReport"),
-					);
 					mockClient().fetchSpotterXAnswerRecipe.mockRejectedValueOnce(
 						new ThoughtSpotApiError(404, "fetchSpotterXArtifact"),
 					);
@@ -1247,6 +1409,7 @@ describe("MCP Server", () => {
 					});
 
 					expect(result.isError).toBe(true);
+					expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
 					expect(mockClient().remintSpotterXAnswer).not.toHaveBeenCalled();
 					expect((result.content as any[])[0].text).toMatch(
 						/ask the Analytics Agent the question again/,
@@ -1254,9 +1417,6 @@ describe("MCP Server", () => {
 				});
 
 				it("says so when the user lost access to the data model", async () => {
-					mockClient().exportAnswerReport.mockRejectedValueOnce(
-						new ThoughtSpotApiError(400, "exportAnswerReport"),
-					);
 					mockClient().remintSpotterXAnswer.mockRejectedValueOnce(
 						new SpotterXAnswerAccessDeniedError(
 							400,
@@ -1272,6 +1432,7 @@ describe("MCP Server", () => {
 					});
 
 					expect(result.isError).toBe(true);
+					expect(mockClient().exportAnswerReport).not.toHaveBeenCalled();
 					const text = (result.content as any[])[0].text;
 					expect(text).toMatch(/no longer have access to the data model/);
 					expect(text).not.toMatch(/may have expired/);
@@ -1293,7 +1454,7 @@ describe("MCP Server", () => {
 
 			expect(result.isError).toBe(true);
 			const text = (result.content as any[])[0].text;
-			expect(text).toMatch(/permission to download/);
+			expect(text).toMatch(/permission to access/);
 			expect(text).not.toMatch(/may have expired/);
 		});
 
@@ -3444,14 +3605,44 @@ describe("MCP Server", () => {
 	describe("Create Dashboard Tool", () => {
 		const ANSWERS = [
 			{
-				answer_id: JSON.stringify({ session_id: "sess-123", gen_no: 1 }),
+				answer_id: JSON.stringify({
+					session_id: "sess-123",
+					gen_no: 1,
+					conversation_id: "conv-1",
+					message_id: "msg-1",
+				}),
 				title: "Total Revenue",
 			},
 			{
-				answer_id: JSON.stringify({ session_id: "sess-456", gen_no: 2 }),
+				answer_id: JSON.stringify({
+					session_id: "sess-456",
+					gen_no: 2,
+					conversation_id: "cx-conv-1",
+				}),
 				title: "Revenue by Region",
 			},
 		];
+		// ANSWERS (a Spotter 3 and a SpotterX one) with their regenerated sessions
+		const REGENERATED_ANSWERS = [
+			{
+				title: "Total Revenue",
+				session_identifier: "session-fresh",
+				generation_number: 5,
+			},
+			{
+				title: "Revenue by Region",
+				session_identifier: "session-reminted",
+				generation_number: 7,
+			},
+		];
+		const mockClient = () =>
+			new thoughtspotClient.ThoughtSpotClient({
+				instanceUrl: "https://test.thoughtspot.cloud",
+				token: "test-access-token",
+				tenantId: "",
+				orgId: "",
+				userId: "",
+			}) as any;
 
 		it("builds from answers, then organises, styles and saves by default", async () => {
 			const fetchTML = vi
@@ -3480,18 +3671,10 @@ describe("MCP Server", () => {
 					"https://test.thoughtspot.cloud/#/insights/pinboard/lb-9",
 			});
 			expect(result.structuredContent).not.toHaveProperty("link");
-			expect(fetchTML).toHaveBeenCalledWith("Revenue Dashboard", [
-				{
-					title: "Total Revenue",
-					session_identifier: "sess-123",
-					generation_number: 1,
-				},
-				{
-					title: "Revenue by Region",
-					session_identifier: "sess-456",
-					generation_number: 2,
-				},
-			]);
+			expect(fetchTML).toHaveBeenCalledWith(
+				"Revenue Dashboard",
+				REGENERATED_ANSWERS,
+			);
 			expect(service.createSession).toHaveBeenCalledWith(
 				expect.objectContaining({ existingLiveboardId: "lb-9" }),
 			);
@@ -3619,7 +3802,7 @@ describe("MCP Server", () => {
 			);
 		});
 
-		it("should return error when answer_id is missing session_id or gen_no", async () => {
+		it("should return error when answer_id is missing the ids to regenerate it", async () => {
 			await server.init();
 			const { callTool } = connect(server);
 
@@ -3634,6 +3817,89 @@ describe("MCP Server", () => {
 			expect((result.content as any[])[0].text).toContain(
 				"ERROR: Invalid answer_id format",
 			);
+		});
+
+		it.each([
+			[
+				"lost data model access",
+				new SpotterXAnswerAccessDeniedError(400, ""),
+				/"Revenue by Region".*no longer have access to the data model/,
+			],
+			[
+				"an expired login",
+				new ThoughtSpotApiError(401, "remintSpotterXAnswer"),
+				/"Revenue by Region".*reauthenticate/,
+			],
+			[
+				"a missing answer",
+				new ThoughtSpotApiError(404, "remintSpotterXAnswer"),
+				/"Revenue by Region".*ask the Analytics Agent the question again/,
+			],
+			[
+				"any other error",
+				new ThoughtSpotApiError(500, "remintSpotterXAnswer"),
+				/"Revenue by Region".*Something went wrong, please try again later/,
+			],
+		])(
+			"fails with a hint and creates no liveboard when regenerating an answer hits %s",
+			async (_, error, message) => {
+				const fetchTML = vi.spyOn(
+					ThoughtSpotService.prototype,
+					"fetchTMLAndCreateLiveboard",
+				);
+				mockClient().remintSpotterXAnswer.mockRejectedValueOnce(error);
+				const { service } = stubDashboardWork();
+				await server.init();
+				const { callTool } = connect(server);
+
+				const result: any = await callTool("create_dashboard", {
+					title: "Revenue Dashboard",
+					answers: ANSWERS,
+				});
+
+				expect(result.structuredContent).toMatchObject({
+					status: "failed",
+					message: expect.stringMatching(message),
+				});
+				expect(fetchTML).not.toHaveBeenCalled();
+				expect(service.openStream).not.toHaveBeenCalled();
+			},
+		);
+
+		it("creates no liveboard when the answers load after the time limit", async () => {
+			const fetchTML = vi.spyOn(
+				ThoughtSpotService.prototype,
+				"fetchTMLAndCreateLiveboard",
+			);
+			let finishLoading: (session: unknown) => void = () => {};
+			mockClient().loadSpotter3Answer.mockReturnValueOnce(
+				new Promise((resolve) => {
+					finishLoading = resolve;
+				}),
+			);
+			stubDashboardWork();
+			await server.init();
+			const { callTool } = connect(server);
+
+			vi.useFakeTimers();
+			try {
+				const pending = callTool("create_dashboard", {
+					title: "Revenue Dashboard",
+					answers: ANSWERS,
+				});
+				await vi.advanceTimersByTimeAsync(UPSTREAM_CALL_TIMEOUT_MS * 2);
+				const result: any = await pending;
+				expect(result.structuredContent).toMatchObject({
+					status: "failed",
+					message: expect.stringContaining("Loading the answers"),
+				});
+
+				finishLoading({ sessionIdentifier: "late", generationNumber: 1 });
+				await vi.advanceTimersByTimeAsync(1_000);
+				expect(fetchTML).not.toHaveBeenCalled();
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it("reports a failed status when the answers cannot be assembled", async () => {
@@ -3688,7 +3954,7 @@ describe("MCP Server", () => {
 				note_tile: "<p>Ignored now</p>",
 				answers: [
 					{
-						answer_id: JSON.stringify({ session_id: "s", gen_no: 1 }),
+						answer_id: ANSWERS[0].answer_id,
 						title: "A",
 					},
 				],
@@ -3696,7 +3962,7 @@ describe("MCP Server", () => {
 
 			expect(result.isError).toBeUndefined();
 			expect(spy).toHaveBeenCalledWith("Legacy Caller", [
-				{ title: "A", session_identifier: "s", generation_number: 1 },
+				{ ...REGENERATED_ANSWERS[0], title: "A" },
 			]);
 		});
 
@@ -3749,12 +4015,41 @@ describe("MCP Server", () => {
 				});
 				expect(fetchTML).toHaveBeenCalledWith(
 					"Revenue Dashboard",
-					expect.any(Array),
+					REGENERATED_ANSWERS,
 					"<h2>Revenue Analysis</h2>",
 				);
 				expect(service.createSession).not.toHaveBeenCalled();
 				expect(service.openStream).not.toHaveBeenCalled();
 			});
+
+			it.each([
+				[500, /could not load the answer "Total Revenue"/],
+				[401, /reauthenticate/],
+			])(
+				"creates no liveboard when regenerating fails with a %i",
+				async (status, message) => {
+					const fetchTML = vi.spyOn(
+						ThoughtSpotService.prototype,
+						"fetchTMLAndCreateLiveboard",
+					);
+					mockClient().loadSpotter3Answer.mockRejectedValueOnce(
+						new ThoughtSpotApiError(status, "loadAgentConversationAnswer"),
+					);
+					const legacy = legacyServer();
+					await legacy.init();
+					const { callTool } = connect(legacy);
+
+					const result = await callTool("create_dashboard", {
+						title: "Revenue Dashboard",
+						note_tile: "<p>Summary</p>",
+						answers: ANSWERS,
+					});
+
+					expect(result.isError).toBe(true);
+					expect((result.content as any[])[0].text).toMatch(message);
+					expect(fetchTML).not.toHaveBeenCalled();
+				},
+			);
 
 			it("returns an error when liveboard creation fails", async () => {
 				vi.spyOn(

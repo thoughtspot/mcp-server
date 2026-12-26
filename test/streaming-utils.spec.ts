@@ -383,7 +383,7 @@ describe("processSpotter3EventStream", () => {
 			storage.appendMessages,
 		);
 
-		const expectedIframeUrl = `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpMessageId=msg-1&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?sessionId=sess-1&genNo=42&acSessionId=txn-1&acGenNo=7`;
+		const expectedIframeUrl = `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpMessageId=msg-1&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpMessageId=msg-1&tsmcpCreatedAt=${NOW}&sessionId=sess-1&genNo=42&acSessionId=txn-1&acGenNo=7`;
 		expect(storage.appendMessagesAndRestartTtl).toHaveBeenCalledWith(CONV_ID, [
 			{
 				is_thinking: false,
@@ -425,7 +425,7 @@ describe("processSpotter3EventStream", () => {
 		);
 
 		// No item id, so no `tsmcpMessageId`
-		const expectedIframeUrl = `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?sessionId=sess-2&genNo=1&acSessionId=txn-2&acGenNo=2`;
+		const expectedIframeUrl = `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpCreatedAt=${NOW}&sessionId=sess-2&genNo=1&acSessionId=txn-2&acGenNo=2`;
 		expect(storage.appendMessagesAndRestartTtl).toHaveBeenCalledWith(CONV_ID, [
 			{
 				is_thinking: true,
@@ -1669,7 +1669,7 @@ describe("processSpotterXEventStream", () => {
 			answer_data_source_id: "worksheet-1",
 			answer_query: "top 10 [product] [sales]",
 			// SpotterX answers have no message id, so no `tsmcpMessageId`
-			iframe_url: `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?sessionId=session-1&genNo=1&acSessionId=transaction-1&acGenNo=2`,
+			iframe_url: `${INSTANCE_URL}/?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpCreatedAt=${NOW}#/embed/conv-assist-answer?tsmcp=true&tsmcpConvId=${CONV_ID}&tsmcpCreatedAt=${NOW}&sessionId=session-1&genNo=1&acSessionId=transaction-1&acGenNo=2`,
 		};
 
 		// Builds an SSE stream body from stream items, in the SpotterX envelope format
@@ -1886,6 +1886,40 @@ describe("processSpotterXEventStream", () => {
 					{ is_thinking: true, type: "step_notification", text: "get_memory" },
 				]);
 			});
+
+			it.each([
+				{
+					scenario: "title over name",
+					functionCall: { name: "Web_search_you-search", title: "Web Search" },
+					expected: "Web Search",
+				},
+				{
+					scenario: "title when name is absent",
+					functionCall: { title: "Web Search" },
+					expected: "Web Search",
+				},
+				{
+					scenario: "name when title is empty",
+					functionCall: { name: "Web_search_you-search", title: "" },
+					expected: "Web_search_you-search",
+				},
+			])(
+				"uses the $scenario as the step_notification text",
+				async ({ functionCall, expected }) => {
+					const storage = makeMockStorage();
+
+					await processSimplified(
+						sse(
+							withParts([{ function_call: { id: "call-1", ...functionCall } }]),
+						),
+						storage,
+					);
+
+					expect(storedMessages(storage)).toEqual([
+						{ is_thinking: true, type: "step_notification", text: expected },
+					]);
+				},
+			);
 
 			it("stores one step_notification per tool call ID, ignoring repeats and progress updates", async () => {
 				const storage = makeMockStorage();

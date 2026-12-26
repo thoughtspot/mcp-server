@@ -694,7 +694,7 @@ describe("thoughtspot-service", () => {
 					answer_title: "Revenue by Region",
 					answer_query: "revenue by region",
 					iframe_url:
-						"https://test.thoughtspot.com/?tsmcp=true&tsmcpConvId=conv-123&tsmcpCreatedAt=1764000000000#/embed/conv-assist-answer?sessionId=sess-abc&genNo=2&acSessionId=txn-xyz&acGenNo=1",
+						"https://test.thoughtspot.com/?tsmcp=true&tsmcpConvId=conv-123&tsmcpCreatedAt=1764000000000#/embed/conv-assist-answer?tsmcp=true&tsmcpConvId=conv-123&tsmcpCreatedAt=1764000000000&sessionId=sess-abc&genNo=2&acSessionId=txn-xyz&acGenNo=1",
 				},
 			]);
 			expect(appendStoredMessages).toHaveBeenLastCalledWith(
@@ -1359,18 +1359,15 @@ describe("thoughtspot-service", () => {
 			expect(withoutNote.layoutIds).toEqual(withoutNote.vizIds);
 		});
 
-		it("keeps ids and layout aligned when an answer's TML cannot be fetched", async () => {
-			// Previously ids were Viz_{idx+1} from the pre-filter index, so a dropped answer left
-			// a gap that the position-derived layout did not have.
+		it("creates no liveboard when any answer's TML cannot be exported", async () => {
+			const error = new Error("TML Error");
 			(mockClient as any).exportUnsavedAnswerTML = vi
 				.fn()
 				.mockResolvedValueOnce({ answer: { name: "ok" } })
-				.mockResolvedValueOnce(null);
-			mockClient.importMetadataTML = vi
-				.fn()
-				.mockResolvedValue([{ response: { header: { id_guid: "lb" } } }]);
+				.mockRejectedValueOnce(error);
+			mockClient.importMetadataTML = vi.fn();
 
-			await fetchTMLAndCreateLiveboard(
+			const result = await fetchTMLAndCreateLiveboard(
 				"T",
 				[
 					{ title: "A", session_identifier: "s1", generation_number: 1 },
@@ -1380,40 +1377,11 @@ describe("thoughtspot-service", () => {
 				mockClient,
 			);
 
-			const tml = JSON.parse(
-				(mockClient.importMetadataTML as any).mock.calls[0][0].metadata_tmls[0],
+			expect(result.error?.message).toBe(
+				'could not export the answer "B": TML Error',
 			);
-			expect(tml.liveboard.visualizations.map((v: any) => v.id)).toEqual([
-				"Viz_0",
-			]);
-			expect(
-				tml.liveboard.layout.tiles.map((t: any) => t.visualization_id),
-			).toEqual(["Viz_0"]);
-		});
-
-		it("should handle TML fetch errors", async () => {
-			const answers = [
-				{
-					question: "Question 1",
-					session_identifier: "session1",
-					generation_number: 1,
-				},
-			];
-
-			(mockClient as any).exportUnsavedAnswerTML = vi
-				.fn()
-				.mockRejectedValue(new Error("TML Error"));
-
-			const result = await fetchTMLAndCreateLiveboard(
-				"Test Liveboard",
-				answers,
-				"Test summary",
-				mockClient,
-			);
-
-			expect(result).toEqual({
-				error: expect.any(Error),
-			});
+			expect(result.error?.cause).toBe(error);
+			expect(mockClient.importMetadataTML).not.toHaveBeenCalled();
 		});
 	});
 
