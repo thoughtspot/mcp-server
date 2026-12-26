@@ -116,8 +116,9 @@ export function toHeader(
 		// is the fallback for unrecognized kinds.
 		type:
 			resolveResultTypeToCanonical(resultType) ??
-			result?.objectSecurityInfo?.objectType ??
-			resultType,
+			String(result?.objectSecurityInfo?.objectType ?? resultType)
+				.toUpperCase()
+				.replace(/\s+/g, "_"),
 		owner: header?.authorName ?? "",
 		description: header?.description || null,
 		tags,
@@ -144,8 +145,7 @@ export function toResult(header: SearchObjectHeader): SearchObjectResult {
 			? { visualization_id: header.visualization_id }
 			: {}),
 		title: header.name,
-		// Emit as an UPPER_SNAKE token, e.g. "Liveboard viz" -> "LIVEBOARD_VIZ".
-		type: header.type.toUpperCase().replace(/\s+/g, "_"),
+		type: header.type,
 		author_name: header.owner,
 		// Optional fields are omitted (not null) when absent.
 		...(header.description ? { description: header.description } : {}),

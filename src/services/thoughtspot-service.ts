@@ -23,6 +23,7 @@ import {
 } from "../streaming-utils";
 import { answerErrorHint } from "./answer-error-hint";
 import type { AnswerRegenerationIds, ParsedAnswer } from "./answer-id-utils";
+import { isAiDisabled } from "./clients/ai-answers";
 import { GET_DATA_DEFAULT_MAX_ROWS } from "./clients/get-data/get-data-client";
 import type { GetDataViz } from "./clients/get-data/get-data-types";
 import {
@@ -910,7 +911,7 @@ export class ThoughtSpotService {
 		const results = resp
 			// Tables can also be used for spotter now
 			//.filter(d => d.metadata_header.type === "WORKSHEET" || d.metadata_header.subType === "WORKSHEET")
-			.filter((d) => d.metadata_header.aiAnswerGenerationDisabled === false)
+			.filter((d) => !isAiDisabled(d.metadata_header))
 			.map((d) => ({
 				name: d.metadata_header.name,
 				id: d.metadata_header.id,
