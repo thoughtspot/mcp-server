@@ -91,6 +91,7 @@ import {
 	sendSessionMessageToolDefinitionSpotterX,
 } from "./tool-definitions";
 import { recordGetDataFailure } from "./upstream-error-utils";
+import { ON_USE_REFRESH_MIN_VALIDITY_MS } from "./user-token-store-server";
 import {
 	type VersionConfig,
 	resolveApiVersion,
@@ -101,6 +102,8 @@ export class MCPServer extends BaseMCPServer {
 	private activeOrgId: string | undefined;
 	private activeOrgToken: string | undefined;
 	private globalToken: string | undefined;
+	// Expiry (epoch ms) of globalToken, when known.
+	private globalTokenExpiresAt: number | undefined;
 	// False for pre-multi-org grants (no refresh token) — keeps old behavior until re-auth.
 	private grantHasRefreshToken = false;
 
@@ -267,12 +270,51 @@ export class MCPServer extends BaseMCPServer {
 		}
 	}
 
-	// Resolves the global cluster token: prefers a still-valid stored (keep-warm)
-	// token, else seeds the grant's access token and reconciles the DO. Sets and
-	// returns this.globalToken. Throws 401 when no valid token exists so callers
-	// never seed/mint/list with a dead token — no fallback to the frozen grant
-	// token is needed at the call sites.
+	// Resolves the global cluster token (see reconcileGlobalTokenWithStorage), then
+	// refreshes it on use when it is close to expiry, so a tool never starts with a
+	// token about to die. The DO's alarm normally refreshes well before this; this
+	// covers a late or failed alarm. Sets and returns this.globalToken; throws 401
+	// when no valid token exists.
 	private async initGlobalTokenAndReconcileWithStorage(): Promise<string> {
+		const token = await this.reconcileGlobalTokenWithStorage();
+		const expiresAt = this.globalTokenExpiresAt;
+		if (
+			typeof expiresAt !== "number" ||
+			expiresAt - Date.now() > ON_USE_REFRESH_MIN_VALIDITY_MS
+		) {
+			return token;
+		}
+		try {
+			const store = await this.getOrgStorageService();
+			const fresh = await store.ensureFreshGlobalToken(
+				ON_USE_REFRESH_MIN_VALIDITY_MS,
+			);
+			if (
+				fresh.globalToken &&
+				!MCPServer.isExpired(fresh.globalTokenExpiresAt)
+			) {
+				this.globalToken = fresh.globalToken;
+				this.globalTokenExpiresAt = fresh.globalTokenExpiresAt ?? undefined;
+				return fresh.globalToken;
+			}
+			console.error(
+				`[keepwarm-debug] userGUID=${this.sessionInfo?.userGUID ?? "unknown"} on-use refresh gave no usable token (outcome=${fresh.outcome}); keeping current token, expiresIn=${expiresAt - Date.now()}ms`,
+			);
+		} catch (error) {
+			console.error(
+				"[keepwarm-debug] on-use refresh failed; keeping current token:",
+				error instanceof Error ? error.message : String(error),
+			);
+		}
+		return token;
+	}
+
+	// Resolves the global cluster token: prefers a still-valid stored (keep-warm)
+	// token, else seeds the grant's access token and reconciles the DO. Sets
+	// this.globalToken and this.globalTokenExpiresAt. Throws 401 when no valid
+	// token exists so callers never seed/mint/list with a dead token — no fallback
+	// to the frozen grant token is needed at the call sites.
+	private async reconcileGlobalTokenWithStorage(): Promise<string> {
 		const store = await this.getOrgStorageService();
 		const {
 			accessToken,
@@ -290,6 +332,7 @@ export class MCPServer extends BaseMCPServer {
 
 		if (storedIsNewer) {
 			this.globalToken = storedToken;
+			this.globalTokenExpiresAt = existing.globalTokenExpiresAt ?? undefined;
 			return storedToken;
 		}
 
@@ -309,6 +352,10 @@ export class MCPServer extends BaseMCPServer {
 						: undefined,
 			});
 			this.globalToken = accessToken;
+			this.globalTokenExpiresAt =
+				typeof globalTokenExpiresAt === "number"
+					? globalTokenExpiresAt
+					: undefined;
 			return accessToken;
 		}
 
@@ -316,10 +363,15 @@ export class MCPServer extends BaseMCPServer {
 		// expired.
 		if (storedToken && !storedExpired) {
 			this.globalToken = storedToken;
+			this.globalTokenExpiresAt = existing.globalTokenExpiresAt ?? undefined;
 			return storedToken;
 		}
 		if (accessToken && !propsTokenExpired) {
 			this.globalToken = accessToken;
+			this.globalTokenExpiresAt =
+				typeof globalTokenExpiresAt === "number"
+					? globalTokenExpiresAt
+					: undefined;
 			return accessToken;
 		}
 
@@ -336,6 +388,7 @@ export class MCPServer extends BaseMCPServer {
 			} hasRefreshToken=${!!globalRefreshToken} now=${Date.now()}`,
 		);
 		this.globalToken = undefined;
+		this.globalTokenExpiresAt = undefined;
 		throw new ThoughtSpotApiError(
 			401,
 			"initGlobalTokenAndReconcileWithStorage",

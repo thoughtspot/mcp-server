@@ -1,5 +1,16 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { UserTokenStoreSQLite } from "../../src/servers/user-token-store-server";
+import {
+	MAX_REFRESH_LEAD_MS,
+	MIN_ALARM_DELAY_MS,
+	MIN_REFRESH_LEAD_MS,
+	RETRY_BASE_DELAY_MS,
+	RETRY_MAX_DELAY_MS,
+	UNKNOWN_EXPIRY_REFRESH_DELAY_MS,
+	UserTokenStoreSQLite,
+	jwtExpiryMs,
+	nextRefreshAt,
+	retryRefreshAt,
+} from "../../src/servers/user-token-store-server";
 
 // ---------------------------------------------------------------------------
 // Helpers (mirror the conversation-storage mock; this DO uses the same
@@ -72,6 +83,16 @@ function createServer(mock: ReturnType<typeof createMockStorage>) {
 		id: { toString: () => "test-do-id-000000" },
 	} as unknown as DurableObjectState;
 	return new UserTokenStoreSQLite(state, {} as Env);
+}
+
+// Unsigned JWT with the given payload (only the payload is ever read).
+function fakeJwt(payload: Record<string, unknown>): string {
+	const b64url = (v: unknown) =>
+		btoa(JSON.stringify(v))
+			.replace(/=+$/, "")
+			.replace(/\+/g, "-")
+			.replace(/\//g, "_");
+	return `${b64url({ alg: "none" })}.${b64url(payload)}.sig`;
 }
 
 function makeRequest(
@@ -175,8 +196,12 @@ describe("UserTokenStoreSQLite", () => {
 	});
 
 	describe("keep-warm token store", () => {
-		const ELEVEN_HOURS_MS = 11 * 60 * 60 * 1000;
+		const MIN_MS = 60 * 1000;
+		const TEN_MIN_MS = 10 * MIN_MS;
+		const HOUR_MS = 60 * MIN_MS;
 		const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+		// Tolerance for wall-clock drift between computing and asserting.
+		const SLACK_MS = 5_000;
 
 		function seedBody(overrides: Record<string, unknown> = {}) {
 			return {
@@ -187,16 +212,43 @@ describe("UserTokenStoreSQLite", () => {
 			};
 		}
 
-		it("seeds the store and arms an ~11h refresh alarm", async () => {
+		it("seeds a 10-minute token and arms the alarm ~3 min before its expiry", async () => {
 			const before = Date.now();
 			const res = await server.fetch(
-				makeRequest("POST", "global-token-data", seedBody()),
+				makeRequest(
+					"POST",
+					"global-token-data",
+					seedBody({ globalTokenExpiresAt: before + TEN_MIN_MS }),
+				),
 			);
 			expect(res.status).toBe(200);
-			expect(mock.alarm).not.toBeNull();
 			const delay = (mock.alarm as number) - before;
-			expect(delay).toBeGreaterThan(ELEVEN_HOURS_MS - 60_000);
-			expect(delay).toBeLessThan(ELEVEN_HOURS_MS + 60_000);
+			expect(delay).toBeGreaterThan(7 * MIN_MS - SLACK_MS);
+			expect(delay).toBeLessThanOrEqual(7 * MIN_MS + SLACK_MS);
+		});
+
+		it("seeds a 24-hour token and arms the alarm 2 h before its expiry", async () => {
+			const before = Date.now();
+			await server.fetch(
+				makeRequest(
+					"POST",
+					"global-token-data",
+					seedBody({ globalTokenExpiresAt: before + 24 * HOUR_MS }),
+				),
+			);
+			const delay = (mock.alarm as number) - before;
+			expect(delay).toBeGreaterThan(22 * HOUR_MS - SLACK_MS);
+			expect(delay).toBeLessThanOrEqual(22 * HOUR_MS + SLACK_MS);
+		});
+
+		it("seeds a token with no known expiry and refreshes it in ~5 min to learn it", async () => {
+			const before = Date.now();
+			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
+			const delay = (mock.alarm as number) - before;
+			expect(delay).toBeGreaterThan(UNKNOWN_EXPIRY_REFRESH_DELAY_MS - SLACK_MS);
+			expect(delay).toBeLessThanOrEqual(
+				UNKNOWN_EXPIRY_REFRESH_DELAY_MS + SLACK_MS,
+			);
 		});
 
 		it("stamps lastSeenAt on first seed but preserves it on re-seeds", async () => {
@@ -213,49 +265,70 @@ describe("UserTokenStoreSQLite", () => {
 			expect(after2.lastSeenAt).toBe(first);
 		});
 
-		it("refreshes the token and re-arms ~11h on success", async () => {
-			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
+		it("refreshes the token and re-arms from the NEW token's expiry", async () => {
+			await server.fetch(
+				makeRequest(
+					"POST",
+					"global-token-data",
+					seedBody({ globalTokenExpiresAt: Date.now() + 3 * MIN_MS }),
+				),
+			);
+			const newExpiry = Date.now() + TEN_MIN_MS;
 			const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
 				new Response(
 					JSON.stringify({
 						token: "access-2",
-						globalRefreshToken: "refresh-1",
+						refreshToken: "refresh-2",
+						tokenExpiryDuration: newExpiry,
 					}),
 					{ status: 200 },
 				),
 			);
-			const before = Date.now();
 			await server.alarm();
 			fetchSpy.mockRestore();
 
 			const stored = mock.store.get("global-token-details") as {
 				globalToken: string;
+				globalRefreshToken: string;
+				globalTokenExpiresAt: number;
 			};
 			expect(stored.globalToken).toBe("access-2");
-			const delay = (mock.alarm as number) - before;
-			expect(delay).toBeGreaterThan(ELEVEN_HOURS_MS - 60_000);
-			expect(delay).toBeLessThan(ELEVEN_HOURS_MS + 60_000);
+			expect(stored.globalRefreshToken).toBe("refresh-2");
+			expect(stored.globalTokenExpiresAt).toBe(newExpiry);
+			expect(mock.alarm).toBe(newExpiry - MIN_REFRESH_LEAD_MS);
 		});
 
-		it("re-arms (does NOT stop) when a refresh fails, leaving the old token", async () => {
-			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
+		it("retries with backoff (does NOT stop) when a refresh fails, leaving the old token", async () => {
+			await server.fetch(
+				makeRequest(
+					"POST",
+					"global-token-data",
+					seedBody({ globalTokenExpiresAt: Date.now() + HOUR_MS }),
+				),
+			);
 			const fetchSpy = vi
 				.spyOn(globalThis, "fetch")
 				.mockResolvedValue(new Response("nope", { status: 503 }));
-			const before = Date.now();
+			let before = Date.now();
 			await server.alarm();
-			fetchSpy.mockRestore();
-
-			// Old token kept (reads still work), and the alarm is re-armed for ~11h
-			// so the next regular tick (<24h) retries.
+			// Old token kept (reads still work); first retry in ~30 s.
 			const stored = mock.store.get("global-token-details") as {
 				globalToken: string;
+				consecutiveRefreshFailures: number;
 			};
 			expect(stored.globalToken).toBe("access-1");
-			expect(mock.alarm).not.toBeNull();
-			const delay = (mock.alarm as number) - before;
-			expect(delay).toBeGreaterThan(ELEVEN_HOURS_MS - 60_000);
-			expect(delay).toBeLessThan(ELEVEN_HOURS_MS + 60_000);
+			expect(stored.consecutiveRefreshFailures).toBe(1);
+			let delay = (mock.alarm as number) - before;
+			expect(delay).toBeGreaterThanOrEqual(RETRY_BASE_DELAY_MS - SLACK_MS);
+			expect(delay).toBeLessThanOrEqual(RETRY_BASE_DELAY_MS + SLACK_MS);
+
+			// Second failure doubles the delay.
+			before = Date.now();
+			await server.alarm();
+			fetchSpy.mockRestore();
+			delay = (mock.alarm as number) - before;
+			expect(delay).toBeGreaterThanOrEqual(2 * RETRY_BASE_DELAY_MS - SLACK_MS);
+			expect(delay).toBeLessThanOrEqual(2 * RETRY_BASE_DELAY_MS + SLACK_MS);
 		});
 
 		it("abandons the session (deletes token + active-org, no re-arm) after 14 idle days", async () => {
@@ -420,22 +493,20 @@ describe("UserTokenStoreSQLite", () => {
 			expect(after.lastSeenAt).toBe(seen); // activity tracking survives refresh
 		});
 
-		it("keeps the prior globalTokenExpiresAt when the refresh response omits one", async () => {
-			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
-			const priorExpiry = Date.now() + 24 * 60 * 60 * 1000;
-			const stored = mock.store.get("global-token-details") as Record<
-				string,
-				unknown
-			>;
-			mock.store.set("global-token-details", {
-				...stored,
-				globalTokenExpiresAt: priorExpiry,
-			});
-			// Refresh response has a token but NO tokenExpiryDuration.
+		it("reads the new expiry from the JWT when the refresh response omits it", async () => {
+			await server.fetch(
+				makeRequest(
+					"POST",
+					"global-token-data",
+					seedBody({ globalTokenExpiresAt: Date.now() + 2 * MIN_MS }),
+				),
+			);
+			const expSec = Math.floor((Date.now() + TEN_MIN_MS) / 1000);
+			const jwt = fakeJwt({ exp: expSec });
 			const fetchSpy = vi
 				.spyOn(globalThis, "fetch")
 				.mockResolvedValue(
-					new Response(JSON.stringify({ token: "access-2" }), { status: 200 }),
+					new Response(JSON.stringify({ token: jwt }), { status: 200 }),
 				);
 
 			await server.alarm();
@@ -445,10 +516,39 @@ describe("UserTokenStoreSQLite", () => {
 				globalToken: string;
 				globalTokenExpiresAt?: number;
 			};
+			expect(after.globalToken).toBe(jwt);
+			expect(after.globalTokenExpiresAt).toBe(expSec * 1000);
+			expect(mock.alarm).toBe(expSec * 1000 - MIN_REFRESH_LEAD_MS);
+		});
+
+		it("never keeps the OLD token's expiry (that would re-fire the alarm at once)", async () => {
+			const oldExpiry = Date.now() + 2 * MIN_MS;
+			await server.fetch(
+				makeRequest(
+					"POST",
+					"global-token-data",
+					seedBody({ globalTokenExpiresAt: oldExpiry }),
+				),
+			);
+			// Response has a non-JWT token and NO tokenExpiryDuration.
+			const fetchSpy = vi
+				.spyOn(globalThis, "fetch")
+				.mockResolvedValue(
+					new Response(JSON.stringify({ token: "access-2" }), { status: 200 }),
+				);
+			const before = Date.now();
+			await server.alarm();
+			fetchSpy.mockRestore();
+
+			const after = mock.store.get("global-token-details") as {
+				globalToken: string;
+				globalTokenExpiresAt?: number;
+			};
 			expect(after.globalToken).toBe("access-2");
-			// Expiry tracking preserved (not dropped to undefined), so reconnect
-			// self-heal still works.
-			expect(after.globalTokenExpiresAt).toBe(priorExpiry);
+			expect(after.globalTokenExpiresAt).toBeUndefined();
+			// Unknown expiry: refresh again in ~5 min, not straight away.
+			const delay = (mock.alarm as number) - before;
+			expect(delay).toBeGreaterThan(UNKNOWN_EXPIRY_REFRESH_DELAY_MS - SLACK_MS);
 		});
 
 		it("seeding twice does not stack alarms (idempotent arm)", async () => {
@@ -458,6 +558,10 @@ describe("UserTokenStoreSQLite", () => {
 			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
 			expect(mock.storage.setAlarm).not.toHaveBeenCalled();
 		});
+
+		// Pretend the stored org token was minted this long ago.
+		const backdateOrgMint = (ageMs: number) =>
+			mock.store.set("active-org-token-minted-at", Date.now() - ageMs);
 
 		// Route a keep-warm fetch by URL: the org-token mint hits auth/token/fetch,
 		// everything else is the global gettoken?refresh refresh.
@@ -488,6 +592,7 @@ describe("UserTokenStoreSQLite", () => {
 					activeOrgToken: "org-1",
 				}),
 			);
+			backdateOrgMint(13 * HOUR_MS);
 			const spy = routeKeepWarm({
 				global: new Response(JSON.stringify({ token: "access-2" }), {
 					status: 200,
@@ -550,6 +655,7 @@ describe("UserTokenStoreSQLite", () => {
 					activeOrgToken: "org-1",
 				}),
 			);
+			backdateOrgMint(13 * HOUR_MS);
 			// Global refresh succeeds; the org mint returns 200 with an empty body
 			// (no token) — the re-mint must fail gracefully and leave the old token.
 			const spy = vi
@@ -582,6 +688,7 @@ describe("UserTokenStoreSQLite", () => {
 					activeOrgToken: "org-1",
 				}),
 			);
+			backdateOrgMint(13 * HOUR_MS);
 			const spy = routeKeepWarm({
 				global: new Response(JSON.stringify({ token: "access-2" }), {
 					status: 200,
@@ -591,8 +698,8 @@ describe("UserTokenStoreSQLite", () => {
 			await server.alarm();
 
 			// Global refresh still committed; the existing org token is left intact
-			// (the next 11h alarm retries the mint — no reactive re-mint path); the
-			// active org is unchanged and the alarm is re-armed.
+			// (the next refresh retries the mint); the active org is unchanged and
+			// the alarm is re-armed.
 			expect(
 				(mock.store.get("global-token-details") as { globalToken: string })
 					.globalToken,
@@ -601,6 +708,303 @@ describe("UserTokenStoreSQLite", () => {
 			expect(mock.store.get("active-org-id")).toBe("101");
 			expect(mock.alarm).not.toBeNull();
 			spy.mockRestore();
+		});
+
+		it("stops (no cluster call, alarm cleared) when the token has already expired", async () => {
+			await server.fetch(
+				makeRequest(
+					"POST",
+					"global-token-data",
+					seedBody({ globalTokenExpiresAt: Date.now() - 1000 }),
+				),
+			);
+			const fetchSpy = vi.spyOn(globalThis, "fetch");
+			await server.alarm();
+			expect(fetchSpy).not.toHaveBeenCalled();
+			expect(mock.alarm).toBeNull();
+			// Kept for the reconnect path to inspect; it is never sent upstream.
+			expect(mock.store.has("global-token-details")).toBe(true);
+			fetchSpy.mockRestore();
+		});
+
+		it("stops keep-warm when the cluster rejects the refresh (401), keeping the token", async () => {
+			await server.fetch(
+				makeRequest(
+					"POST",
+					"global-token-data",
+					seedBody({ globalTokenExpiresAt: Date.now() + 2 * MIN_MS }),
+				),
+			);
+			const fetchSpy = vi
+				.spyOn(globalThis, "fetch")
+				.mockResolvedValue(new Response("revoked", { status: 401 }));
+			await server.alarm();
+			fetchSpy.mockRestore();
+			expect(mock.alarm).toBeNull();
+			const stored = mock.store.get("global-token-details") as {
+				globalToken: string;
+				consecutiveRefreshFailures: number;
+			};
+			expect(stored.globalToken).toBe("access-1");
+			expect(stored.consecutiveRefreshFailures).toBe(1);
+		});
+
+		it("stamps the org token's mint time when it is stored", async () => {
+			const before = Date.now();
+			await server.fetch(
+				makeRequest("POST", "active-org-id-and-token", {
+					activeOrgId: "101",
+					activeOrgToken: "org-1",
+				}),
+			);
+			expect(
+				mock.store.get("active-org-token-minted-at") as number,
+			).toBeGreaterThanOrEqual(before);
+		});
+
+		it("does NOT re-mint an org token that is under half its life", async () => {
+			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
+			await server.fetch(
+				makeRequest("POST", "active-org-id-and-token", {
+					activeOrgId: "101",
+					activeOrgToken: "org-1",
+				}),
+			);
+			backdateOrgMint(HOUR_MS);
+			const spy = routeKeepWarm({
+				global: new Response(JSON.stringify({ token: "access-2" }), {
+					status: 200,
+				}),
+			});
+			await server.alarm();
+			const minted = spy.mock.calls.some((c) =>
+				String(c[0]).includes("auth/token/fetch"),
+			);
+			expect(minted).toBe(false);
+			expect(mock.store.get("active-org-token")).toBe("org-1");
+			spy.mockRestore();
+		});
+
+		it("re-mints an org token stored before mint times were recorded", async () => {
+			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
+			mock.store.set("active-org-id", "101");
+			mock.store.set("active-org-token", "org-legacy");
+			const spy = routeKeepWarm({
+				global: new Response(JSON.stringify({ token: "access-2" }), {
+					status: 200,
+				}),
+				orgToken: "org-2",
+			});
+			await server.alarm();
+			expect(mock.store.get("active-org-token")).toBe("org-2");
+			expect(typeof mock.store.get("active-org-token-minted-at")).toBe(
+				"number",
+			);
+			spy.mockRestore();
+		});
+
+		describe("on-use refresh (POST /ensure-fresh)", () => {
+			const ensureFresh = async (minValidityMs = 2 * MIN_MS) =>
+				(await (
+					await server.fetch(
+						makeRequest("POST", "ensure-fresh", { minValidityMs }),
+					)
+				).json()) as {
+					globalToken: string | null;
+					globalTokenExpiresAt: number | null;
+					outcome: string;
+				};
+
+			const refreshResponse = (expiresAt: number) =>
+				new Response(
+					JSON.stringify({ token: "access-2", tokenExpiryDuration: expiresAt }),
+					{ status: 200 },
+				);
+
+			it("returns the stored token without refreshing when enough life is left", async () => {
+				const expiresAt = Date.now() + 5 * MIN_MS;
+				await server.fetch(
+					makeRequest(
+						"POST",
+						"global-token-data",
+						seedBody({ globalTokenExpiresAt: expiresAt }),
+					),
+				);
+				const fetchSpy = vi.spyOn(globalThis, "fetch");
+				const res = await ensureFresh();
+				expect(fetchSpy).not.toHaveBeenCalled();
+				expect(res).toEqual({
+					globalToken: "access-1",
+					globalTokenExpiresAt: expiresAt,
+					outcome: "fresh",
+				});
+				fetchSpy.mockRestore();
+			});
+
+			it("refreshes and returns the new token when less than minValidityMs is left", async () => {
+				await server.fetch(
+					makeRequest(
+						"POST",
+						"global-token-data",
+						seedBody({ globalTokenExpiresAt: Date.now() + MIN_MS }),
+					),
+				);
+				const newExpiry = Date.now() + TEN_MIN_MS;
+				const fetchSpy = vi
+					.spyOn(globalThis, "fetch")
+					.mockResolvedValue(refreshResponse(newExpiry));
+				const res = await ensureFresh();
+				fetchSpy.mockRestore();
+				expect(res).toEqual({
+					globalToken: "access-2",
+					globalTokenExpiresAt: newExpiry,
+					outcome: "refreshed",
+				});
+				expect(mock.alarm).toBe(newExpiry - MIN_REFRESH_LEAD_MS);
+			});
+
+			it("concurrent tool calls and the alarm share ONE refresh", async () => {
+				await server.fetch(
+					makeRequest(
+						"POST",
+						"global-token-data",
+						seedBody({ globalTokenExpiresAt: Date.now() + MIN_MS }),
+					),
+				);
+				let release!: (r: Response) => void;
+				const pending = new Promise<Response>((resolve) => {
+					release = resolve;
+				});
+				const fetchSpy = vi
+					.spyOn(globalThis, "fetch")
+					.mockImplementation(() => pending);
+				const calls = Promise.all([
+					ensureFresh(),
+					ensureFresh(),
+					server.alarm(),
+				]);
+				// Let all three reach the in-flight refresh before it completes.
+				await new Promise((r) => setTimeout(r, 0));
+				release(refreshResponse(Date.now() + TEN_MIN_MS));
+				const [a, b] = await calls;
+				expect(fetchSpy).toHaveBeenCalledTimes(1);
+				expect(a.globalToken).toBe("access-2");
+				expect(b.globalToken).toBe("access-2");
+				fetchSpy.mockRestore();
+			});
+
+			it("leaves a token with unknown expiry to the alarm", async () => {
+				await server.fetch(
+					makeRequest("POST", "global-token-data", seedBody()),
+				);
+				const fetchSpy = vi.spyOn(globalThis, "fetch");
+				const res = await ensureFresh();
+				expect(fetchSpy).not.toHaveBeenCalled();
+				expect(res.outcome).toBe("fresh");
+				fetchSpy.mockRestore();
+			});
+
+			it("reports an expired token without calling the cluster", async () => {
+				await server.fetch(
+					makeRequest(
+						"POST",
+						"global-token-data",
+						seedBody({ globalTokenExpiresAt: Date.now() - 1000 }),
+					),
+				);
+				const fetchSpy = vi.spyOn(globalThis, "fetch");
+				const res = await ensureFresh();
+				expect(fetchSpy).not.toHaveBeenCalled();
+				expect(res.outcome).toBe("expired");
+				fetchSpy.mockRestore();
+			});
+
+			it("returns the still-valid old token when the refresh fails transiently", async () => {
+				await server.fetch(
+					makeRequest(
+						"POST",
+						"global-token-data",
+						seedBody({ globalTokenExpiresAt: Date.now() + MIN_MS }),
+					),
+				);
+				const fetchSpy = vi
+					.spyOn(globalThis, "fetch")
+					.mockResolvedValue(new Response("busy", { status: 503 }));
+				const res = await ensureFresh();
+				fetchSpy.mockRestore();
+				expect(res.globalToken).toBe("access-1");
+				expect(res.outcome).toBe("failed");
+				expect(mock.alarm).not.toBeNull();
+			});
+
+			it("returns absent when no token is stored", async () => {
+				const res = await ensureFresh();
+				expect(res).toEqual({
+					globalToken: null,
+					globalTokenExpiresAt: null,
+					outcome: "absent",
+				});
+			});
+		});
+	});
+
+	describe("refresh scheduling", () => {
+		const now = 1_800_000_000_000;
+		const MIN_MS = 60 * 1000;
+		const HOUR_MS = 60 * MIN_MS;
+
+		it("refreshes a 10-minute token 3 min before expiry (the minimum lead)", () => {
+			expect(nextRefreshAt(now + 10 * MIN_MS, now)).toBe(now + 7 * MIN_MS);
+		});
+
+		it("refreshes a 1-hour token 30% before expiry", () => {
+			expect(nextRefreshAt(now + HOUR_MS, now)).toBe(now + 42 * MIN_MS);
+		});
+
+		it("refreshes a 24-hour token 2 h before expiry (the maximum lead)", () => {
+			expect(nextRefreshAt(now + 24 * HOUR_MS, now)).toBe(
+				now + 24 * HOUR_MS - MAX_REFRESH_LEAD_MS,
+			);
+		});
+
+		it("never schedules sooner than the minimum delay, even inside the lead", () => {
+			expect(nextRefreshAt(now + MIN_MS, now)).toBe(now + MIN_ALARM_DELAY_MS);
+			expect(nextRefreshAt(now - MIN_MS, now)).toBe(now + MIN_ALARM_DELAY_MS);
+		});
+
+		it("refreshes soon when the expiry is unknown", () => {
+			expect(nextRefreshAt(undefined, now)).toBe(
+				now + UNKNOWN_EXPIRY_REFRESH_DELAY_MS,
+			);
+		});
+
+		it("backs off retries 30 s, 60 s, 120 s... capped at 15 min", () => {
+			const far = now + 24 * HOUR_MS;
+			expect(retryRefreshAt(1, far, now)).toBe(now + RETRY_BASE_DELAY_MS);
+			expect(retryRefreshAt(2, far, now)).toBe(now + 2 * RETRY_BASE_DELAY_MS);
+			expect(retryRefreshAt(3, far, now)).toBe(now + 4 * RETRY_BASE_DELAY_MS);
+			expect(retryRefreshAt(20, far, now)).toBe(now + RETRY_MAX_DELAY_MS);
+		});
+
+		it("retries just before expiry rather than after it", () => {
+			const expiresAt = now + 2 * MIN_MS;
+			expect(retryRefreshAt(5, expiresAt, now)).toBe(
+				expiresAt - MIN_ALARM_DELAY_MS,
+			);
+			// With too little time left, the floor wins; that alarm then finds the
+			// token expired and stops.
+			expect(retryRefreshAt(1, now + 5_000, now)).toBe(
+				now + MIN_ALARM_DELAY_MS,
+			);
+		});
+
+		it("reads exp from a JWT and ignores anything else", () => {
+			expect(jwtExpiryMs(fakeJwt({ exp: 1_800_000_600 }))).toBe(
+				1_800_000_600_000,
+			);
+			expect(jwtExpiryMs(fakeJwt({ sub: "u" }))).toBeUndefined();
+			expect(jwtExpiryMs("opaque-ts-token")).toBeUndefined();
+			expect(jwtExpiryMs("a.not-base64-json!.c")).toBeUndefined();
 		});
 	});
 });

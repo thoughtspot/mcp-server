@@ -26,6 +26,7 @@ function makeStorageNamespace(
 	store: Map<string, { activeOrgId?: string; orgToken?: string }>,
 	tokenStore?: Map<string, any>,
 	touchLog?: string[],
+	ensureFresh?: (name: string, minValidityMs: number) => Response,
 ) {
 	return {
 		idFromName: (name: string) => ({ name }),
@@ -84,6 +85,12 @@ function makeStorageNamespace(
 				if (op === "last-seen" && init?.method === "POST") {
 					touchLog?.push(id.name);
 					return Response.json({ ok: true });
+				}
+				if (op === "ensure-fresh" && init?.method === "POST" && ensureFresh) {
+					const body = JSON.parse(String(init?.body)) as {
+						minValidityMs: number;
+					};
+					return ensureFresh(id.name, body.minValidityMs);
 				}
 				return new Response("Not Found", { status: 404 });
 			},
@@ -170,6 +177,7 @@ function makeServer(opts: {
 	noRefreshToken?: boolean;
 	accessToken?: string;
 	globalTokenExpiresAt?: number;
+	ensureFresh?: (name: string, minValidityMs: number) => Response;
 }) {
 	vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue(
 		makeClientMock(opts),
@@ -181,7 +189,12 @@ function makeServer(opts: {
 	// The token/org methods now route to USER_TOKEN_OBJECT; conversation methods
 	// to CONVERSATION_STORAGE_OBJECT. The fake namespace dispatches by path, so a
 	// single shared instance backs both bindings in tests.
-	const namespace = makeStorageNamespace(store, tokenStore, opts.touchLog);
+	const namespace = makeStorageNamespace(
+		store,
+		tokenStore,
+		opts.touchLog,
+		opts.ensureFresh,
+	);
 	const env = {
 		CONVERSATION_STORAGE_OBJECT: namespace,
 		USER_TOKEN_OBJECT: namespace,
@@ -1457,6 +1470,100 @@ describe("MCP Server org tools", () => {
 			// token (not keep serving the stale connect-time one).
 			await connect(server).callTool("check_connectivity", {});
 			expect(s.getActiveToken()).toBe("rotated-global");
+		});
+	});
+
+	// The DO's alarm normally refreshes the global token well before expiry. A tool
+	// call that finds it nearly expired (late or failed alarm) asks the DO to
+	// refresh it first instead of starting with a token about to die.
+	describe("on-use refresh of a nearly expired global token", () => {
+		const FAR = 1893456000000;
+		// A DO that refreshes on request: stores and returns a new token.
+		const refreshingDo =
+			(tokenStore: Map<string, any>, calls: number[]) =>
+			(name: string, minValidityMs: number) => {
+				calls.push(minValidityMs);
+				tokenStore.set(name, {
+					globalToken: "refreshed-global",
+					globalTokenExpiresAt: FAR,
+				});
+				return Response.json({
+					globalToken: "refreshed-global",
+					globalTokenExpiresAt: FAR,
+					outcome: "refreshed",
+				});
+			};
+
+		it("refreshes on connect when the grant token is about to expire", async () => {
+			const tokenStore = new Map<string, any>();
+			const calls: number[] = [];
+			const { server } = makeServer({
+				authMode: "oauth",
+				session: { orgsEnabled: false, currentOrgId: "0" },
+				tokenStore,
+				globalTokenExpiresAt: Date.now() + 60_000,
+				ensureFresh: refreshingDo(tokenStore, calls),
+			});
+			await server.init();
+			expect(calls).toEqual([2 * 60 * 1000]);
+			expect((server as any).getActiveToken()).toBe("refreshed-global");
+		});
+
+		it("refreshes before a tool call when the stored token is about to expire", async () => {
+			const tokenStore = new Map<string, any>();
+			const calls: number[] = [];
+			const { server } = makeServer({
+				authMode: "oauth",
+				session: { orgsEnabled: false, currentOrgId: "0" },
+				tokenStore,
+				ensureFresh: refreshingDo(tokenStore, calls),
+			});
+			await server.init();
+			expect(calls).toEqual([]);
+			const key = [...tokenStore.keys()][0];
+			tokenStore.set(key, {
+				globalToken: "rotated-global",
+				globalTokenExpiresAt: Date.now() + 60_000,
+			});
+
+			const res = await connect(server).callTool("check_connectivity", {});
+			expect(res.isError).toBeFalsy();
+			expect(calls).toHaveLength(1);
+			expect((server as any).getActiveToken()).toBe("refreshed-global");
+		});
+
+		it("does not ask the DO to refresh when the token has plenty of life left", async () => {
+			const tokenStore = new Map<string, any>();
+			const calls: number[] = [];
+			const { server } = makeServer({
+				authMode: "oauth",
+				session: { orgsEnabled: false, currentOrgId: "0" },
+				tokenStore,
+				ensureFresh: refreshingDo(tokenStore, calls),
+			});
+			await server.init();
+			await connect(server).callTool("check_connectivity", {});
+			expect(calls).toEqual([]);
+		});
+
+		it("keeps the current (still valid) token when the on-use refresh fails", async () => {
+			const tokenStore = new Map<string, any>();
+			const { server } = makeServer({
+				authMode: "oauth",
+				session: { orgsEnabled: false, currentOrgId: "0" },
+				tokenStore,
+				ensureFresh: () => new Response("boom", { status: 500 }),
+			});
+			await server.init();
+			const key = [...tokenStore.keys()][0];
+			tokenStore.set(key, {
+				globalToken: "rotated-global",
+				globalTokenExpiresAt: Date.now() + 60_000,
+			});
+
+			const res = await connect(server).callTool("check_connectivity", {});
+			expect(res.isError).toBeFalsy();
+			expect((server as any).getActiveToken()).toBe("rotated-global");
 		});
 	});
 });

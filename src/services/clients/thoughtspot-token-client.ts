@@ -1,11 +1,11 @@
 // Single source of truth for ThoughtSpot's low-level token endpoints. Both the
 // SDK-based client (thoughtspot-client.ts, interactive path) and the keep-warm
-// Durable Object (user-token-store-server.ts, background 11h path) mint/refresh
+// Durable Object (user-token-store-server.ts, refresh-before-expiry path) mint/refresh
 // tokens; this module owns the private-endpoint paths, headers, validity, and
 // response shape so a change is picked up by both instead of silently drifting.
 
-// Org-scoped token validity (24h); the keep-warm alarm re-mints it alongside
-// the global token so it never expires under an active session.
+// Org-scoped token validity (24h); the keep-warm refresh re-mints it once it is
+// past half its life, so it never expires under an active session.
 export const ORG_TOKEN_VALIDITY_SEC = 24 * 60 * 60;
 
 // Working org-token mint path is /callosum/v1/v2/auth/token/fetch (the

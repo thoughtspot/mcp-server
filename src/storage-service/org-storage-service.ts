@@ -121,6 +121,35 @@ export class OrgStorageServiceClient {
 		}
 	}
 
+	// Returns the global token, after the DO refreshes it if less than
+	// minValidityMs is left (one refresh at a time across the user's sessions).
+	async ensureFreshGlobalToken(minValidityMs: number): Promise<{
+		globalToken: string | null;
+		globalTokenExpiresAt: number | null;
+		outcome: string;
+	}> {
+		const id = OrgStorageServiceClient.STORAGE_STUB_ID;
+		const response = await this.stubFor(id).fetch(
+			this.url(id, "ensure-fresh"),
+			{
+				method: "POST",
+				headers: this.headers(),
+				body: JSON.stringify({ minValidityMs }),
+			},
+		);
+		if (!response.ok) {
+			const body = await response.text();
+			throw new Error(
+				`Failed to ensure a fresh global token (${response.status}): ${body}`,
+			);
+		}
+		return (await response.json()) as {
+			globalToken: string | null;
+			globalTokenExpiresAt: number | null;
+			outcome: string;
+		};
+	}
+
 	async setLastSeen(): Promise<void> {
 		const id = OrgStorageServiceClient.STORAGE_STUB_ID;
 		const response = await this.stubFor(id).fetch(this.url(id, "last-seen"), {
