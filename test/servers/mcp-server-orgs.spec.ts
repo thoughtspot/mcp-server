@@ -757,6 +757,7 @@ describe("MCP Server org tools", () => {
 			const res = await connect(server).callTool("switch_org", { org_id: 101 });
 			expect(res.isError).toBe(true);
 			expect(res.content[0].text).toMatch(/reauthenticate/i);
+			expect(res.content[0].text).not.toMatch(/expir/i);
 			expect([...store.values()][0].activeOrgId).toBe("0");
 		});
 
@@ -1453,6 +1454,7 @@ describe("MCP Server org tools", () => {
 			const res = await connect(server).callTool("check_connectivity", {});
 			expect(res.isError).toBe(true);
 			expect(res.content[0].text).toMatch(/reauthenticate/i);
+			expect(res.content[0].text).not.toMatch(/expir/i);
 		});
 	});
 

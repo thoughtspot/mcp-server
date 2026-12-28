@@ -163,7 +163,7 @@ export class MCPServer extends BaseMCPServer {
 		throw new ThoughtSpotApiError(
 			401,
 			"getActiveToken",
-			"No valid token available; the session token has expired. Please reauthenticate.",
+			"No valid token available. Please reauthenticate.",
 		);
 	}
 
@@ -396,7 +396,7 @@ export class MCPServer extends BaseMCPServer {
 		throw new ThoughtSpotApiError(
 			401,
 			"reconcileGlobalTokenWithStorage",
-			"No valid global token available; the session token has expired. Please reauthenticate.",
+			"No valid token available. Please reauthenticate.",
 		);
 	}
 
@@ -699,11 +699,17 @@ export class MCPServer extends BaseMCPServer {
 			if (this.apiErrorStatus(error) !== 401) {
 				throw error;
 			}
-			return this.createErrorResponse(
-				"Your authentication has expired, please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
-				"User authentication has expired, prompting them to reauthenticate",
-			);
+			return this.createReauthResponse();
 		}
+	}
+
+	// Tells the user what to do, but not that a token expired: that detail stays in
+	// the span status and the logs.
+	private createReauthResponse() {
+		return this.createErrorResponse(
+			"Authentication is required. Please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
+			"User authentication has expired, prompting them to reauthenticate",
+		);
 	}
 
 	private async dispatchTool(
@@ -1043,10 +1049,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				throw error;
 			}
 
-			return this.createErrorResponse(
-				"Your authentication has expired, please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
-				"User authentication has expired, prompting them to reauthenticate",
-			);
+			return this.createReauthResponse();
 		}
 		recorder.setAnalyticsContext({
 			analyticalSessionId: response.conversation_id,

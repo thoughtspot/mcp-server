@@ -13,7 +13,7 @@ export function answerErrorHint(
 		return "You no longer have access to the data model behind this answer.";
 	}
 	if (status === 401) {
-		return "Your authentication has expired, please reauthenticate and try again.";
+		return "Please reauthenticate and try again.";
 	}
 	if (status === 403) {
 		return "You may not have permission to access this answer's data.";
