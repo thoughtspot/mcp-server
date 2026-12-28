@@ -455,6 +455,13 @@ export class UserTokenStoreSQLite {
 				bearerToken: globalToken,
 				orgId: activeOrgId,
 			});
+			// The user switched org while this was in flight: that stored the new org's
+			// own token, so drop this one.
+			if (
+				(await this.state.storage.get<string>(ACTIVE_ORG_KEY)) !== activeOrgId
+			) {
+				return true;
+			}
 			await this.state.storage.put({
 				[ORG_TOKEN_KEY]: orgToken,
 				[ORG_TOKEN_EXPIRES_AT_KEY]: Date.now() + ORG_TOKEN_VALIDITY_MS,

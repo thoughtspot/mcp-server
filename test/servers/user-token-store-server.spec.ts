@@ -843,6 +843,36 @@ describe("UserTokenStoreSQLite", () => {
 			},
 		);
 
+		it("keeps the new org's token when the user switches org during the re-mint", async () => {
+			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
+			await server.fetch(
+				makeRequest("POST", "active-org-id-and-token", {
+					activeOrgId: "101",
+					activeOrgToken: "org-101",
+				}),
+			);
+			backdateOrgMint(13 * HOUR_MS);
+			const spy = vi
+				.spyOn(globalThis, "fetch")
+				.mockImplementation(async (input: any) => {
+					if (!String(input).includes("auth/token/fetch")) {
+						return Response.json({ token: "access-2" });
+					}
+					// switch_org lands while the cluster is still minting for org 101.
+					await server.fetch(
+						makeRequest("POST", "active-org-id-and-token", {
+							activeOrgId: "202",
+							activeOrgToken: "org-202",
+						}),
+					);
+					return Response.json({ data: { token: "org-101-new" } });
+				});
+			await server.alarm();
+			spy.mockRestore();
+			expect(mock.store.get("active-org-id")).toBe("202");
+			expect(mock.store.get("active-org-token")).toBe("org-202");
+		});
+
 		it("re-mints an org token stored before its expiry was recorded", async () => {
 			await server.fetch(makeRequest("POST", "global-token-data", seedBody()));
 			mock.store.set("active-org-id", "101");

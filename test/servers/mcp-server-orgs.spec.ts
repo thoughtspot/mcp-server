@@ -738,6 +738,28 @@ describe("MCP Server org tools", () => {
 			expect(res.content[0].text).toMatch(/do not have access/i);
 		});
 
+		it("asks to reauthenticate when the cluster token has expired, though the org token still works", async () => {
+			const store = new Map<
+				string,
+				{ activeOrgId?: string; orgToken?: string }
+			>();
+			const session = { orgsEnabled: true, currentOrgId: "0" };
+			await makeServer({ authMode: "oauth", session, store }).server.init();
+			expect([...store.values()][0].orgToken).toBe("org-scoped-token");
+
+			const { server } = makeServer({
+				authMode: "oauth",
+				session,
+				store,
+				globalTokenExpiresAt: Date.now() - 60_000,
+			});
+			await server.init();
+			const res = await connect(server).callTool("switch_org", { org_id: 101 });
+			expect(res.isError).toBe(true);
+			expect(res.content[0].text).toMatch(/reauthenticate/i);
+			expect([...store.values()][0].activeOrgId).toBe("0");
+		});
+
 		it("returns 'not accessible' when minting the org token 403s (no access)", async () => {
 			// Access-denied commonly surfaces as 403, not 401 — same "no access"
 			// guidance. Uses the real typed error to exercise status-based detection.

@@ -1900,9 +1900,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const orgId = String(org_id);
 		span?.setAttribute("requested_org_id", orgId);
 
+		// Outside the try: a 401 here means the session has expired, not that the
+		// user can't access the org.
+		const globalToken = await this.initGlobalTokenAndReconcileWithStorage();
 		let orgToken: string;
 		try {
-			const globalToken = await this.initGlobalTokenAndReconcileWithStorage();
 			orgToken = await this.getOrgService(
 				globalToken,
 				undefined,
