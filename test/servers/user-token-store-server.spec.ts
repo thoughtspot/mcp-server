@@ -203,6 +203,13 @@ describe("UserTokenStoreSQLite", () => {
 		// Tolerance for wall-clock drift between computing and asserting.
 		const SLACK_MS = 5_000;
 
+		// The alarm for a token issued just now fires with a third of its life left.
+		function expectAlarmWithThirdLeft(expiresAt: number, lifetimeMs: number) {
+			const left = expiresAt - (mock.alarm as number);
+			expect(left).toBeGreaterThan(lifetimeMs / 3 - SLACK_MS);
+			expect(left).toBeLessThanOrEqual(lifetimeMs / 3 + SLACK_MS);
+		}
+
 		function seedBody(overrides: Record<string, unknown> = {}) {
 			return {
 				globalToken: "access-1",
@@ -212,7 +219,7 @@ describe("UserTokenStoreSQLite", () => {
 			};
 		}
 
-		it("seeds a 10-minute token and arms the alarm ~3 min before its expiry", async () => {
+		it("seeds a 10-minute token and arms the alarm with a third of its life left", async () => {
 			const before = Date.now();
 			const res = await server.fetch(
 				makeRequest(
@@ -222,9 +229,7 @@ describe("UserTokenStoreSQLite", () => {
 				),
 			);
 			expect(res.status).toBe(200);
-			const delay = (mock.alarm as number) - before;
-			expect(delay).toBeGreaterThan(7 * MIN_MS - SLACK_MS);
-			expect(delay).toBeLessThanOrEqual(7 * MIN_MS + SLACK_MS);
+			expectAlarmWithThirdLeft(before + TEN_MIN_MS, TEN_MIN_MS);
 		});
 
 		it("seeds a 24-hour token and arms the alarm 2 h before its expiry", async () => {
@@ -295,7 +300,7 @@ describe("UserTokenStoreSQLite", () => {
 			expect(stored.globalToken).toBe("access-2");
 			expect(stored.globalRefreshToken).toBe("refresh-2");
 			expect(stored.globalTokenExpiresAt).toBe(newExpiry);
-			expect(mock.alarm).toBe(newExpiry - MIN_REFRESH_LEAD_MS);
+			expectAlarmWithThirdLeft(newExpiry, TEN_MIN_MS);
 		});
 
 		it("retries with backoff (does NOT stop) when a refresh fails, leaving the old token", async () => {
@@ -518,7 +523,7 @@ describe("UserTokenStoreSQLite", () => {
 			};
 			expect(after.globalToken).toBe(jwt);
 			expect(after.globalTokenExpiresAt).toBe(expSec * 1000);
-			expect(mock.alarm).toBe(expSec * 1000 - MIN_REFRESH_LEAD_MS);
+			expectAlarmWithThirdLeft(expSec * 1000, TEN_MIN_MS);
 		});
 
 		it("never keeps the OLD token's expiry (that would re-fire the alarm at once)", async () => {
@@ -860,7 +865,7 @@ describe("UserTokenStoreSQLite", () => {
 					globalTokenExpiresAt: newExpiry,
 					outcome: "refreshed",
 				});
-				expect(mock.alarm).toBe(newExpiry - MIN_REFRESH_LEAD_MS);
+				expectAlarmWithThirdLeft(newExpiry, TEN_MIN_MS);
 			});
 
 			it("concurrent tool calls and the alarm share ONE refresh", async () => {
@@ -953,12 +958,23 @@ describe("UserTokenStoreSQLite", () => {
 		const MIN_MS = 60 * 1000;
 		const HOUR_MS = 60 * MIN_MS;
 
-		it("refreshes a 10-minute token 3 min before expiry (the minimum lead)", () => {
-			expect(nextRefreshAt(now + 10 * MIN_MS, now)).toBe(now + 7 * MIN_MS);
+		it("refreshes a token when a third of its life is left", () => {
+			// 10 min -> 3 min 20 s left, 15 min -> 5 min left, 1 h -> 20 min left.
+			expect(nextRefreshAt(now + 10 * MIN_MS, now)).toBe(now + 400_000);
+			expect(nextRefreshAt(now + 15 * MIN_MS, now)).toBe(now + 10 * MIN_MS);
+			expect(nextRefreshAt(now + HOUR_MS, now)).toBe(now + 40 * MIN_MS);
 		});
 
-		it("refreshes a 1-hour token 30% before expiry", () => {
-			expect(nextRefreshAt(now + HOUR_MS, now)).toBe(now + 42 * MIN_MS);
+		it("schedules on a whole millisecond", () => {
+			expect(Number.isInteger(nextRefreshAt(now + 10 * MIN_MS + 1, now))).toBe(
+				true,
+			);
+		});
+
+		it("refreshes a very short token 3 min before expiry (the minimum lead)", () => {
+			expect(nextRefreshAt(now + 6 * MIN_MS, now)).toBe(
+				now + 6 * MIN_MS - MIN_REFRESH_LEAD_MS,
+			);
 		});
 
 		it("refreshes a 24-hour token 2 h before expiry (the maximum lead)", () => {

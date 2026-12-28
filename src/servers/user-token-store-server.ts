@@ -13,9 +13,10 @@ const GLOBAL_TOKEN_KEY = "global-token-details";
 const SESSION_IDLE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 // The refresh alarm fires a lead time before the cluster token's real expiry:
-// 30% of its remaining life, kept between 3 min and 2 h. A 10-minute token is
-// refreshed ~7 min after issue; a 24-hour token ~2 h before it expires.
-export const REFRESH_LEAD_FRACTION = 0.3;
+// a third of its remaining life, kept between 3 min and 2 h. A 15-minute token
+// is refreshed with 5 min left, a 10-minute one with ~3.3 min left and a
+// 24-hour one with 2 h left.
+export const REFRESH_LEAD_FRACTION = 1 / 3;
 export const MIN_REFRESH_LEAD_MS = 3 * 60 * 1000;
 export const MAX_REFRESH_LEAD_MS = 2 * 60 * 60 * 1000;
 // Floor on every alarm delay, so a bad expiry can never spin the alarm.
@@ -73,7 +74,10 @@ export function nextRefreshAt(
 	}
 	const lead = Math.min(
 		MAX_REFRESH_LEAD_MS,
-		Math.max(MIN_REFRESH_LEAD_MS, (expiresAt - now) * REFRESH_LEAD_FRACTION),
+		Math.max(
+			MIN_REFRESH_LEAD_MS,
+			Math.round((expiresAt - now) * REFRESH_LEAD_FRACTION),
+		),
 	);
 	return Math.max(now + MIN_ALARM_DELAY_MS, expiresAt - lead);
 }
