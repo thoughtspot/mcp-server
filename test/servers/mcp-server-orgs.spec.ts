@@ -26,7 +26,7 @@ function makeStorageNamespace(
 	store: Map<string, { activeOrgId?: string; orgToken?: string }>,
 	tokenStore?: Map<string, any>,
 	touchLog?: string[],
-	ensureFresh?: (name: string, minValidityMs: number) => Response,
+	ensureFresh?: (name: string) => Response,
 ) {
 	return {
 		idFromName: (name: string) => ({ name }),
@@ -87,10 +87,7 @@ function makeStorageNamespace(
 					return Response.json({ ok: true });
 				}
 				if (op === "ensure-fresh" && init?.method === "POST" && ensureFresh) {
-					const body = JSON.parse(String(init?.body)) as {
-						minValidityMs: number;
-					};
-					return ensureFresh(id.name, body.minValidityMs);
+					return ensureFresh(id.name);
 				}
 				return new Response("Not Found", { status: 404 });
 			},
@@ -177,7 +174,7 @@ function makeServer(opts: {
 	noRefreshToken?: boolean;
 	accessToken?: string;
 	globalTokenExpiresAt?: number;
-	ensureFresh?: (name: string, minValidityMs: number) => Response;
+	ensureFresh?: (name: string) => Response;
 }) {
 	vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue(
 		makeClientMock(opts),
@@ -1480,9 +1477,8 @@ describe("MCP Server org tools", () => {
 		const FAR = 1893456000000;
 		// A DO that refreshes on request: stores and returns a new token.
 		const refreshingDo =
-			(tokenStore: Map<string, any>, calls: number[]) =>
-			(name: string, minValidityMs: number) => {
-				calls.push(minValidityMs);
+			(tokenStore: Map<string, any>, calls: string[]) => (name: string) => {
+				calls.push(name);
 				tokenStore.set(name, {
 					globalToken: "refreshed-global",
 					globalTokenExpiresAt: FAR,
@@ -1496,7 +1492,7 @@ describe("MCP Server org tools", () => {
 
 		it("refreshes on connect when the grant token is about to expire", async () => {
 			const tokenStore = new Map<string, any>();
-			const calls: number[] = [];
+			const calls: string[] = [];
 			const { server } = makeServer({
 				authMode: "oauth",
 				session: { orgsEnabled: false, currentOrgId: "0" },
@@ -1505,13 +1501,13 @@ describe("MCP Server org tools", () => {
 				ensureFresh: refreshingDo(tokenStore, calls),
 			});
 			await server.init();
-			expect(calls).toEqual([2 * 60 * 1000]);
+			expect(calls).toHaveLength(1);
 			expect((server as any).getActiveToken()).toBe("refreshed-global");
 		});
 
 		it("refreshes before a tool call when the stored token is about to expire", async () => {
 			const tokenStore = new Map<string, any>();
-			const calls: number[] = [];
+			const calls: string[] = [];
 			const { server } = makeServer({
 				authMode: "oauth",
 				session: { orgsEnabled: false, currentOrgId: "0" },
@@ -1534,7 +1530,7 @@ describe("MCP Server org tools", () => {
 
 		it("does not ask the DO to refresh when the token has plenty of life left", async () => {
 			const tokenStore = new Map<string, any>();
-			const calls: number[] = [];
+			const calls: string[] = [];
 			const { server } = makeServer({
 				authMode: "oauth",
 				session: { orgsEnabled: false, currentOrgId: "0" },

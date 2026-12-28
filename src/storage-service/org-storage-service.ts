@@ -1,3 +1,5 @@
+import type { EnsureFreshResult } from "../servers/user-token-store-server";
+
 // Client for the per-user org/token Durable Object (UserTokenStoreSQLite,
 // bound as USER_TOKEN_OBJECT). Owns the active-org selection and the keep-warm
 // global cluster token. Kept separate from the Spotter conversation storage
@@ -121,20 +123,15 @@ export class OrgStorageServiceClient {
 		}
 	}
 
-	// Returns the global token, after the DO refreshes it if less than
-	// minValidityMs is left (one refresh at a time across the user's sessions).
-	async ensureFreshGlobalToken(minValidityMs: number): Promise<{
-		globalToken: string | null;
-		globalTokenExpiresAt: number | null;
-		outcome: string;
-	}> {
+	// Returns the global token, after the DO refreshes it if it is about to expire
+	// (one refresh at a time across the user's sessions).
+	async ensureFreshGlobalToken(): Promise<EnsureFreshResult> {
 		const id = OrgStorageServiceClient.STORAGE_STUB_ID;
 		const response = await this.stubFor(id).fetch(
 			this.url(id, "ensure-fresh"),
 			{
 				method: "POST",
 				headers: this.headers(),
-				body: JSON.stringify({ minValidityMs }),
 			},
 		);
 		if (!response.ok) {
@@ -143,11 +140,7 @@ export class OrgStorageServiceClient {
 				`Failed to ensure a fresh global token (${response.status}): ${body}`,
 			);
 		}
-		return (await response.json()) as {
-			globalToken: string | null;
-			globalTokenExpiresAt: number | null;
-			outcome: string;
-		};
+		return (await response.json()) as EnsureFreshResult;
 	}
 
 	async setLastSeen(): Promise<void> {
