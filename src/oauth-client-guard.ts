@@ -287,17 +287,15 @@ async function loadClient(
 	return kv.get<StoredClient>(`client:${clientId}`, "json");
 }
 
-function showClientOnConsentPage(
+function showRedirectOnConsentPage(
 	response: Response,
-	client: StoredClient,
 	redirectUri: string,
 ): Response {
-	const name = client.clientName?.trim() || "An unnamed application";
 	const target = `<strong>${escapeHtml(describeRedirectTarget(redirectUri))}</strong>`;
 	const destination = isLoopbackRedirect(redirectUri)
 		? `an application on this computer (${target})`
 		: target;
-	const notice = `<div class="approval-subtitle">You are granting access to ${destination}. It calls itself <strong>${escapeHtml(name)}</strong>, a name ThoughtSpot has not verified. Continue only if you started this connection.</div>`;
+	const notice = `<div class="approval-subtitle">You are granting access to ${destination}.</div>`;
 	return new HTMLRewriter()
 		.on(CONSENT_SUBTITLE_SELECTOR, {
 			element(element) {
@@ -340,9 +338,8 @@ async function guardAuthorizePage(
 	}
 	const response = await next(request, env, ctx);
 	if (response.ok && isHtml(response)) {
-		return showClientOnConsentPage(
+		return showRedirectOnConsentPage(
 			restrictInstancePrefill(response, env),
-			client,
 			redirectUri,
 		);
 	}

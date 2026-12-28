@@ -243,7 +243,7 @@ describe("withOAuthClientGuard", () => {
 		expect(next).not.toHaveBeenCalled();
 	});
 
-	it("names the client and redirect target on the consent page, escaped", async () => {
+	it("names the redirect target on the consent page, without calling the client unverified", async () => {
 		const next = okHandler(
 			new Response(CONSENT_HTML, {
 				headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -260,9 +260,11 @@ describe("withOAuthClientGuard", () => {
 			ctx,
 		);
 		const html = await response.text();
-		expect(html).toContain("&lt;b&gt;Claude&lt;/b&gt;");
-		expect(html).toContain("<strong>claude.ai</strong>");
-		expect(html).toContain("a name ThoughtSpot has not verified");
+		expect(html).toContain(
+			"You are granting access to <strong>claude.ai</strong>.",
+		);
+		expect(html).not.toContain("not verified");
+		expect(html).not.toContain("calls itself");
 		expect(html).not.toContain("<b>Claude</b>");
 	});
 
