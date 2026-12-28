@@ -205,7 +205,9 @@ export class MCPServer extends BaseMCPServer {
 	private async forceRecreateActiveOrgToken(
 		recorder?: MetricsRecorder,
 	): Promise<void> {
-		if (!this.activeOrgId) {
+		// Captured: a concurrent call can change this.activeOrgId during the mint.
+		const orgId = this.activeOrgId;
+		if (!orgId) {
 			return;
 		}
 		const globalToken = await this.initGlobalTokenAndReconcileWithStorage();
@@ -213,9 +215,13 @@ export class MCPServer extends BaseMCPServer {
 			globalToken,
 			undefined,
 			recorder,
-		).fetchOrgBearerToken(globalToken, this.activeOrgId);
-		this.activeOrgToken = orgToken;
-		await this.setActiveOrg(this.activeOrgId, orgToken);
+		).fetchOrgBearerToken(globalToken, orgId);
+		const store = await this.getOrgStorageService();
+		await store.setActiveOrgIdAndToken(orgId, orgToken, {
+			onlyIfNoOtherActiveOrg: true,
+		});
+		// Load what is stored now: this token, or the org switched to meanwhile.
+		await this.loadActiveOrg();
 	}
 
 	// Runs before initializeService()/getSessionInfo so this.globalToken holds the

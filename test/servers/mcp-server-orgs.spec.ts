@@ -1,3 +1,4 @@
+import { env as workerEnv } from "cloudflare:test";
 import { connect } from "mcp-testing-kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MixpanelTracker } from "../../src/metrics/mixpanel/mixpanel";
@@ -46,7 +47,15 @@ function makeStorageNamespace(
 					const body = JSON.parse(String(init?.body)) as {
 						activeOrgId: string;
 						activeOrgToken?: string | null;
+						onlyIfNoOtherActiveOrg?: boolean;
 					};
+					if (
+						body.onlyIfNoOtherActiveOrg &&
+						rec.activeOrgId &&
+						rec.activeOrgId !== body.activeOrgId
+					) {
+						return Response.json({ ok: true });
+					}
 					// Mirror the real DO (F3): commit id+token atomically when a token
 					// is given; otherwise clear the token ONLY on an actual org change.
 					if (body.activeOrgToken) {
@@ -168,6 +177,9 @@ function makeServer(opts: {
 	touchLog?: string[];
 	apiVersion?: string;
 	noRefreshToken?: boolean;
+	refreshToken?: string;
+	// Use the real Durable Object instead of the fake namespace.
+	realStore?: boolean;
 	accessToken?: string;
 	globalTokenExpiresAt?: number;
 }) {
@@ -184,13 +196,15 @@ function makeServer(opts: {
 	const namespace = makeStorageNamespace(store, tokenStore, opts.touchLog);
 	const env = {
 		CONVERSATION_STORAGE_OBJECT: namespace,
-		USER_TOKEN_OBJECT: namespace,
+		USER_TOKEN_OBJECT: opts.realStore ? workerEnv.USER_TOKEN_OBJECT : namespace,
 	} as any;
 	const props = {
 		instanceUrl: "https://test.thoughtspot.cloud",
 		accessToken: opts.accessToken ?? "global-token",
 		// Old (pre-multi-org) grants have no refresh token; noRefreshToken emulates one.
-		globalRefreshToken: opts.noRefreshToken ? undefined : "refresh-token",
+		globalRefreshToken: opts.noRefreshToken
+			? undefined
+			: (opts.refreshToken ?? "refresh-token"),
 		// Default far-future expiry; tests pass a past value to exercise the
 		// expired-grant-token fail-closed path.
 		globalTokenExpiresAt: opts.globalTokenExpiresAt ?? 1893456000000,
@@ -869,6 +883,85 @@ describe("MCP Server org tools", () => {
 				await b.server.init();
 			}
 			expect(mint.mock.calls.length).toBe(mintsAfterSwitch);
+		});
+	});
+
+	// Runs against the real Durable Object, which decides what gets stored.
+	describe("a re-created org token never undoes a switch_org", () => {
+		// The nth mint waits for release(); the others return at once.
+		function makeHeldMint(n: number) {
+			let release: () => void = () => {};
+			const held = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const mint = vi.fn(async ({ orgId }: { orgId: string }) => {
+				if (mint.mock.calls.length === n) {
+					await held;
+				}
+				return `org-${orgId}-token`;
+			});
+			return { mint, release };
+		}
+
+		const storedOrg = async (server: any) =>
+			(await server.getOrgStorageService()).getActiveOrgIdAndToken();
+
+		it("keeps a switch made in another session while this one was connecting", async () => {
+			const { mint, release } = makeHeldMint(1);
+			// Same refresh token = same sign-in, so both share one Durable Object.
+			const opts = {
+				authMode: "oauth",
+				session: { orgsEnabled: true, currentOrgId: "0" },
+				fetchOrgBearerToken: mint,
+				refreshToken: "race-on-connect",
+				realStore: true,
+			};
+			const slow = makeServer(opts).server as any;
+			const fast = makeServer(opts).server as any;
+
+			const slowInit = slow.init();
+			await vi.waitFor(() => expect(mint).toHaveBeenCalledTimes(1));
+			await fast.init();
+			await connect(fast).callTool("switch_org", { org_id: 7 });
+			release();
+			await slowInit;
+
+			expect(await storedOrg(fast)).toEqual({
+				activeOrgId: "7",
+				activeOrgToken: "org-7-token",
+			});
+			// The connecting session moves to the switched org too.
+			expect(slow.getActiveOrgId()).toBe("7");
+			expect(slow.getActiveToken()).toBe("org-7-token");
+		});
+
+		it("keeps a switch made in the same session while a tool call re-mints", async () => {
+			const { mint, release } = makeHeldMint(2);
+			const server = makeServer({
+				authMode: "oauth",
+				session: { orgsEnabled: true, currentOrgId: "0" },
+				fetchOrgBearerToken: mint,
+				refreshToken: "race-on-tool-call",
+				realStore: true,
+			}).server as any;
+			await server.init();
+			// An active org without a token makes the next tool call re-mint it.
+			await server.setActiveOrg("5");
+
+			const toolCall = server.callTool({
+				params: { name: "check_connectivity", arguments: {} },
+			});
+			await vi.waitFor(() => expect(mint).toHaveBeenCalledTimes(2));
+			await server.callSwitchOrg({ params: { arguments: { org_id: 7 } } });
+			release();
+			await toolCall;
+
+			expect(await storedOrg(server)).toEqual({
+				activeOrgId: "7",
+				activeOrgToken: "org-7-token",
+			});
+			expect(server.getActiveOrgId()).toBe("7");
+			expect(server.getActiveToken()).toBe("org-7-token");
 		});
 	});
 
