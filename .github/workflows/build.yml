@@ -1,12 +1,10 @@
 name: Test and Send Coverage to Coveralls
 
 on:
-  push:
-    branches:
-      - main
   pull_request:
     branches:
       - main
+  workflow_call: # publish-ghcr.yml runs this on main before it publishes
 
 jobs:
   test-and-coveralls:
@@ -37,4 +35,5 @@ jobs:
         uses: coverallsapp/github-action@v2
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          path-to-lcov: ./coverage/lcov.info 
+          path-to-lcov: ./coverage/lcov.info
+          fail-on-error: false # a Coveralls outage must not block merges or publishing
