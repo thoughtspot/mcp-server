@@ -162,7 +162,14 @@ describe("askInstance", () => {
 			"unsupported",
 		],
 		["an error", new Response("oops", { status: 500 }), "error"],
-		["a non-JSON body", new Response("<html>", { status: 200 }), "error"],
+		[
+			"a JSON content type with a non-JSON body",
+			new Response("<html>", {
+				status: 200,
+				headers: { "Content-Type": "application/json" },
+			}),
+			"error",
+		],
 		["a network failure", new Error("connection reset"), "error"],
 		["a timeout", timeout, "timeout"],
 	])("answers %s with %s", async (_name, response, answer) => {
@@ -170,5 +177,22 @@ describe("askInstance", () => {
 		await expect(
 			askInstance("https://acme.thoughtspot.cloud", "https://x/cb"),
 		).resolves.toBe(answer);
+	});
+
+	it("names the status and content type when the instance answers with a page", async () => {
+		const warn = vi.fn();
+		stubFetch(
+			new Response("<!DOCTYPE html><title>Standby</title>", {
+				status: 200,
+				headers: { "Content-Type": "text/html; charset=utf-8" },
+			}),
+		);
+		vi.spyOn(console, "warn").mockImplementation(warn);
+		await expect(
+			askInstance("https://acme.thoughtspot.cloud", "https://x/cb"),
+		).resolves.toBe("error");
+		expect(warn).toHaveBeenCalledWith(
+			"Redirect allowlist check: unexpected answer from the instance: 200 text/html; charset=utf-8",
+		);
 	});
 });

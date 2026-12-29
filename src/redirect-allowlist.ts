@@ -162,6 +162,15 @@ export async function askInstance(
 			);
 			return "error";
 		}
+		// A page instead of an answer, such as a standby or error page, means
+		// the check didn't reach Callosum; name it rather than log a parse error.
+		const contentType = response.headers.get("Content-Type") ?? "";
+		if (!/^application\/json\b/i.test(contentType)) {
+			console.warn(
+				`Redirect allowlist check: unexpected answer from the instance: ${response.status} ${contentType || "no content type"}`,
+			);
+			return "error";
+		}
 		const body = (await response.json()) as { allowed?: unknown } | null;
 		if (body?.allowed === true) {
 			return "allowed";
