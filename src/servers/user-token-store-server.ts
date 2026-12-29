@@ -13,11 +13,14 @@ const ORG_TOKEN_EXPIRES_AT_KEY = "active-org-token-expires-at";
 const GLOBAL_TOKEN_KEY = "global-token-details";
 const SESSION_IDLE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
-// The cluster token is refreshed this long before its real expiry: a 10-minute
-// token is refreshed 7 min after it was issued. The alarm does it; a tool call
-// does it too if the alarm was late or its refresh failed. A failed refresh has
-// this long to be retried before the user must sign in again.
-export const REFRESH_LEAD_MS = 3 * 60 * 1000;
+// The alarm refreshes the cluster token with 30% of its life left, kept between
+// 3 min and 2 h: a 10-minute token 7 min after it was issued, a 24-hour one after
+// 22 h. A failed refresh has that long to be retried before the user must sign in
+// again. A tool call refreshes it too, but only in the last 3 min, in case the
+// alarm was late.
+const REFRESH_LEAD_FRACTION = 0.3;
+const MIN_REFRESH_LEAD_MS = 3 * 60 * 1000;
+const MAX_REFRESH_LEAD_MS = 2 * 60 * 60 * 1000;
 // Floor on every alarm delay, so a bad expiry can never spin the alarm.
 export const MIN_ALARM_DELAY_MS = 10 * 1000;
 // Expiry unknown: refresh soon, which learns the real expiry from the response.
@@ -26,6 +29,9 @@ export const UNKNOWN_EXPIRY_REFRESH_DELAY_MS = 5 * 60 * 1000;
 // only while the current token is still valid.
 export const RETRY_BASE_DELAY_MS = 30 * 1000;
 export const RETRY_MAX_DELAY_MS = 15 * 60 * 1000;
+// A token with unknown expiry has no such end, so stop after this many failures
+// in a row (about 75 min).
+export const MAX_UNKNOWN_EXPIRY_FAILURES = 10;
 const ORG_TOKEN_VALIDITY_MS = ORG_TOKEN_VALIDITY_SEC * 1000;
 // The org token is re-minted unless it outlives the new global token by this. It
 // then never runs out between refreshes, and short global tokens (refreshed every
@@ -40,27 +46,23 @@ export type GlobalTokenData = {
 	lastSeenAt?: number;
 	// Drives the retry backoff; reset on a successful refresh.
 	consecutiveRefreshFailures?: number;
-	// The cluster refused to refresh this token (401/403), so don't ask again.
-	refreshRejected?: boolean;
+	// Set after a failed refresh: nothing asks the cluster again before this time.
+	nextRefreshAttemptAt?: number;
 	// For diagnosing early reauth.
 	lastRefreshOkAt?: number;
 };
 
-// refreshed: new token stored. failed: transient error, retry scheduled.
-// rejected: the cluster refused the refresh (401/403), keep-warm stopped.
+// refreshed: new token stored. failed: refresh failed, retry scheduled.
 // expired: the token had already expired, so it can no longer be refreshed.
 // absent: no token stored.
-type RefreshOutcome =
-	| "refreshed"
-	| "failed"
-	| "rejected"
-	| "expired"
-	| "absent";
+type RefreshOutcome = "refreshed" | "failed" | "expired" | "absent";
 
+// fresh: no refresh needed. waiting: the last refresh failed and the next one is
+// not due yet.
 export type EnsureFreshResult = {
 	globalToken: string | null;
 	globalTokenExpiresAt: number | null;
-	outcome: "fresh" | RefreshOutcome;
+	outcome: "fresh" | "waiting" | RefreshOutcome;
 };
 
 type RefreshReason = "alarm" | "on-use";
@@ -73,7 +75,14 @@ export function nextRefreshAt(
 	if (typeof expiresAt !== "number") {
 		return now + UNKNOWN_EXPIRY_REFRESH_DELAY_MS;
 	}
-	return Math.max(now + MIN_ALARM_DELAY_MS, expiresAt - REFRESH_LEAD_MS);
+	const lead = Math.min(
+		MAX_REFRESH_LEAD_MS,
+		Math.max(
+			MIN_REFRESH_LEAD_MS,
+			Math.round((expiresAt - now) * REFRESH_LEAD_FRACTION),
+		),
+	);
+	return Math.max(now + MIN_ALARM_DELAY_MS, expiresAt - lead);
 }
 
 // When to retry after the given number of consecutive failures. Never later
@@ -92,9 +101,15 @@ export function retryRefreshAt(
 	return Math.max(now + MIN_ALARM_DELAY_MS, Math.min(now + backoff, latest));
 }
 
-const isAccessDenied = (error: unknown): boolean =>
+// The cluster answers 400 or 403 when the user can't access the org. A 401 is about
+// the cluster token instead.
+const isOrgAccessDenied = (error: unknown): boolean =>
 	error instanceof ThoughtSpotApiError &&
-	(error.status === 401 || error.status === 403);
+	(error.status === 400 || error.status === 403);
+
+const isExpired = (token: GlobalTokenData): boolean =>
+	typeof token.globalTokenExpiresAt === "number" &&
+	token.globalTokenExpiresAt <= Date.now();
 
 // Log a token prefix only, never the full value.
 const tokPrefix = (t: string | null | undefined): string =>
@@ -194,26 +209,15 @@ export class UserTokenStoreSQLite {
 					return Response.json({ ok: true });
 				}
 
-				case "GET /global-token-data": {
-					const store =
-						(await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY)) ??
-						null;
-					return Response.json({
-						globalToken: store?.globalToken ?? null,
-						globalTokenExpiresAt: store?.globalTokenExpiresAt ?? null,
-					});
+				// Returns the global token to use. Stores the session's sign-in token
+				// (the grant) first if nothing valid is stored, and refreshes a token
+				// about to expire.
+				case "POST /ensure-fresh": {
+					const { grant } = (await request.json()) as {
+						grant?: GlobalTokenData;
+					};
+					return Response.json(await this.ensureFresh(grant));
 				}
-
-				case "POST /global-token-data": {
-					const body = (await request.json()) as GlobalTokenData;
-					await this.storeGlobalTokenData(body);
-					return Response.json({ ok: true });
-				}
-
-				// Returns the global token, refreshing it first when it is about to
-				// expire.
-				case "POST /ensure-fresh":
-					return Response.json(await this.ensureFresh());
 
 				// Sent on every tool call, without the call waiting for it. Also
 				// refreshes a token about to expire, so a session that only uses its
@@ -234,22 +238,25 @@ export class UserTokenStoreSQLite {
 		}
 	}
 
-	private async storeGlobalTokenData(store: GlobalTokenData): Promise<void> {
+	// Stores the grant's token only when nothing valid is stored. Every session sends
+	// its grant on every use, so it must never replace a token refreshed since then.
+	private async storeGrantIfNeeded(grant: GlobalTokenData): Promise<void> {
 		const existing =
 			await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY);
-		// Same token already stored (every cold connect re-seeds): the refresh
-		// alarm was armed when it was first stored, so nothing to do.
-		if (existing?.globalToken === store.globalToken) {
+		const canReplace =
+			!existing ||
+			(isExpired(existing) && existing.globalToken !== grant.globalToken);
+		if (!canReplace || isExpired(grant)) {
 			return;
 		}
-		await this.state.storage.put<GlobalTokenData>(GLOBAL_TOKEN_KEY, {
-			...store,
-			lastSeenAt: existing?.lastSeenAt ?? Date.now(),
-		});
 		const now = Date.now();
-		const refreshAt = nextRefreshAt(store.globalTokenExpiresAt, now);
+		await this.state.storage.put<GlobalTokenData>(GLOBAL_TOKEN_KEY, {
+			...grant,
+			lastSeenAt: existing?.lastSeenAt ?? now,
+		});
+		const refreshAt = nextRefreshAt(grant.globalTokenExpiresAt, now);
 		console.log(
-			`[keepwarm-debug] ${this.userKey()} seeded token ${tokPrefix(store.globalToken)}, arming alarm +${asDuration(refreshAt - now)}; ${tokenHealth(store)}`,
+			`[keepwarm-debug] ${this.userKey()} seeded token ${tokPrefix(grant.globalToken)}, arming alarm +${asDuration(refreshAt - now)}; ${tokenHealth(grant)}`,
 		);
 		await this.state.storage.setAlarm(refreshAt);
 	}
@@ -271,7 +278,12 @@ export class UserTokenStoreSQLite {
 		});
 	}
 
-	private async ensureFresh(): Promise<EnsureFreshResult> {
+	private async ensureFresh(
+		grant?: GlobalTokenData,
+	): Promise<EnsureFreshResult> {
+		if (grant) {
+			await this.storeGrantIfNeeded(grant);
+		}
 		const store =
 			await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY);
 		const result = (
@@ -285,18 +297,18 @@ export class UserTokenStoreSQLite {
 		if (!store) {
 			return result(store, "absent");
 		}
-		// Unknown expiry is left to the alarm, rather than refreshing every call.
-		const expiresAt = store.globalTokenExpiresAt ?? Number.POSITIVE_INFINITY;
-		const timeLeft = expiresAt - Date.now();
-		if (timeLeft > REFRESH_LEAD_MS) {
-			return result(store, "fresh");
-		}
 		// Can't be refreshed any more; the alarm stops for these on its own.
-		if (timeLeft <= 0) {
+		if (isExpired(store)) {
 			return result(store, "expired");
 		}
-		if (store.refreshRejected) {
-			return result(store, "rejected");
+		// Unknown expiry is left to the alarm, rather than refreshing every call.
+		const now = Date.now();
+		const expiresAt = store.globalTokenExpiresAt ?? Number.POSITIVE_INFINITY;
+		if (expiresAt - now > MIN_REFRESH_LEAD_MS) {
+			return result(store, "fresh");
+		}
+		if ((store.nextRefreshAttemptAt ?? 0) > now) {
+			return result(store, "waiting");
 		}
 		const outcome = await this.refreshOnce("on-use");
 		return result(
@@ -366,18 +378,13 @@ export class UserTokenStoreSQLite {
 				lastRefreshOkAt: Date.now(),
 			});
 			// Keep the org token warm too, so an active session never hits an expired
-			// org token mid-conversation. If that failed, refresh again soon: with a
-			// 24 h token the next refresh would come after the org token expires.
-			const orgTokenOk = await this.refreshOrgTokenIfDue(
+			// org token mid-conversation.
+			const refreshAt = await this.refreshOrgTokenIfDue(
 				store.instanceUrl,
 				refreshed.globalToken,
 				newExpiresAt,
 			);
 			const now = Date.now();
-			const scheduledAt = nextRefreshAt(newExpiresAt, now);
-			const refreshAt = orgTokenOk
-				? scheduledAt
-				: Math.min(scheduledAt, now + RETRY_MAX_DELAY_MS);
 			console.log(
 				`[keepwarm-debug] ${this.userKey()} ${reason} refresh OK: ${tokPrefix(store.globalToken)} -> ${tokPrefix(refreshed.globalToken)} newExpiresIn=${
 					typeof newExpiresAt === "number"
@@ -388,31 +395,31 @@ export class UserTokenStoreSQLite {
 			await this.state.storage.setAlarm(refreshAt);
 			return "refreshed";
 		} catch (error) {
-			// 401/403: the cluster refused the refresh token (revoked, or the user
-			// lost access). Retrying won't help; the token works until it expires.
-			const rejected = isAccessDenied(error);
+			// Any status is retried, also 401/403: the cluster answers 401 for every
+			// failed refresh, even when its identity provider was only unreachable.
+			const now = Date.now();
 			const failures = (store.consecutiveRefreshFailures ?? 0) + 1;
+			const giveUp =
+				expiresAt === undefined && failures >= MAX_UNKNOWN_EXPIRY_FAILURES;
+			const retryAt = retryRefreshAt(failures, expiresAt, now);
 			const latest =
 				(await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY)) ??
 				store;
 			await this.state.storage.put<GlobalTokenData>(GLOBAL_TOKEN_KEY, {
 				...latest,
 				consecutiveRefreshFailures: failures,
-				refreshRejected: rejected,
+				nextRefreshAttemptAt: retryAt,
+				// Count it as expired: calls then ask for a new sign-in instead of
+				// using it.
+				...(giveUp && { globalTokenExpiresAt: now }),
 			});
-			const errText = error instanceof Error ? error.message : String(error);
-			if (rejected) {
-				console.error(
-					`[keepwarm-debug] ${this.userKey()} ${reason} refresh REJECTED (consecutive=${failures}); stopping keep-warm, user will reauth when the token expires: ${tokenHealth(store)} cluster=${store.instanceUrl} err=${errText}`,
-				);
-				await this.stopRefreshing(store);
-				return "rejected";
-			}
-			const now = Date.now();
-			const retryAt = retryRefreshAt(failures, expiresAt, now);
 			console.error(
-				`[keepwarm-debug] ${this.userKey()} ${reason} refresh FAILED (consecutive=${failures}), retry in ${asDuration(retryAt - now)}: ${tokenHealth(store)} cluster=${store.instanceUrl} err=${errText}`,
+				`[keepwarm-debug] ${this.userKey()} ${reason} refresh FAILED (consecutive=${failures}), ${giveUp ? "giving up, user will reauth" : `retry in ${asDuration(retryAt - now)}`}: ${tokenHealth(store)} cluster=${store.instanceUrl} err=${error instanceof Error ? error.message : String(error)}`,
 			);
+			if (giveUp) {
+				await this.stopRefreshing(store);
+				return "expired";
+			}
 			await this.state.storage.setAlarm(retryAt);
 			return "failed";
 		}
@@ -431,13 +438,14 @@ export class UserTokenStoreSQLite {
 	// Re-mint the active org token from a freshly refreshed global token, unless it
 	// outlives that one with margin (see ORG_TOKEN_MIN_MARGIN_MS). No-op if no org is
 	// active. On failure, keeps the existing org token; never throws (the global
-	// refresh must still commit and the alarm re-arm). Returns false only when the
-	// re-mint failed and is worth retrying soon.
+	// refresh must still commit and the alarm re-arm). Returns when to refresh next:
+	// as the global token needs, or sooner to retry a failed re-mint.
 	private async refreshOrgTokenIfDue(
 		instanceUrl: string,
 		globalToken: string,
 		globalTokenExpiresAt: number | undefined,
-	): Promise<boolean> {
+	): Promise<number> {
+		const refreshAt = nextRefreshAt(globalTokenExpiresAt, Date.now());
 		const [activeOrgId, orgTokenExpiresAt = 0] = await Promise.all([
 			this.state.storage.get<string>(ACTIVE_ORG_KEY),
 			this.state.storage.get<number>(ORG_TOKEN_EXPIRES_AT_KEY),
@@ -445,7 +453,7 @@ export class UserTokenStoreSQLite {
 		const keepIfExpiresAfter =
 			(globalTokenExpiresAt ?? Date.now()) + ORG_TOKEN_MIN_MARGIN_MS;
 		if (!activeOrgId || orgTokenExpiresAt >= keepIfExpiresAfter) {
-			return true;
+			return refreshAt;
 		}
 		try {
 			const orgToken = await fetchOrgToken({
@@ -453,25 +461,26 @@ export class UserTokenStoreSQLite {
 				bearerToken: globalToken,
 				orgId: activeOrgId,
 			});
-			// The user switched org while this was in flight: that stored the new org's
-			// own token, so drop this one.
+			// If the user switched org while this was in flight, that stored the new
+			// org's own token, so drop this one.
 			if (
-				(await this.state.storage.get<string>(ACTIVE_ORG_KEY)) !== activeOrgId
+				(await this.state.storage.get<string>(ACTIVE_ORG_KEY)) === activeOrgId
 			) {
-				return true;
+				await this.state.storage.put({
+					[ORG_TOKEN_KEY]: orgToken,
+					[ORG_TOKEN_EXPIRES_AT_KEY]: Date.now() + ORG_TOKEN_VALIDITY_MS,
+				});
 			}
-			await this.state.storage.put({
-				[ORG_TOKEN_KEY]: orgToken,
-				[ORG_TOKEN_EXPIRES_AT_KEY]: Date.now() + ORG_TOKEN_VALIDITY_MS,
-			});
-			return true;
+			return refreshAt;
 		} catch (error) {
 			console.error(
 				"Keep-warm org-token re-mint failed; keeping existing token, will retry at the next refresh:",
 				error instanceof Error ? error.message : String(error),
 			);
 			// The user lost access to the org: retrying soon won't help.
-			return isAccessDenied(error);
+			return isOrgAccessDenied(error)
+				? refreshAt
+				: Math.min(refreshAt, Date.now() + RETRY_MAX_DELAY_MS);
 		}
 	}
 

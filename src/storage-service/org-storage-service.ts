@@ -1,4 +1,7 @@
-import type { EnsureFreshResult } from "../servers/user-token-store-server";
+import type {
+	EnsureFreshResult,
+	GlobalTokenData,
+} from "../servers/user-token-store-server";
 
 // Client for the per-user org/token Durable Object (UserTokenStoreSQLite,
 // bound as USER_TOKEN_OBJECT). Owns the active-org selection and the keep-warm
@@ -76,62 +79,19 @@ export class OrgStorageServiceClient {
 		}
 	}
 
-	async getGlobalTokenData(): Promise<{
-		globalToken: string | null;
-		globalTokenExpiresAt: number | null;
-	}> {
-		const id = OrgStorageServiceClient.STORAGE_STUB_ID;
-		const response = await this.stubFor(id).fetch(
-			this.url(id, "global-token-data"),
-			{
-				method: "GET",
-				headers: this.headers(),
-			},
-		);
-		if (!response.ok) {
-			const body = await response.text();
-			throw new Error(
-				`Failed to get global token data (${response.status}): ${body}`,
-			);
-		}
-		return (await response.json()) as {
-			globalToken: string | null;
-			globalTokenExpiresAt: number | null;
-		};
-	}
-
-	async setGlobalTokenData(store: {
-		globalToken: string;
-		globalRefreshToken: string;
-		instanceUrl: string;
-		globalTokenExpiresAt?: number;
-	}): Promise<void> {
-		const id = OrgStorageServiceClient.STORAGE_STUB_ID;
-		const response = await this.stubFor(id).fetch(
-			this.url(id, "global-token-data"),
-			{
-				method: "POST",
-				headers: this.headers(),
-				body: JSON.stringify(store),
-			},
-		);
-		if (!response.ok) {
-			const body = await response.text();
-			throw new Error(
-				`Failed to seed global token data (${response.status}): ${body}`,
-			);
-		}
-	}
-
-	// Returns the global token, after the DO refreshes it if it is about to expire
-	// (one refresh at a time across the user's sessions).
-	async ensureFreshGlobalToken(): Promise<EnsureFreshResult> {
+	// Returns the global token to use. In one step, the DO stores the grant's token if
+	// it has nothing valid, and refreshes a token about to expire (one refresh at a
+	// time across the user's sessions).
+	async ensureFreshGlobalToken(
+		grant?: GlobalTokenData,
+	): Promise<EnsureFreshResult> {
 		const id = OrgStorageServiceClient.STORAGE_STUB_ID;
 		const response = await this.stubFor(id).fetch(
 			this.url(id, "ensure-fresh"),
 			{
 				method: "POST",
 				headers: this.headers(),
+				body: JSON.stringify({ grant }),
 			},
 		);
 		if (!response.ok) {

@@ -107,7 +107,6 @@ import {
 	recordGetDataFailure,
 	summarizeUpstreamError,
 } from "./upstream-error-utils";
-import { REFRESH_LEAD_MS } from "./user-token-store-server";
 import {
 	type VersionConfig,
 	resolveApiVersion,
@@ -289,113 +288,62 @@ export class MCPServer extends BaseMCPServer {
 		}
 	}
 
-	// Resolves the global cluster token (see reconcileGlobalTokenWithStorage), then
-	// refreshes it on use when it is close to expiry, so a tool never starts with a
-	// token about to die. The DO's alarm is due at the same point and normally does
-	// it; this covers a late or failed alarm. Sets and returns this.globalToken;
-	// throws 401 when no valid token exists.
+	// Resolves the global cluster token. The DO decides in one call: it stores the
+	// grant's token if it has nothing valid, and refreshes a token about to expire.
+	// Sets and returns this.globalToken; clears it and throws 401 when no valid token
+	// exists, so callers never seed/mint/list with a dead one.
 	private async initGlobalTokenAndReconcileWithStorage(): Promise<string> {
-		const { token, expiresAt } = await this.reconcileGlobalTokenWithStorage();
-		this.globalToken = token;
-		if (
-			typeof expiresAt !== "number" ||
-			expiresAt - Date.now() > REFRESH_LEAD_MS
-		) {
-			return token;
-		}
-		try {
-			const store = await this.getOrgStorageService();
-			const fresh = await store.ensureFreshGlobalToken();
-			if (
-				fresh.globalToken &&
-				!MCPServer.isExpired(fresh.globalTokenExpiresAt)
-			) {
-				this.globalToken = fresh.globalToken;
-				return fresh.globalToken;
-			}
-			console.error(
-				`[keepwarm-debug] userGUID=${this.sessionInfo?.userGUID ?? "unknown"} on-use refresh gave no usable token (outcome=${fresh.outcome}); keeping current token, expiresIn=${expiresAt - Date.now()}ms`,
-			);
-		} catch (error) {
-			console.error(
-				`[keepwarm-debug] userGUID=${this.sessionInfo?.userGUID ?? "unknown"} on-use refresh failed; keeping current token:`,
-				error instanceof Error ? error.message : String(error),
-			);
-		}
-		return token;
-	}
-
-	// Resolves the global cluster token: prefers a still-valid stored (keep-warm)
-	// token, else seeds the grant's access token and reconciles the DO. Clears
-	// this.globalToken and throws 401 when no valid token exists so callers never
-	// seed/mint/list with a dead token — no fallback to the frozen grant token is
-	// needed at the call sites.
-	private async reconcileGlobalTokenWithStorage(): Promise<{
-		token: string;
-		expiresAt: number | null | undefined;
-	}> {
-		const store = await this.getOrgStorageService();
 		const {
 			accessToken,
 			globalRefreshToken,
 			globalTokenExpiresAt,
 			instanceUrl,
 		} = this.ctx.props;
+		const store = await this.getOrgStorageService();
+		const stored = await store.ensureFreshGlobalToken(
+			accessToken && globalRefreshToken
+				? {
+						globalToken: accessToken,
+						globalRefreshToken,
+						instanceUrl,
+						globalTokenExpiresAt:
+							typeof globalTokenExpiresAt === "number"
+								? globalTokenExpiresAt
+								: undefined,
+					}
+				: undefined,
+		);
 
-		const existing = await store.getGlobalTokenData();
-
-		const storedToken = existing.globalToken ?? null;
-		const storedExpired = MCPServer.isExpired(existing.globalTokenExpiresAt);
-		const storedIsNewer =
-			storedToken && storedToken !== accessToken && !storedExpired;
-
-		if (storedIsNewer) {
-			return { token: storedToken, expiresAt: existing.globalTokenExpiresAt };
+		let token = MCPServer.isExpired(stored.globalTokenExpiresAt)
+			? null
+			: stored.globalToken;
+		// A grant without a refresh token can't be kept warm, so it is never stored:
+		// use its own token for as long as that lasts.
+		if (
+			!token &&
+			!globalRefreshToken &&
+			!MCPServer.isExpired(globalTokenExpiresAt)
+		) {
+			token = accessToken;
+		}
+		if (token) {
+			this.globalToken = token;
+			return token;
 		}
 
-		// The grant's access token is frozen at login and never refreshed. If it's
-		// already past its expiry, do NOT seed it into the DO (it would just 401
-		// upstream).
-		const propsTokenExpired = MCPServer.isExpired(globalTokenExpiresAt);
-
-		if (accessToken && globalRefreshToken && !propsTokenExpired) {
-			await store.setGlobalTokenData({
-				globalToken: accessToken,
-				globalRefreshToken,
-				instanceUrl,
-				globalTokenExpiresAt:
-					typeof globalTokenExpiresAt === "number"
-						? globalTokenExpiresAt
-						: undefined,
-			});
-			return { token: accessToken, expiresAt: globalTokenExpiresAt };
-		}
-
-		// Prefer a still-valid stored token; otherwise the grant token if it hasn't
-		// expired.
-		if (storedToken && !storedExpired) {
-			return { token: storedToken, expiresAt: existing.globalTokenExpiresAt };
-		}
-		if (accessToken && !propsTokenExpired) {
-			return { token: accessToken, expiresAt: globalTokenExpiresAt };
-		}
-
-		// Nothing valid: the stored token (if any) is expired and the grant's frozen
-		// access token is expired/absent. Fail closed so callers never send a dead
-		// token; surfaces as a graceful reauth via the central 401 handler.
+		// Nothing valid: fail closed so callers never send a dead token; surfaces as a
+		// graceful reauth via the central 401 handler.
 		console.error(
 			`[keepwarm-debug] userGUID=${this.sessionInfo?.userGUID ?? "unknown"} REAUTH via reconcile: storedToken=${
-				storedToken ? "present" : "absent"
-			} storedExpired=${storedExpired} storedExpiresAt=${
-				existing.globalTokenExpiresAt ?? "unknown"
-			} propsExpired=${propsTokenExpired} propsExpiresAt=${
-				globalTokenExpiresAt ?? "unknown"
-			} hasRefreshToken=${!!globalRefreshToken} now=${Date.now()}`,
+				stored.globalToken ? "present" : "absent"
+			} outcome=${stored.outcome} storedExpiresAt=${
+				stored.globalTokenExpiresAt ?? "unknown"
+			} propsExpiresAt=${globalTokenExpiresAt ?? "unknown"} hasRefreshToken=${!!globalRefreshToken} now=${Date.now()}`,
 		);
 		this.globalToken = undefined;
 		throw new ThoughtSpotApiError(
 			401,
-			"reconcileGlobalTokenWithStorage",
+			"initGlobalTokenAndReconcileWithStorage",
 			"No valid token available. Please reauthenticate.",
 		);
 	}
@@ -1903,8 +1851,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const orgId = String(org_id);
 		span?.setAttribute("requested_org_id", orgId);
 
-		// Outside the try: a 401 here means the session has expired, not that the
-		// user can't access the org.
 		const globalToken = await this.initGlobalTokenAndReconcileWithStorage();
 		let orgToken: string;
 		try {
@@ -1915,6 +1861,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			).fetchOrgBearerToken(globalToken, orgId);
 		} catch (error) {
 			const status = this.apiErrorStatus(error);
+			// 401 is about the sign-in, not the org (that is a 400 or 403), so let
+			// callTool ask for a new sign-in.
+			if (status === 401) {
+				throw error;
+			}
 			if (status !== undefined && status >= 400 && status < 500) {
 				return this.createErrorResponse(
 					`You do not have access to org "${orgId}", or it does not exist. Call list_orgs to see the orgs you can access.`,

@@ -10,6 +10,10 @@ import { ThoughtSpotApiError } from "../types";
 // past half its life, so it never expires under an active session.
 export const ORG_TOKEN_VALIDITY_SEC = 24 * 60 * 60;
 
+// Limit on each token request. They normally take under a second; without a limit
+// a cluster that hangs would hold up every tool call waiting for the refresh.
+export const TOKEN_REQUEST_TIMEOUT_MS = 10 * 1000;
+
 // Working org-token mint path is /callosum/v1/v2/auth/token/fetch (the
 // /callosum/v2/... path 404s); the token is nested under data.token.
 const ORG_TOKEN_PATH = "/callosum/v1/v2/auth/token/fetch";
@@ -82,6 +86,7 @@ export async function fetchOrgToken({
 	const response = await fetch(`${instanceUrl}${ORG_TOKEN_PATH}?${params}`, {
 		method: "GET",
 		headers: tokenHeaders(bearerToken),
+		signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
 	});
 	const data = await readJsonOrThrow(response, "fetchOrgToken");
 	const token = extractToken(data);
@@ -112,6 +117,7 @@ export async function refreshGlobalToken({
 		headers: tokenHeaders(globalToken, {
 			"X-Refresh-Token": globalRefreshToken,
 		}),
+		signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
 	});
 	const data = (await readJsonOrThrow(response, "refreshGlobalToken")) as {
 		token?: string;

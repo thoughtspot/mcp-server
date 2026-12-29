@@ -71,23 +71,30 @@ function makeStorageNamespace(
 					store.set(id.name, { ...rec, orgToken: body.activeOrgToken });
 					return Response.json({ ok: true });
 				}
-				if (op === "global-token-data" && (init?.method ?? "GET") === "GET") {
-					const s = tokenStore?.get(id.name);
-					return Response.json({
-						globalToken: s?.globalToken ?? null,
-						globalTokenExpiresAt: s?.globalTokenExpiresAt ?? null,
-					});
-				}
-				if (op === "global-token-data" && init?.method === "POST") {
-					tokenStore?.set(id.name, JSON.parse(String(init?.body)));
-					return Response.json({ ok: true });
-				}
 				if (op === "last-seen" && init?.method === "POST") {
 					touchLog?.push(id.name);
 					return Response.json({ ok: true });
 				}
-				if (op === "ensure-fresh" && init?.method === "POST" && ensureFresh) {
-					return ensureFresh(id.name);
+				// Mirror the real DO: store the grant's token only when nothing valid is
+				// stored, then answer with the token to use.
+				if (op === "ensure-fresh" && init?.method === "POST") {
+					const { grant } = JSON.parse(String(init.body)) as { grant?: any };
+					const expired = (t: any) =>
+						typeof t.globalTokenExpiresAt === "number" &&
+						t.globalTokenExpiresAt <= Date.now();
+					const stored = tokenStore?.get(id.name);
+					if (grant && !expired(grant) && (!stored || expired(stored))) {
+						tokenStore?.set(id.name, grant);
+					}
+					if (ensureFresh) {
+						return ensureFresh(id.name);
+					}
+					const s = tokenStore?.get(id.name);
+					return Response.json({
+						globalToken: s?.globalToken ?? null,
+						globalTokenExpiresAt: s?.globalTokenExpiresAt ?? null,
+						outcome: "fresh",
+					});
 				}
 				return new Response("Not Found", { status: 404 });
 			},
@@ -721,21 +728,26 @@ describe("MCP Server org tools", () => {
 			expect(notify).toHaveBeenCalledTimes(1);
 		});
 
-		it("returns 'not accessible' when minting the org token 401s", async () => {
-			const { server } = makeServer({
+		// The cluster answers 400 or 403 when the user can't access the org, so a 401
+		// is about the sign-in itself.
+		it("asks to reauthenticate when minting the org token 401s", async () => {
+			const { server, store } = makeServer({
 				authMode: "oauth",
 				session: { orgsEnabled: true },
 				fetchOrgBearerToken: vi
 					.fn()
+					.mockResolvedValueOnce("org-0-token")
 					.mockRejectedValue(
-						new Error("fetchOrgBearerToken failed with status 401: nope"),
+						new ThoughtSpotApiError(401, "fetchOrgBearerToken", "nope"),
 					),
 			});
 			await server.init();
 			const { callTool } = connect(server);
 			const res = await callTool("switch_org", { org_id: 999 });
 			expect(res.isError).toBe(true);
-			expect(res.content[0].text).toMatch(/do not have access/i);
+			expect(res.content[0].text).toMatch(/reauthenticate/i);
+			expect(res.content[0].text).not.toMatch(/do not have access/i);
+			expect([...store.values()][0].activeOrgId).toBe("0");
 		});
 
 		it("asks to reauthenticate when the cluster token has expired, though the org token still works", async () => {
@@ -1494,97 +1506,60 @@ describe("MCP Server org tools", () => {
 		});
 	});
 
-	// The DO's alarm normally refreshes the global token 3 min before expiry. A tool
-	// call that finds it nearly expired (late or failed alarm) asks the DO to
-	// refresh it first instead of starting with a token about to die.
-	describe("on-use refresh of a nearly expired global token", () => {
-		const FAR = 1893456000000;
-		// A DO that refreshes on request: stores and returns a new token.
-		const refreshingDo =
-			(tokenStore: Map<string, any>, calls: string[]) => (name: string) => {
-				calls.push(name);
-				tokenStore.set(name, {
-					globalToken: "refreshed-global",
-					globalTokenExpiresAt: FAR,
-				});
-				return Response.json({
-					globalToken: "refreshed-global",
-					globalTokenExpiresAt: FAR,
+	// Each call that uses the global token gets it from the DO, which refreshes it
+	// first when it is about to expire (see user-token-store-server.spec.ts).
+	describe("the DO decides which global token a call uses", () => {
+		const makeNonOrgServer = (ensureFresh: () => Response) =>
+			makeServer({
+				authMode: "oauth",
+				session: { orgsEnabled: false, currentOrgId: "0" },
+				ensureFresh,
+			}).server;
+
+		it("uses the token the DO returns, on connect and on each tool call", async () => {
+			let n = 0;
+			const server = makeNonOrgServer(() =>
+				Response.json({
+					globalToken: `token-${++n}`,
+					globalTokenExpiresAt: Date.now() + 600_000,
 					outcome: "refreshed",
-				});
-			};
-
-		it("refreshes on connect when the grant token is about to expire", async () => {
-			const tokenStore = new Map<string, any>();
-			const calls: string[] = [];
-			const { server } = makeServer({
-				authMode: "oauth",
-				session: { orgsEnabled: false, currentOrgId: "0" },
-				tokenStore,
-				globalTokenExpiresAt: Date.now() + 60_000,
-				ensureFresh: refreshingDo(tokenStore, calls),
-			});
+				}),
+			);
 			await server.init();
-			expect(calls).toHaveLength(1);
-			expect((server as any).getActiveToken()).toBe("refreshed-global");
-		});
-
-		it("refreshes before a tool call when under 3 minutes are left", async () => {
-			const tokenStore = new Map<string, any>();
-			const calls: string[] = [];
-			const { server } = makeServer({
-				authMode: "oauth",
-				session: { orgsEnabled: false, currentOrgId: "0" },
-				tokenStore,
-				ensureFresh: refreshingDo(tokenStore, calls),
-			});
-			await server.init();
-			expect(calls).toEqual([]);
-			const key = [...tokenStore.keys()][0];
-			tokenStore.set(key, {
-				globalToken: "rotated-global",
-				globalTokenExpiresAt: Date.now() + 2.9 * 60_000,
-			});
-
+			expect((server as any).getActiveToken()).toBe("token-1");
 			const res = await connect(server).callTool("check_connectivity", {});
 			expect(res.isError).toBeFalsy();
-			expect(calls).toHaveLength(1);
-			expect((server as any).getActiveToken()).toBe("refreshed-global");
+			expect((server as any).getActiveToken()).toBe("token-2");
+			expect(n).toBe(2);
 		});
 
-		it("does not ask the DO to refresh when over 3 minutes are left", async () => {
-			const tokenStore = new Map<string, any>();
-			const calls: string[] = [];
-			const { server } = makeServer({
-				authMode: "oauth",
-				session: { orgsEnabled: false, currentOrgId: "0" },
-				tokenStore,
-				globalTokenExpiresAt: Date.now() + 3.1 * 60_000,
-				ensureFresh: refreshingDo(tokenStore, calls),
-			});
+		it("keeps using a token that is still valid when its refresh failed", async () => {
+			const server = makeNonOrgServer(() =>
+				Response.json({
+					globalToken: "old-but-valid",
+					globalTokenExpiresAt: Date.now() + 60_000,
+					outcome: "failed",
+				}),
+			);
 			await server.init();
-			await connect(server).callTool("check_connectivity", {});
-			expect(calls).toEqual([]);
-		});
-
-		it("keeps the current (still valid) token when the on-use refresh fails", async () => {
-			const tokenStore = new Map<string, any>();
-			const { server } = makeServer({
-				authMode: "oauth",
-				session: { orgsEnabled: false, currentOrgId: "0" },
-				tokenStore,
-				ensureFresh: () => new Response("boom", { status: 500 }),
-			});
-			await server.init();
-			const key = [...tokenStore.keys()][0];
-			tokenStore.set(key, {
-				globalToken: "rotated-global",
-				globalTokenExpiresAt: Date.now() + 60_000,
-			});
-
 			const res = await connect(server).callTool("check_connectivity", {});
 			expect(res.isError).toBeFalsy();
-			expect((server as any).getActiveToken()).toBe("rotated-global");
+			expect((server as any).getActiveToken()).toBe("old-but-valid");
+		});
+
+		it("asks to reauthenticate when the DO's token has expired, even if the grant's expiry is unknown", async () => {
+			const server = makeNonOrgServer(() =>
+				Response.json({
+					globalToken: "global-token",
+					globalTokenExpiresAt: Date.now() - 1,
+					outcome: "expired",
+				}),
+			);
+			(server as any).ctx.props.globalTokenExpiresAt = undefined;
+			await server.init();
+			const res = await connect(server).callTool("check_connectivity", {});
+			expect(res.isError).toBe(true);
+			expect(res.content[0].text).toMatch(/reauthenticate/i);
 		});
 	});
 });
