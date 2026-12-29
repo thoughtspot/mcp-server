@@ -849,6 +849,39 @@ describe("UserTokenStoreSQLite", () => {
 					outcome: "refreshed",
 				});
 			});
+
+			// A server still on the previous release calls these during a deploy.
+			describe("/global-token-data, for the previous release", () => {
+				const read = async () =>
+					(
+						await server.fetch(makeRequest("GET", "global-token-data"))
+					).json() as Promise<Partial<EnsureFreshResult>>;
+				const write = (body: unknown) =>
+					server.fetch(makeRequest("POST", "global-token-data", body));
+
+				it("stores the sign-in token, sets the timer and returns the token", async () => {
+					expect(await read()).toEqual({
+						globalToken: null,
+						globalTokenExpiresAt: null,
+					});
+					const signIn = seedBody({
+						globalTokenExpiresAt: Date.now() + TEN_MIN_MS,
+					});
+					expect((await write(signIn)).ok).toBe(true);
+					expect(await read()).toEqual({
+						globalToken: signIn.globalToken,
+						globalTokenExpiresAt: signIn.globalTokenExpiresAt,
+					});
+					expectAlarmBefore(Date.now() + TEN_MIN_MS);
+				});
+
+				it("never replaces a valid token", async () => {
+					await seed({ globalTokenExpiresAt: Date.now() + TEN_MIN_MS });
+					const before = stored();
+					await write(seedBody({ globalToken: "late-sign-in-token" }));
+					expect(stored()).toEqual(before);
+				});
+			});
 		});
 
 		// Stands in for a cluster that never answers: each request ends only when

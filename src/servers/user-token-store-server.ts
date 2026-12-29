@@ -107,7 +107,9 @@ const isOrgAccessDenied = (error: unknown): boolean =>
 	error instanceof ThoughtSpotApiError &&
 	(error.status === 400 || error.status === 403);
 
-const isExpired = (token: GlobalTokenData): boolean =>
+export const isExpired = (token: {
+	globalTokenExpiresAt?: number | null;
+}): boolean =>
 	typeof token.globalTokenExpiresAt === "number" &&
 	token.globalTokenExpiresAt <= Date.now();
 
@@ -217,6 +219,25 @@ export class UserTokenStoreSQLite {
 						grant?: GlobalTokenData;
 					};
 					return Response.json(await this.ensureFresh(grant));
+				}
+
+				// Both /global-token-data routes are only for servers still on the
+				// previous release, which reach this store for some seconds during a
+				// deploy. Remove them in the next release.
+				case "GET /global-token-data": {
+					const store =
+						await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY);
+					return Response.json({
+						globalToken: store?.globalToken ?? null,
+						globalTokenExpiresAt: store?.globalTokenExpiresAt ?? null,
+					});
+				}
+
+				case "POST /global-token-data": {
+					await this.storeGrantIfNeeded(
+						(await request.json()) as GlobalTokenData,
+					);
+					return Response.json({ ok: true });
 				}
 
 				// Sent on every tool call, without the call waiting for it. Also

@@ -1,6 +1,7 @@
-import type {
-	EnsureFreshResult,
-	GlobalTokenData,
+import {
+	type EnsureFreshResult,
+	type GlobalTokenData,
+	isExpired,
 } from "../servers/user-token-store-server";
 
 // Client for the per-user org/token Durable Object (UserTokenStoreSQLite,
@@ -94,6 +95,9 @@ export class OrgStorageServiceClient {
 				body: JSON.stringify({ grant }),
 			},
 		);
+		if (response.status === 404) {
+			return this.getTokenFromPreviousRelease(grant);
+		}
 		if (!response.ok) {
 			const body = await response.text();
 			throw new Error(
@@ -101,6 +105,40 @@ export class OrgStorageServiceClient {
 			);
 		}
 		return (await response.json()) as EnsureFreshResult;
+	}
+
+	// For some seconds during a deploy, the DO can still run the previous release,
+	// which has no ensure-fresh route. Do the same with its routes, except for the
+	// refresh. Remove this with those routes in the next release.
+	private async getTokenFromPreviousRelease(
+		grant?: GlobalTokenData,
+	): Promise<EnsureFreshResult> {
+		const id = OrgStorageServiceClient.STORAGE_STUB_ID;
+		const request = async (method: "GET" | "POST", body?: GlobalTokenData) => {
+			const response = await this.stubFor(id).fetch(
+				this.url(id, "global-token-data"),
+				{ method, headers: this.headers(), body: body && JSON.stringify(body) },
+			);
+			if (!response.ok) {
+				throw new Error(
+					`Failed to ${method} global token data (${response.status}): ${await response.text()}`,
+				);
+			}
+			return response.json();
+		};
+		const stored = (await request("GET")) as Omit<EnsureFreshResult, "outcome">;
+		if (stored.globalToken && !isExpired(stored)) {
+			return { ...stored, outcome: "fresh" };
+		}
+		if (!grant || isExpired(grant)) {
+			return { ...stored, outcome: "absent" };
+		}
+		await request("POST", grant);
+		return {
+			globalToken: grant.globalToken,
+			globalTokenExpiresAt: grant.globalTokenExpiresAt ?? null,
+			outcome: "fresh",
+		};
 	}
 
 	async setLastSeen(): Promise<void> {
