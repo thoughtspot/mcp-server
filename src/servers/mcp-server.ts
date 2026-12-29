@@ -107,7 +107,7 @@ import {
 	recordGetDataFailure,
 	summarizeUpstreamError,
 } from "./upstream-error-utils";
-import { ON_USE_REFRESH_MIN_VALIDITY_MS } from "./user-token-store-server";
+import { REFRESH_LEAD_MS } from "./user-token-store-server";
 import {
 	type VersionConfig,
 	resolveApiVersion,
@@ -291,15 +291,15 @@ export class MCPServer extends BaseMCPServer {
 
 	// Resolves the global cluster token (see reconcileGlobalTokenWithStorage), then
 	// refreshes it on use when it is close to expiry, so a tool never starts with a
-	// token about to die. The DO's alarm normally refreshes well before this; this
-	// covers a late or failed alarm. Sets and returns this.globalToken; throws 401
-	// when no valid token exists.
+	// token about to die. The DO's alarm is due at the same point and normally does
+	// it; this covers a late or failed alarm. Sets and returns this.globalToken;
+	// throws 401 when no valid token exists.
 	private async initGlobalTokenAndReconcileWithStorage(): Promise<string> {
 		const { token, expiresAt } = await this.reconcileGlobalTokenWithStorage();
 		this.globalToken = token;
 		if (
 			typeof expiresAt !== "number" ||
-			expiresAt - Date.now() > ON_USE_REFRESH_MIN_VALIDITY_MS
+			expiresAt - Date.now() > REFRESH_LEAD_MS
 		) {
 			return token;
 		}

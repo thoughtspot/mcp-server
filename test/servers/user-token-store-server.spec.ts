@@ -904,7 +904,7 @@ describe("UserTokenStoreSQLite", () => {
 				);
 
 			it("returns the stored token without refreshing when enough life is left", async () => {
-				const expiresAt = Date.now() + 5 * MIN_MS;
+				const expiresAt = Date.now() + 3.1 * MIN_MS;
 				await seed({ globalTokenExpiresAt: expiresAt });
 				const fetchSpy = vi.spyOn(globalThis, "fetch");
 				const res = await ensureFresh();
@@ -917,8 +917,9 @@ describe("UserTokenStoreSQLite", () => {
 				fetchSpy.mockRestore();
 			});
 
-			it("refreshes and returns the new token when less than minValidityMs is left", async () => {
-				await seed({ globalTokenExpiresAt: Date.now() + MIN_MS });
+			// Same limit as the alarm, so a late or failed alarm is covered at once.
+			it("refreshes and returns the new token when under 3 minutes are left", async () => {
+				await seed({ globalTokenExpiresAt: Date.now() + 2.9 * MIN_MS });
 				const newExpiry = Date.now() + TEN_MIN_MS;
 				const fetchSpy = vi
 					.spyOn(globalThis, "fetch")

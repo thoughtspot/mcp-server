@@ -13,8 +13,9 @@ const ORG_TOKEN_EXPIRES_AT_KEY = "active-org-token-expires-at";
 const GLOBAL_TOKEN_KEY = "global-token-details";
 const SESSION_IDLE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
-// The refresh alarm fires this long before the cluster token's real expiry: a
-// 10-minute token is refreshed 7 min after it was issued. A failed refresh has
+// The cluster token is refreshed this long before its real expiry: a 10-minute
+// token is refreshed 7 min after it was issued. The alarm does it; a tool call
+// does it too if the alarm was late or its refresh failed. A failed refresh has
 // this long to be retried before the user must sign in again.
 export const REFRESH_LEAD_MS = 3 * 60 * 1000;
 // Floor on every alarm delay, so a bad expiry can never spin the alarm.
@@ -25,9 +26,6 @@ export const UNKNOWN_EXPIRY_REFRESH_DELAY_MS = 5 * 60 * 1000;
 // only while the current token is still valid.
 export const RETRY_BASE_DELAY_MS = 30 * 1000;
 export const RETRY_MAX_DELAY_MS = 15 * 60 * 1000;
-// A tool call refreshes the token itself when less than this is left. Below the
-// alarm's lead, so normally the alarm has already refreshed it.
-export const ON_USE_REFRESH_MIN_VALIDITY_MS = 2 * 60 * 1000;
 const ORG_TOKEN_VALIDITY_MS = ORG_TOKEN_VALIDITY_SEC * 1000;
 // The org token is re-minted unless it outlives the new global token by this. It
 // then never runs out between refreshes, and short global tokens (refreshed every
@@ -290,7 +288,7 @@ export class UserTokenStoreSQLite {
 		// Unknown expiry is left to the alarm, rather than refreshing every call.
 		const expiresAt = store.globalTokenExpiresAt ?? Number.POSITIVE_INFINITY;
 		const timeLeft = expiresAt - Date.now();
-		if (timeLeft > ON_USE_REFRESH_MIN_VALIDITY_MS) {
+		if (timeLeft > REFRESH_LEAD_MS) {
 			return result(store, "fresh");
 		}
 		// Can't be refreshed any more; the alarm stops for these on its own.

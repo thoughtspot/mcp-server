@@ -1494,7 +1494,7 @@ describe("MCP Server org tools", () => {
 		});
 	});
 
-	// The DO's alarm normally refreshes the global token well before expiry. A tool
+	// The DO's alarm normally refreshes the global token 3 min before expiry. A tool
 	// call that finds it nearly expired (late or failed alarm) asks the DO to
 	// refresh it first instead of starting with a token about to die.
 	describe("on-use refresh of a nearly expired global token", () => {
@@ -1529,7 +1529,7 @@ describe("MCP Server org tools", () => {
 			expect((server as any).getActiveToken()).toBe("refreshed-global");
 		});
 
-		it("refreshes before a tool call when the stored token is about to expire", async () => {
+		it("refreshes before a tool call when under 3 minutes are left", async () => {
 			const tokenStore = new Map<string, any>();
 			const calls: string[] = [];
 			const { server } = makeServer({
@@ -1543,7 +1543,7 @@ describe("MCP Server org tools", () => {
 			const key = [...tokenStore.keys()][0];
 			tokenStore.set(key, {
 				globalToken: "rotated-global",
-				globalTokenExpiresAt: Date.now() + 60_000,
+				globalTokenExpiresAt: Date.now() + 2.9 * 60_000,
 			});
 
 			const res = await connect(server).callTool("check_connectivity", {});
@@ -1552,13 +1552,14 @@ describe("MCP Server org tools", () => {
 			expect((server as any).getActiveToken()).toBe("refreshed-global");
 		});
 
-		it("does not ask the DO to refresh when the token has plenty of life left", async () => {
+		it("does not ask the DO to refresh when over 3 minutes are left", async () => {
 			const tokenStore = new Map<string, any>();
 			const calls: string[] = [];
 			const { server } = makeServer({
 				authMode: "oauth",
 				session: { orgsEnabled: false, currentOrgId: "0" },
 				tokenStore,
+				globalTokenExpiresAt: Date.now() + 3.1 * 60_000,
 				ensureFresh: refreshingDo(tokenStore, calls),
 			});
 			await server.init();
