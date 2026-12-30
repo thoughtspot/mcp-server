@@ -30,10 +30,12 @@ export const GET_DATA_TIMEOUT_MS = 30_000;
 // Answer-backed tiles; notes/filters 400 the data call ("Invalid vizId").
 const ANSWER_VIZ_TYPES = new Set(["TABLE", "CHART"]);
 
-// "Unbounded" record_size for Liveboards (int32 max; they 500 if it can't hold
-// the whole viz). Pulls the full viz into memory then caps client-side — don't
-// lower to bound memory without verifying the endpoint honors a smaller value.
-export const LIVEBOARD_RECORD_SIZE = 2_147_483_647;
+// "Unbounded" record_size for Liveboards (they 500 if it can't hold the whole
+// viz). Pulls the full viz into memory then caps client-side — don't lower to
+// bound memory without verifying the endpoint honors a smaller value.
+// One below int32 max on purpose: the load balancer in front of the cluster
+// blocks any request containing int32 max itself (SCAL-364409).
+export const LIVEBOARD_RECORD_SIZE = 2_147_483_646;
 
 // Answers and Liveboards expose fetchable data; a LIVEBOARD_VIZ fetches via its
 // parent Liveboard's endpoint.
@@ -296,10 +298,13 @@ export async function getData(
 		return { data: mapContents(contents, maxRows) };
 	}
 
-	// Answers cap rows via record_size; Liveboards need the whole viz, capped
-	// client-side in mapContents.
+	// Answers cap rows via record_size, clamped so a caller asking for "all rows"
+	// can't send a number the load balancer blocks. Liveboards need the whole viz,
+	// capped client-side in mapContents.
 	const recordSize =
-		objectType === ANSWER_TYPE ? maxRows : LIVEBOARD_RECORD_SIZE;
+		objectType === ANSWER_TYPE
+			? Math.min(maxRows, LIVEBOARD_RECORD_SIZE)
+			: LIVEBOARD_RECORD_SIZE;
 	const data = await postJson(
 		ctx,
 		endpoint,
