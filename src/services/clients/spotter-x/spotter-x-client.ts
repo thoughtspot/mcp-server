@@ -24,12 +24,47 @@ function spotterXRequestOptions(): ApiRequestOptions {
 }
 
 // Labels and settings every MCP-created session carries, on both the default and Analyst paths
-const MCP_SESSION_LABELS = { client: "mcp-server" };
-const MCP_SESSION_SETTINGS = {
+const SPOTTERX_SESSION_LABELS = { client: "mcp-server" };
+const SPOTTERX_SESSION_SETTINGS = {
 	connector_tool_approvals: false,
 	enable_spotql: false,
 	gen_ui_summary: false,
 };
+
+/*
+ * Create a session on one of the agents service's session endpoints and return its id.
+ * A non-ok response throws ThoughtSpotApiError with the raw error body.
+ */
+async function postSpotterXSession(
+	ctx: ClientContext,
+	endpoint: string,
+	operation: string,
+	body: Record<string, unknown>,
+): Promise<AgentConversation> {
+	const response = await fetchApi(ctx, endpoint, {
+		...spotterXRequestOptions(),
+		// Names this server as the request origin, so the warehouse queries behind the
+		// session's answers can be attributed to MCP traffic. The detail carries the
+		// downstream client's User-Agent, verbatim
+		headers: {
+			"x-ba-request-origin": "mcp",
+			...(ctx.userAgent && { "x-ba-request-origin-detail": ctx.userAgent }),
+		},
+		json: { ...body, labels: SPOTTERX_SESSION_LABELS },
+	});
+
+	if (!response.ok) {
+		const errorText = await response.text();
+		throw new ThoughtSpotApiError(response.status, operation, errorText);
+	}
+
+	const data: any = await response.json();
+	const conversationId = data?.session?.id ?? data?.id;
+	if (!conversationId) {
+		throw new Error("Could not extract session id from response.");
+	}
+	return { conversation_id: conversationId } as AgentConversation;
+}
 
 /*
  * Create a SpotterX conversation
@@ -46,17 +81,11 @@ export async function createSpotterXConversation(
 		dataSourceId?: string;
 	},
 ): Promise<AgentConversation> {
-	const endpoint = "/agents/v1/agents/spotterx/sessions";
-	const response = await fetchApi(ctx, endpoint, {
-		...spotterXRequestOptions(),
-		// Names this server as the request origin, so the warehouse queries behind the
-		// session's answers can be attributed to MCP traffic. The detail carries the
-		// downstream client's User-Agent, verbatim
-		headers: {
-			"x-ba-request-origin": "mcp",
-			...(ctx.userAgent && { "x-ba-request-origin-detail": ctx.userAgent }),
-		},
-		json: {
+	return postSpotterXSession(
+		ctx,
+		"/agents/v1/agents/spotterx/sessions",
+		"createSpotterXConversation",
+		{
 			user_id: ctx.userId,
 			tenant_id: ctx.tenantId,
 			org_id: ctx.orgId,
@@ -64,33 +93,16 @@ export async function createSpotterXConversation(
 			// Keeps these chats out of the Spotter UI's chat lists, which filter by object
 			// type. They stay persisted and can still be fetched through the API
 			object_type: "mcp",
-			labels: MCP_SESSION_LABELS,
 			settings_override: {
 				map: {
-					...MCP_SESSION_SETTINGS,
+					...SPOTTERX_SESSION_SETTINGS,
 					enable_dataset_search:
 						isSpotterDataSourceDiscoveryEnabled && !dataSourceId,
 				},
 			},
 			...(dataSourceId && { context: { dataset_ids: [dataSourceId] } }),
 		},
-	});
-
-	if (!response.ok) {
-		const errorText = await response.text();
-		throw new ThoughtSpotApiError(
-			response.status,
-			"createSpotterXConversation",
-			errorText,
-		);
-	}
-
-	const data: any = await response.json();
-	const conversationId = data?.session?.id ?? data?.id;
-	if (!conversationId) {
-		throw new Error("Could not extract session id from response.");
-	}
-	return { conversation_id: conversationId } as AgentConversation;
+	);
 }
 
 // The ErrorInfo reason (e.g. ANALYST_NOT_FOUND) in a gRPC-style error body, if there is one
@@ -119,41 +131,34 @@ export async function createSpotterXAnalystSession(
 	ctx: ClientContext,
 	{ analystId, saved }: { analystId: string; saved: boolean },
 ): Promise<AgentConversation> {
-	const response = await fetchApi(ctx, "/agents/v1/sessions/analyst-sessions", {
-		...spotterXRequestOptions(),
-		headers: {
-			"x-ba-request-origin": "mcp",
-			...(ctx.userAgent && { "x-ba-request-origin-detail": ctx.userAgent }),
-		},
-		json: {
-			analyst_id: analystId,
-			saved,
-			settings_override: { map: MCP_SESSION_SETTINGS },
-			labels: MCP_SESSION_LABELS,
-		},
-	});
-
-	if (!response.ok) {
-		const errorText = await response.text();
-		const operation = "createSpotterXAnalystSession";
-		const reason = agentsErrorReason(errorText);
+	const operation = "createSpotterXAnalystSession";
+	try {
+		return await postSpotterXSession(
+			ctx,
+			"/agents/v1/sessions/analyst-sessions",
+			operation,
+			{
+				analyst_id: analystId,
+				saved,
+				settings_override: { map: SPOTTERX_SESSION_SETTINGS },
+			},
+		);
+	} catch (error) {
+		if (!(error instanceof ThoughtSpotApiError)) {
+			throw error;
+		}
+		const { status, body = "" } = error;
+		const reason = agentsErrorReason(body);
 		// The reasons come from the agents service (proxy/convex/analysts.go mapAnalystError,
 		// SCAL-360631). We never match on message text.
-		if (response.status === 404 && reason === "ANALYST_NOT_FOUND") {
-			throw new AnalystNotFoundError(response.status, operation, errorText);
+		if (status === 404 && reason === "ANALYST_NOT_FOUND") {
+			throw new AnalystNotFoundError(status, operation, body);
 		}
-		if (response.status === 403 && reason === "ANALYST_ACCESS_DENIED") {
-			throw new AnalystAccessDeniedError(response.status, operation, errorText);
+		if (status === 403 && reason === "ANALYST_ACCESS_DENIED") {
+			throw new AnalystAccessDeniedError(status, operation, body);
 		}
-		throw new ThoughtSpotApiError(response.status, operation, errorText);
+		throw error;
 	}
-
-	const data: any = await response.json();
-	const conversationId = data?.session?.id ?? data?.id;
-	if (!conversationId) {
-		throw new Error("Could not extract session id from response.");
-	}
-	return { conversation_id: conversationId } as AgentConversation;
 }
 
 /*

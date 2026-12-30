@@ -341,6 +341,38 @@ describe("spotter-x-client", () => {
 			expect(result).toEqual({ conversation_id: "s-1" });
 		});
 
+		it("sends no origin detail when the downstream User-Agent is unknown", async () => {
+			(fetch as any).mockResolvedValue(okResponse({ session: { id: "s-1" } }));
+
+			await create();
+
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(init.headers["x-ba-request-origin"]).toBe("mcp");
+			expect(init.headers).not.toHaveProperty("x-ba-request-origin-detail");
+		});
+
+		it("passes the downstream User-Agent verbatim as the origin detail", async () => {
+			const userAgent = "Claude-User/1.0 (+https://claude.ai)";
+			const clientWithUserAgent = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				...identity,
+				userAgent,
+			}) as any;
+			(fetch as any).mockResolvedValue(okResponse({ session: { id: "s-1" } }));
+
+			await clientWithUserAgent.createSpotterXAnalystSession({
+				analystId,
+				saved: true,
+			});
+
+			const [, init] = (fetch as any).mock.calls[0];
+			expect(init.headers["x-ba-request-origin"]).toBe("mcp");
+			expect(init.headers["x-ba-request-origin-detail"]).toBe(userAgent);
+			// Our own outbound User-Agent is unchanged
+			expect(init.headers["user-agent"]).toBe("ThoughtSpot-ts-client");
+		});
+
 		it("sends saved=false when chat history is disabled", async () => {
 			(fetch as any).mockResolvedValue(okResponse({ session: { id: "s-1" } }));
 
