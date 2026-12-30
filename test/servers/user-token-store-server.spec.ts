@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
 import {
-	type EnsureFreshResult,
 	MAX_UNKNOWN_EXPIRY_FAILURES,
 	MIN_ALARM_DELAY_MS,
 	RETRY_BASE_DELAY_MS,
@@ -80,12 +80,16 @@ function createMockStorage() {
 	};
 }
 
-function createServer(mock: ReturnType<typeof createMockStorage>) {
+function createServer(
+	mock: ReturnType<typeof createMockStorage>,
+	env: Record<string, unknown> = {},
+) {
 	const state = {
 		storage: mock.storage,
 		id: { toString: () => "test-do-id-000000" },
+		waitUntil: () => {},
 	} as unknown as DurableObjectState;
-	return new UserTokenStoreSQLite(state, {} as Env);
+	return new UserTokenStoreSQLite(state, env as unknown as Env);
 }
 
 // Unsigned JWT with the given payload (only the payload is ever read).
@@ -232,7 +236,7 @@ describe("UserTokenStoreSQLite", () => {
 				TEN_MIN_MS;
 			vi.setSystemTime(Math.min(now, issuedAt));
 			const res = await server.fetch(
-				makeRequest("POST", "ensure-fresh", { grant: seedBody(overrides) }),
+				makeRequest("POST", "global-token-data", seedBody(overrides)),
 			);
 			vi.setSystemTime(now);
 			return res;
@@ -785,6 +789,38 @@ describe("UserTokenStoreSQLite", () => {
 		describe("storing the sign-in token", () => {
 			const stored = () =>
 				mock.store.get("global-token-details") as Record<string, unknown>;
+			const read = async () =>
+				(
+					await server.fetch(makeRequest("GET", "global-token-data"))
+				).json() as Promise<{
+					globalToken: string | null;
+					globalTokenExpiresAt: number | null;
+				}>;
+			const write = (body: unknown) =>
+				server.fetch(makeRequest("POST", "global-token-data", body));
+
+			it("stores the sign-in token, sets the timer and returns the token", async () => {
+				expect(await read()).toEqual({
+					globalToken: null,
+					globalTokenExpiresAt: null,
+				});
+				const signIn = seedBody({
+					globalTokenExpiresAt: Date.now() + TEN_MIN_MS,
+				});
+				expect((await write(signIn)).ok).toBe(true);
+				expect(await read()).toEqual({
+					globalToken: signIn.globalToken,
+					globalTokenExpiresAt: Date.now() + TEN_MIN_MS,
+				});
+				expectAlarmBefore(Date.now() + TEN_MIN_MS);
+			});
+
+			it("never replaces a valid token", async () => {
+				await seed({ globalTokenExpiresAt: Date.now() + TEN_MIN_MS });
+				const before = stored();
+				await write(seedBody({ globalToken: "late-sign-in-token" }));
+				expect(stored()).toEqual(before);
+			});
 
 			it("does not put the old token back when a session sends it after a refresh", async () => {
 				const signIn = { globalTokenExpiresAt: Date.now() + 3 * MIN_MS };
@@ -798,13 +834,9 @@ describe("UserTokenStoreSQLite", () => {
 				);
 				await server.alarm();
 				const alarm = mock.alarm;
-				const res = await server.fetch(
-					makeRequest("POST", "ensure-fresh", { grant: seedBody(signIn) }),
-				);
+				await write(seedBody(signIn));
 				fetchSpy.mockRestore();
-				expect(((await res.json()) as EnsureFreshResult).globalToken).toBe(
-					"access-2",
-				);
+				expect((await read()).globalToken).toBe("access-2");
 				expect(stored()).toMatchObject({
 					globalToken: "access-2",
 					globalRefreshToken: "refresh-2",
@@ -823,64 +855,27 @@ describe("UserTokenStoreSQLite", () => {
 			});
 
 			it("does not store a sign-in token that has already expired", async () => {
-				const res = await server.fetch(
-					makeRequest("POST", "ensure-fresh", {
-						grant: seedBody({ globalTokenExpiresAt: Date.now() - 1000 }),
-					}),
-				);
-				expect(((await res.json()) as EnsureFreshResult).outcome).toBe(
-					"absent",
-				);
+				await write(seedBody({ globalTokenExpiresAt: Date.now() - 1000 }));
 				expect(stored()).toBeUndefined();
 			});
 
-			it("refreshes a sign-in token that is about to expire in the same call", async () => {
-				const fetchSpy = vi
-					.spyOn(globalThis, "fetch")
-					.mockResolvedValue(Response.json({ token: "access-2" }));
-				const res = await server.fetch(
-					makeRequest("POST", "ensure-fresh", {
-						grant: seedBody({ globalTokenExpiresAt: Date.now() + MIN_MS }),
-					}),
-				);
-				fetchSpy.mockRestore();
-				expect(await res.json()).toMatchObject({
-					globalToken: "access-2",
-					outcome: "refreshed",
-				});
+			it("sets the timer 10 s ahead for a sign-in token that is about to expire", async () => {
+				await write(seedBody({ globalTokenExpiresAt: Date.now() + MIN_MS }));
+				expect(mock.alarm).toBe(Date.now() + MIN_ALARM_DELAY_MS);
 			});
 
-			// A server still on the previous release calls these during a deploy.
-			describe("/global-token-data, for the previous release", () => {
-				const read = async () =>
-					(
-						await server.fetch(makeRequest("GET", "global-token-data"))
-					).json() as Promise<Partial<EnsureFreshResult>>;
-				const write = (body: unknown) =>
-					server.fetch(makeRequest("POST", "global-token-data", body));
-
-				it("stores the sign-in token, sets the timer and returns the token", async () => {
-					expect(await read()).toEqual({
-						globalToken: null,
-						globalTokenExpiresAt: null,
-					});
-					const signIn = seedBody({
-						globalTokenExpiresAt: Date.now() + TEN_MIN_MS,
-					});
-					expect((await write(signIn)).ok).toBe(true);
-					expect(await read()).toEqual({
-						globalToken: signIn.globalToken,
-						globalTokenExpiresAt: signIn.globalTokenExpiresAt,
-					});
-					expectAlarmBefore(Date.now() + TEN_MIN_MS);
-				});
-
-				it("never replaces a valid token", async () => {
-					await seed({ globalTokenExpiresAt: Date.now() + TEN_MIN_MS });
-					const before = stored();
-					await write(seedBody({ globalToken: "late-sign-in-token" }));
-					expect(stored()).toEqual(before);
-				});
+			it("leaves refreshing to the timer: tool calls never ask the cluster", async () => {
+				const signIn = { globalTokenExpiresAt: Date.now() + MIN_MS };
+				await seed(signIn);
+				const alarm = mock.alarm;
+				const fetchSpy = vi.spyOn(globalThis, "fetch");
+				// What the server sends for each tool call.
+				await server.fetch(makeRequest("POST", "last-seen"));
+				await write(seedBody(signIn));
+				expect((await read()).globalToken).toBe("access-1");
+				expect(fetchSpy).not.toHaveBeenCalled();
+				fetchSpy.mockRestore();
+				expect(mock.alarm).toBe(alarm);
 			});
 		});
 
@@ -900,12 +895,13 @@ describe("UserTokenStoreSQLite", () => {
 						);
 					}),
 			);
-			const call = server.fetch(makeRequest("POST", "ensure-fresh", {}));
+			const run = server.alarm();
 			await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
 			timeout.abort();
-			expect(await (await call).json()).toMatchObject({
+			await run;
+			expect(mock.store.get("global-token-details")).toMatchObject({
 				globalToken: "access-1",
-				outcome: "failed",
+				consecutiveRefreshFailures: 1,
 			});
 			expect(timeoutSpy).toHaveBeenCalledWith(TOKEN_REQUEST_TIMEOUT_MS);
 			expect(mock.alarm).toBe(Date.now() + RETRY_BASE_DELAY_MS);
@@ -1108,157 +1104,220 @@ describe("UserTokenStoreSQLite", () => {
 			spy.mockRestore();
 		});
 
-		describe("on-use refresh (POST /ensure-fresh)", () => {
-			const ensureFresh = async () =>
-				(await (
-					await server.fetch(makeRequest("POST", "ensure-fresh", {}))
-				).json()) as EnsureFreshResult;
+		describe("metrics", () => {
+			// Every recorded metric, read back from what is sent to Grafana.
+			let recorded: {
+				name: string;
+				value: number;
+				labels: Record<string, string>;
+				buckets?: readonly number[];
+			}[];
+			let cluster: (url: string) => Response;
+			let fetchSpy: ReturnType<typeof vi.spyOn>;
 
-			const refreshResponse = (expiresAt: number) =>
-				new Response(
-					JSON.stringify({ token: "access-2", tokenExpiryDuration: expiresAt }),
-					{ status: 200 },
-				);
-
-			it("returns the stored token without refreshing when enough life is left", async () => {
-				const expiresAt = Date.now() + 3.1 * MIN_MS;
-				await seed({ globalTokenExpiresAt: expiresAt });
-				const fetchSpy = vi.spyOn(globalThis, "fetch");
-				const res = await ensureFresh();
-				expect(fetchSpy).not.toHaveBeenCalled();
-				expect(res).toEqual({
-					globalToken: "access-1",
-					globalTokenExpiresAt: expiresAt,
-					outcome: "fresh",
+			beforeEach(() => {
+				recorded = [];
+				cluster = () =>
+					Response.json({
+						token: "access-2",
+						tokenExpiryDuration: Date.now() + TEN_MIN_MS,
+					});
+				server = createServer(mock, {
+					METRICS_SINK_MODE: "grafana",
+					GRAFANA_OTLP_ENDPOINT: "https://metrics.test/otlp",
 				});
-				fetchSpy.mockRestore();
-			});
-
-			// Same limit as the alarm, so a late or failed alarm is covered at once.
-			it("refreshes and returns the new token when under 3 minutes are left", async () => {
-				await seed({ globalTokenExpiresAt: Date.now() + 2.9 * MIN_MS });
-				const newExpiry = Date.now() + TEN_MIN_MS;
-				const fetchSpy = vi
+				fetchSpy = vi
 					.spyOn(globalThis, "fetch")
-					.mockResolvedValue(refreshResponse(newExpiry));
-				const res = await ensureFresh();
-				fetchSpy.mockRestore();
-				expect(res).toEqual({
-					globalToken: "access-2",
-					globalTokenExpiresAt: newExpiry,
-					outcome: "refreshed",
-				});
-				expectAlarmBefore(newExpiry);
+					.mockImplementation(async (url, init) => {
+						if (!String(url).startsWith("https://metrics.test/")) {
+							return cluster(String(url));
+						}
+						const body = JSON.parse(String(init?.body));
+						for (const m of body.resourceMetrics[0].scopeMetrics[0].metrics) {
+							for (const point of (m.sum ?? m.histogram).dataPoints) {
+								recorded.push({
+									name: m.name,
+									value: point.asDouble ?? point.sum,
+									labels: Object.fromEntries(
+										point.attributes.map((a: any) => [
+											a.key,
+											a.value.stringValue,
+										]),
+									),
+									buckets: point.explicitBounds,
+								});
+							}
+						}
+						return new Response();
+					});
 			});
+			afterEach(() => fetchSpy.mockRestore());
 
-			it("concurrent tool calls and the alarm share ONE refresh", async () => {
-				await seed({ globalTokenExpiresAt: Date.now() + MIN_MS });
-				let release!: (r: Response) => void;
-				const pending = new Promise<Response>((resolve) => {
-					release = resolve;
-				});
-				const fetchSpy = vi
-					.spyOn(globalThis, "fetch")
-					.mockImplementation(() => pending);
-				const calls = Promise.all([
-					ensureFresh(),
-					ensureFresh(),
-					server.alarm(),
+			const of = (name: string) => recorded.filter((m) => m.name === name);
+
+			it("records how long before the real expiry the refresh started, and how late the timer was", async () => {
+				await seed({ globalTokenExpiresAt: Date.now() + TEN_MIN_MS });
+				const scheduledTime = mock.alarm as number;
+				vi.setSystemTime(scheduledTime + 1500);
+				await server.alarm({ isRetry: false, scheduledTime });
+
+				const labels = { outcome: "success", is_retry: "false" };
+				expect(of(METRIC_NAMES.tokenRefreshTotal)).toMatchObject([
+					{ value: 1, labels },
 				]);
-				// Let all three reach the in-flight refresh before it completes.
-				await new Promise((r) => setTimeout(r, 0));
-				release(refreshResponse(Date.now() + TEN_MIN_MS));
-				const [a, b] = await calls;
-				expect(fetchSpy).toHaveBeenCalledTimes(1);
-				expect(a.globalToken).toBe("access-2");
-				expect(b.globalToken).toBe("access-2");
-				fetchSpy.mockRestore();
-			});
-
-			it("a tool call's last-seen ping refreshes a token about to expire", async () => {
-				await seed({ globalTokenExpiresAt: Date.now() + MIN_MS });
-				const fetchSpy = vi
-					.spyOn(globalThis, "fetch")
-					.mockResolvedValue(refreshResponse(Date.now() + TEN_MIN_MS));
-				await server.fetch(makeRequest("POST", "last-seen"));
-				expect(fetchSpy).toHaveBeenCalledTimes(1);
-				// Plenty of life left now, so the next ping leaves it alone.
-				await server.fetch(makeRequest("POST", "last-seen"));
-				expect(fetchSpy).toHaveBeenCalledTimes(1);
-				fetchSpy.mockRestore();
-				expect(
-					(mock.store.get("global-token-details") as { globalToken: string })
-						.globalToken,
-				).toBe("access-2");
-			});
-
-			it("leaves a token with unknown expiry to the alarm", async () => {
-				await seed();
-				const fetchSpy = vi.spyOn(globalThis, "fetch");
-				const res = await ensureFresh();
-				expect(fetchSpy).not.toHaveBeenCalled();
-				expect(res.outcome).toBe("fresh");
-				fetchSpy.mockRestore();
-			});
-
-			it("reports an expired token without calling the cluster", async () => {
-				await seed({ globalTokenExpiresAt: Date.now() - 1000 });
-				const fetchSpy = vi.spyOn(globalThis, "fetch");
-				const res = await ensureFresh();
-				expect(fetchSpy).not.toHaveBeenCalled();
-				expect(res.outcome).toBe("expired");
-				fetchSpy.mockRestore();
-			});
-
-			it("returns the still-valid old token when the refresh fails transiently", async () => {
-				await seed({ globalTokenExpiresAt: Date.now() + MIN_MS });
-				const fetchSpy = vi
-					.spyOn(globalThis, "fetch")
-					.mockResolvedValue(new Response("busy", { status: 503 }));
-				const res = await ensureFresh();
-				fetchSpy.mockRestore();
-				expect(res.globalToken).toBe("access-1");
-				expect(res.outcome).toBe("failed");
-				expect(mock.alarm).not.toBeNull();
-			});
-
-			it("waits for the next retry instead of asking the cluster on every call", async () => {
-				await seed({ globalTokenExpiresAt: Date.now() + 3 * MIN_MS });
-				const fetchSpy = vi
-					.spyOn(globalThis, "fetch")
-					.mockImplementation(
-						async () => new Response("busy", { status: 503 }),
-					);
-				await server.alarm();
-				const retryAt = mock.alarm as number;
-				for (let i = 0; i < 5; i++) {
-					vi.setSystemTime(Date.now() + 1000);
-					const res = await ensureFresh();
-					expect(res.outcome).toBe("waiting");
-					expect(res.globalToken).toBe("access-1");
-					await server.fetch(makeRequest("POST", "last-seen"));
-				}
-				expect(fetchSpy).toHaveBeenCalledTimes(1);
-				// The timer's own retry has not moved either.
-				expect(mock.alarm).toBe(retryAt);
-
-				// Due again: a tool call may do it if the timer is late.
-				vi.setSystemTime(retryAt);
-				fetchSpy.mockResolvedValue(refreshResponse(Date.now() + 2.5 * MIN_MS));
-				expect((await ensureFresh()).outcome).toBe("refreshed");
-				// A success clears the wait.
-				fetchSpy.mockResolvedValue(refreshResponse(Date.now() + TEN_MIN_MS));
-				expect((await ensureFresh()).outcome).toBe("refreshed");
-				fetchSpy.mockRestore();
-			});
-
-			it("returns absent when no token is stored", async () => {
-				const res = await ensureFresh();
-				expect(res).toEqual({
-					globalToken: null,
-					globalTokenExpiresAt: null,
-					outcome: "absent",
+				const [timeToExpiry] = of(METRIC_NAMES.tokenRefreshTimeToExpiryMs);
+				expect(timeToExpiry).toMatchObject({
+					value: 3 * MIN_MS - 1500,
+					labels,
 				});
+				// The default buckets end at 30 s, which would hide it.
+				expect(timeToExpiry.buckets).toContain(3 * MIN_MS);
+				expect(of(METRIC_NAMES.tokenRefreshTimerDelayMs)).toMatchObject([
+					{ value: 1500, labels: {} },
+				]);
+				expect(of(METRIC_NAMES.upstreamCallsTotal)).toMatchObject([
+					{
+						labels: {
+							upstream_operation: "refresh_global_token",
+							outcome: "success",
+						},
+					},
+				]);
+			});
+
+			it("records a failed try with its status, the retry, and the end at expiry once", async () => {
+				await seed({ globalTokenExpiresAt: Date.now() + 3 * MIN_MS });
+				cluster = () => new Response("no", { status: 401 });
+				await server.alarm();
+				await runAlarmsUntilStopped();
+				expect(of(METRIC_NAMES.tokenRefreshTotal).map((m) => m.labels)).toEqual(
+					[
+						{
+							outcome: "upstream_error",
+							is_retry: "false",
+							status_class: "4xx",
+						},
+						{
+							outcome: "upstream_error",
+							is_retry: "true",
+							status_class: "4xx",
+						},
+						{
+							outcome: "upstream_error",
+							is_retry: "true",
+							status_class: "4xx",
+						},
+						{
+							outcome: "upstream_error",
+							is_retry: "true",
+							status_class: "4xx",
+						},
+						{ outcome: "expired", is_retry: "true" },
+					],
+				);
+				expect(
+					of(METRIC_NAMES.tokenRefreshTimeToExpiryMs).map((m) => m.value),
+				).toEqual([
+					3 * MIN_MS,
+					2.5 * MIN_MS,
+					1.5 * MIN_MS,
+					MIN_ALARM_DELAY_MS,
+					0,
+				]);
+
+				// The timer that is left only checks for the idle cutoff.
+				const count = of(METRIC_NAMES.tokenRefreshTotal).length;
+				const store = mock.store.get("global-token-details") as object;
+				mock.store.set("global-token-details", {
+					...store,
+					lastSeenAt: mock.alarm,
+				});
+				vi.setSystemTime(mock.alarm as number);
+				await server.alarm();
+				expect(of(METRIC_NAMES.tokenRefreshTotal)).toHaveLength(count);
+				expectAlarmAtIdleCutoff();
+			});
+
+			it("records 0 when the timer only fired after the token had expired", async () => {
+				await seed({ globalTokenExpiresAt: Date.now() + 3 * MIN_MS });
+				vi.setSystemTime(Date.now() + 4 * MIN_MS);
+				await server.alarm();
+				expect(of(METRIC_NAMES.tokenRefreshTimeToExpiryMs)).toMatchObject([
+					{ value: 0, labels: { outcome: "expired", is_retry: "false" } },
+				]);
+			});
+
+			it("records a network error, giving up on an unknown expiry, and no time to expiry", async () => {
+				await seed();
+				cluster = () => {
+					throw new TypeError("network down");
+				};
+				await runAlarmsUntilStopped();
+				const outcomes = of(METRIC_NAMES.tokenRefreshTotal).map(
+					(m) => m.labels,
+				);
+				expect(outcomes).toHaveLength(MAX_UNKNOWN_EXPIRY_FAILURES);
+				expect(outcomes[0]).toEqual({
+					outcome: "upstream_error",
+					is_retry: "false",
+					status_class: "unknown",
+				});
+				expect(outcomes.at(-1)).toMatchObject({ outcome: "expired" });
+				expect(of(METRIC_NAMES.tokenRefreshTimeToExpiryMs)).toEqual([]);
+			});
+
+			it("records the org token's re-mint as its own upstream call", async () => {
+				await seed({ globalTokenExpiresAt: Date.now() + 3 * MIN_MS });
+				mock.store.set("active-org-id", "101");
+				const refreshed = cluster;
+				cluster = (url) =>
+					url.includes("/auth/token/fetch")
+						? new Response("busy", { status: 503 })
+						: refreshed(url);
+				await server.alarm();
+				expect(
+					of(METRIC_NAMES.upstreamCallsTotal).map((m) => m.labels),
+				).toEqual([
+					{ upstream_operation: "refresh_global_token", outcome: "success" },
+					{
+						upstream_operation: "refresh_org_token",
+						outcome: "upstream_error",
+					},
+				]);
+				// The sign-in itself was refreshed.
+				expect(of(METRIC_NAMES.tokenRefreshTotal)).toMatchObject([
+					{ labels: { outcome: "success" } },
+				]);
+			});
+
+			it("records a crash of the timer code and rethrows, so the platform runs it again", async () => {
+				await seed();
+				mock.storage.get.mockRejectedValueOnce(new Error("storage down"));
+				await expect(
+					server.alarm({ isRetry: true, scheduledTime: Date.now() - 60_000 }),
+				).rejects.toThrow("storage down");
+				await vi.waitFor(() =>
+					expect(of(METRIC_NAMES.tokenRefreshTotal)).toMatchObject([
+						{ labels: { outcome: "error", is_retry: "true" } },
+					]),
+				);
+				// A re-run is late by design, so it doesn't count as timer delay.
+				expect(of(METRIC_NAMES.tokenRefreshTimerDelayMs)).toEqual([]);
+			});
+
+			it("a failing metrics export does not stop the refresh", async () => {
+				await seed({ globalTokenExpiresAt: Date.now() + 3 * MIN_MS });
+				fetchSpy.mockImplementation(async (url) => {
+					if (String(url).startsWith("https://metrics.test/")) {
+						throw new Error("metrics down");
+					}
+					return cluster(String(url));
+				});
+				await server.alarm();
+				expect(mock.store.get("global-token-details")).toMatchObject({
+					globalToken: "access-2",
+				});
+				expectAlarmBefore(Date.now() + TEN_MIN_MS);
 			});
 		});
 	});

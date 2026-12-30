@@ -6,7 +6,10 @@ import { SpanStatusCode, context, trace } from "@opentelemetry/api";
 import type { AgentConversation } from "@thoughtspot/rest-api-sdk";
 import type { z } from "zod";
 import { TrackEvent } from "../metrics";
-import type { ApiVersionMode } from "../metrics/runtime/metric-types";
+import {
+	type ApiVersionMode,
+	METRIC_NAMES,
+} from "../metrics/runtime/metric-types";
 import {
 	type MetricsRecorder,
 	NOOP_METRICS_RECORDER,
@@ -288,57 +291,73 @@ export class MCPServer extends BaseMCPServer {
 		}
 	}
 
-	// Resolves the global cluster token. The DO decides in one call: it stores the
-	// grant's token if it has nothing valid, and refreshes a token about to expire.
-	// Sets and returns this.globalToken; clears it and throws 401 when no valid token
-	// exists, so callers never seed/mint/list with a dead one.
+	// Resolves the global cluster token: prefers a still-valid stored (keep-warm)
+	// token, else seeds the grant's access token and reconciles the DO. Sets and
+	// returns this.globalToken. Throws 401 when no valid token exists so callers
+	// never seed/mint/list with a dead token — no fallback to the frozen grant
+	// token is needed at the call sites.
 	private async initGlobalTokenAndReconcileWithStorage(): Promise<string> {
+		const store = await this.getOrgStorageService();
 		const {
 			accessToken,
 			globalRefreshToken,
 			globalTokenExpiresAt,
 			instanceUrl,
 		} = this.ctx.props;
-		const store = await this.getOrgStorageService();
-		const stored = await store.ensureFreshGlobalToken(
-			accessToken && globalRefreshToken
-				? {
-						globalToken: accessToken,
-						globalRefreshToken,
-						instanceUrl,
-						globalTokenExpiresAt:
-							typeof globalTokenExpiresAt === "number"
-								? globalTokenExpiresAt
-								: undefined,
-					}
-				: undefined,
-		);
 
-		let token = MCPServer.isExpired(stored.globalTokenExpiresAt)
-			? null
-			: stored.globalToken;
-		// A grant without a refresh token can't be kept warm, so it is never stored:
-		// use its own token for as long as that lasts.
-		if (
-			!token &&
-			!globalRefreshToken &&
-			!MCPServer.isExpired(globalTokenExpiresAt)
-		) {
-			token = accessToken;
-		}
-		if (token) {
-			this.globalToken = token;
-			return token;
+		const existing = await store.getGlobalTokenData();
+
+		const storedToken = existing.globalToken ?? null;
+		const storedExpired = MCPServer.isExpired(existing.globalTokenExpiresAt);
+		const storedIsNewer =
+			storedToken && storedToken !== accessToken && !storedExpired;
+
+		if (storedIsNewer) {
+			this.globalToken = storedToken;
+			return storedToken;
 		}
 
-		// Nothing valid: fail closed so callers never send a dead token; surfaces as a
-		// graceful reauth via the central 401 handler.
+		// The grant's access token is frozen at login and never refreshed. If it's
+		// already past its expiry, do NOT seed it into the DO (it would just 401
+		// upstream).
+		const propsTokenExpired = MCPServer.isExpired(globalTokenExpiresAt);
+
+		if (accessToken && globalRefreshToken && !propsTokenExpired) {
+			await store.setGlobalTokenData({
+				globalToken: accessToken,
+				globalRefreshToken,
+				instanceUrl,
+				globalTokenExpiresAt:
+					typeof globalTokenExpiresAt === "number"
+						? globalTokenExpiresAt
+						: undefined,
+			});
+			this.globalToken = accessToken;
+			return accessToken;
+		}
+
+		// Prefer a still-valid stored token; otherwise the grant token if it hasn't
+		// expired.
+		if (storedToken && !storedExpired) {
+			this.globalToken = storedToken;
+			return storedToken;
+		}
+		if (accessToken && !propsTokenExpired) {
+			this.globalToken = accessToken;
+			return accessToken;
+		}
+
+		// Nothing valid: the stored token (if any) is expired and the grant's frozen
+		// access token is expired/absent. Fail closed so callers never send a dead
+		// token; surfaces as a graceful reauth via the central 401 handler.
 		console.error(
 			`[keepwarm-debug] userGUID=${this.sessionInfo?.userGUID ?? "unknown"} REAUTH via reconcile: storedToken=${
-				stored.globalToken ? "present" : "absent"
-			} outcome=${stored.outcome} storedExpiresAt=${
-				stored.globalTokenExpiresAt ?? "unknown"
-			} propsExpiresAt=${globalTokenExpiresAt ?? "unknown"} hasRefreshToken=${!!globalRefreshToken} now=${Date.now()}`,
+				storedToken ? "present" : "absent"
+			} storedExpired=${storedExpired} storedExpiresAt=${
+				existing.globalTokenExpiresAt ?? "unknown"
+			} propsExpired=${propsTokenExpired} propsExpiresAt=${
+				globalTokenExpiresAt ?? "unknown"
+			} hasRefreshToken=${!!globalRefreshToken} now=${Date.now()}`,
 		);
 		this.globalToken = undefined;
 		throw new ThoughtSpotApiError(
@@ -647,13 +666,14 @@ export class MCPServer extends BaseMCPServer {
 			if (this.apiErrorStatus(error) !== 401) {
 				throw error;
 			}
-			return this.createReauthResponse();
+			return this.createReauthResponse(recorder);
 		}
 	}
 
 	// Tells the user what to do, but not that a token expired: that detail stays in
 	// the span status and the logs.
-	private createReauthResponse() {
+	private createReauthResponse(recorder: MetricsRecorder) {
+		recorder.count(METRIC_NAMES.reauthPromptsTotal);
 		return this.createErrorResponse(
 			"Authentication is required. Please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
 			"User authentication has expired, prompting them to reauthenticate",
@@ -997,7 +1017,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				throw error;
 			}
 
-			return this.createReauthResponse();
+			return this.createReauthResponse(recorder);
 		}
 		recorder.setAnalyticsContext({
 			analyticalSessionId: response.conversation_id,

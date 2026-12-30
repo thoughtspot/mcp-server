@@ -1,6 +1,8 @@
 import { connect } from "mcp-testing-kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MixpanelTracker } from "../../src/metrics/mixpanel/mixpanel";
+import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
+import { NOOP_METRICS_RECORDER } from "../../src/metrics/runtime/metrics-recorder";
 import { MCPServer } from "../../src/servers/mcp-server";
 import * as thoughtspotClient from "../../src/services/clients/thoughtspot-client";
 import { ThoughtSpotApiError } from "../../src/services/types";
@@ -26,7 +28,6 @@ function makeStorageNamespace(
 	store: Map<string, { activeOrgId?: string; orgToken?: string }>,
 	tokenStore?: Map<string, any>,
 	touchLog?: string[],
-	ensureFresh?: (name: string) => Response,
 ) {
 	return {
 		idFromName: (name: string) => ({ name }),
@@ -71,30 +72,20 @@ function makeStorageNamespace(
 					store.set(id.name, { ...rec, orgToken: body.activeOrgToken });
 					return Response.json({ ok: true });
 				}
-				if (op === "last-seen" && init?.method === "POST") {
-					touchLog?.push(id.name);
-					return Response.json({ ok: true });
-				}
-				// Mirror the real DO: store the grant's token only when nothing valid is
-				// stored, then answer with the token to use.
-				if (op === "ensure-fresh" && init?.method === "POST") {
-					const { grant } = JSON.parse(String(init.body)) as { grant?: any };
-					const expired = (t: any) =>
-						typeof t.globalTokenExpiresAt === "number" &&
-						t.globalTokenExpiresAt <= Date.now();
-					const stored = tokenStore?.get(id.name);
-					if (grant && !expired(grant) && (!stored || expired(stored))) {
-						tokenStore?.set(id.name, grant);
-					}
-					if (ensureFresh) {
-						return ensureFresh(id.name);
-					}
+				if (op === "global-token-data" && (init?.method ?? "GET") === "GET") {
 					const s = tokenStore?.get(id.name);
 					return Response.json({
 						globalToken: s?.globalToken ?? null,
 						globalTokenExpiresAt: s?.globalTokenExpiresAt ?? null,
-						outcome: "fresh",
 					});
+				}
+				if (op === "global-token-data" && init?.method === "POST") {
+					tokenStore?.set(id.name, JSON.parse(String(init?.body)));
+					return Response.json({ ok: true });
+				}
+				if (op === "last-seen" && init?.method === "POST") {
+					touchLog?.push(id.name);
+					return Response.json({ ok: true });
 				}
 				return new Response("Not Found", { status: 404 });
 			},
@@ -181,7 +172,6 @@ function makeServer(opts: {
 	noRefreshToken?: boolean;
 	accessToken?: string;
 	globalTokenExpiresAt?: number;
-	ensureFresh?: (name: string) => Response;
 }) {
 	vi.spyOn(thoughtspotClient, "ThoughtSpotClient").mockReturnValue(
 		makeClientMock(opts),
@@ -193,12 +183,7 @@ function makeServer(opts: {
 	// The token/org methods now route to USER_TOKEN_OBJECT; conversation methods
 	// to CONVERSATION_STORAGE_OBJECT. The fake namespace dispatches by path, so a
 	// single shared instance backs both bindings in tests.
-	const namespace = makeStorageNamespace(
-		store,
-		tokenStore,
-		opts.touchLog,
-		opts.ensureFresh,
-	);
+	const namespace = makeStorageNamespace(store, tokenStore, opts.touchLog);
 	const env = {
 		CONVERSATION_STORAGE_OBJECT: namespace,
 		USER_TOKEN_OBJECT: namespace,
@@ -1468,6 +1453,34 @@ describe("MCP Server org tools", () => {
 			expect(res.content[0].text).toMatch(/reauthenticate/i);
 			expect(res.content[0].text).not.toMatch(/expir/i);
 		});
+
+		it.each([
+			["expired", PAST, 1],
+			["valid", undefined, 0],
+		])(
+			"counts the sign-in prompts: token %s",
+			async (_name, globalTokenExpiresAt, prompts) => {
+				const { server } = makeServer({
+					authMode: "oauth",
+					session: { orgsEnabled: false, currentOrgId: "0" },
+					globalTokenExpiresAt,
+				});
+				await server.init();
+				const count = vi.fn();
+				await (server as any).callTool(
+					{
+						method: "tools/call",
+						params: { name: "check_connectivity", arguments: {} },
+					},
+					{ ...NOOP_METRICS_RECORDER, count },
+				);
+				expect(
+					count.mock.calls.filter(
+						([name]) => name === METRIC_NAMES.reauthPromptsTotal,
+					),
+				).toHaveLength(prompts);
+			},
+		);
 	});
 
 	// Non-orgs OAuth data tools authenticate with the global token directly. The
@@ -1503,63 +1516,6 @@ describe("MCP Server org tools", () => {
 			// token (not keep serving the stale connect-time one).
 			await connect(server).callTool("check_connectivity", {});
 			expect(s.getActiveToken()).toBe("rotated-global");
-		});
-	});
-
-	// Each call that uses the global token gets it from the DO, which refreshes it
-	// first when it is about to expire (see user-token-store-server.spec.ts).
-	describe("the DO decides which global token a call uses", () => {
-		const makeNonOrgServer = (ensureFresh: () => Response) =>
-			makeServer({
-				authMode: "oauth",
-				session: { orgsEnabled: false, currentOrgId: "0" },
-				ensureFresh,
-			}).server;
-
-		it("uses the token the DO returns, on connect and on each tool call", async () => {
-			let n = 0;
-			const server = makeNonOrgServer(() =>
-				Response.json({
-					globalToken: `token-${++n}`,
-					globalTokenExpiresAt: Date.now() + 600_000,
-					outcome: "refreshed",
-				}),
-			);
-			await server.init();
-			expect((server as any).getActiveToken()).toBe("token-1");
-			const res = await connect(server).callTool("check_connectivity", {});
-			expect(res.isError).toBeFalsy();
-			expect((server as any).getActiveToken()).toBe("token-2");
-			expect(n).toBe(2);
-		});
-
-		it("keeps using a token that is still valid when its refresh failed", async () => {
-			const server = makeNonOrgServer(() =>
-				Response.json({
-					globalToken: "old-but-valid",
-					globalTokenExpiresAt: Date.now() + 60_000,
-					outcome: "failed",
-				}),
-			);
-			await server.init();
-			const res = await connect(server).callTool("check_connectivity", {});
-			expect(res.isError).toBeFalsy();
-			expect((server as any).getActiveToken()).toBe("old-but-valid");
-		});
-
-		it("asks to reauthenticate when the DO's token has expired, even if the grant's expiry is unknown", async () => {
-			const server = makeNonOrgServer(() =>
-				Response.json({
-					globalToken: "global-token",
-					globalTokenExpiresAt: Date.now() - 1,
-					outcome: "expired",
-				}),
-			);
-			(server as any).ctx.props.globalTokenExpiresAt = undefined;
-			await server.init();
-			const res = await connect(server).callTool("check_connectivity", {});
-			expect(res.isError).toBe(true);
-			expect(res.content[0].text).toMatch(/reauthenticate/i);
 		});
 	});
 });

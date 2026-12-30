@@ -1,3 +1,17 @@
+import { METRIC_NAMES } from "../metrics/runtime/metric-types";
+import {
+	type MetricsRecorder,
+	scheduleMetricsFlush,
+} from "../metrics/runtime/metrics-recorder";
+import { createRequestMetricsRecorder } from "../metrics/runtime/request-metrics";
+import {
+	type TokenRefreshOutcome,
+	recordTokenRefresh,
+} from "../metrics/runtime/token-refresh-metrics";
+import {
+	UPSTREAM_OPERATION_NAMES,
+	observeUpstreamCall,
+} from "../metrics/runtime/tool-metrics";
 import {
 	ORG_TOKEN_VALIDITY_SEC,
 	fetchOrgToken,
@@ -16,8 +30,7 @@ const SESSION_IDLE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 // The alarm refreshes the cluster token with 30% of its life left, kept between
 // 3 min and 2 h: a 10-minute token 7 min after it was issued, a 24-hour one after
 // 22 h. A failed refresh has that long to be retried before the user must sign in
-// again. A tool call refreshes it too, but only in the last 3 min, in case the
-// alarm was late.
+// again. Only the alarm refreshes; tool calls just read the stored token.
 const REFRESH_LEAD_FRACTION = 0.3;
 const MIN_REFRESH_LEAD_MS = 3 * 60 * 1000;
 const MAX_REFRESH_LEAD_MS = 2 * 60 * 60 * 1000;
@@ -46,26 +59,11 @@ export type GlobalTokenData = {
 	lastSeenAt?: number;
 	// Drives the retry backoff; reset on a successful refresh.
 	consecutiveRefreshFailures?: number;
-	// Set after a failed refresh: nothing asks the cluster again before this time.
-	nextRefreshAttemptAt?: number;
+	// The token expired and its refreshing has stopped.
+	refreshStopped?: boolean;
 	// For diagnosing early reauth.
 	lastRefreshOkAt?: number;
 };
-
-// refreshed: new token stored. failed: refresh failed, retry scheduled.
-// expired: the token had already expired, so it can no longer be refreshed.
-// absent: no token stored.
-type RefreshOutcome = "refreshed" | "failed" | "expired" | "absent";
-
-// fresh: no refresh needed. waiting: the last refresh failed and the next one is
-// not due yet.
-export type EnsureFreshResult = {
-	globalToken: string | null;
-	globalTokenExpiresAt: number | null;
-	outcome: "fresh" | "waiting" | RefreshOutcome;
-};
-
-type RefreshReason = "alarm" | "on-use";
 
 // When to refresh a token that expires at expiresAt (epoch ms).
 export function nextRefreshAt(
@@ -107,9 +105,7 @@ const isOrgAccessDenied = (error: unknown): boolean =>
 	error instanceof ThoughtSpotApiError &&
 	(error.status === 400 || error.status === 403);
 
-export const isExpired = (token: {
-	globalTokenExpiresAt?: number | null;
-}): boolean =>
+const isExpired = (token: GlobalTokenData): boolean =>
 	typeof token.globalTokenExpiresAt === "number" &&
 	token.globalTokenExpiresAt <= Date.now();
 
@@ -144,14 +140,9 @@ function tokenHealth(store: GlobalTokenData): string {
 
 // Per-user token/org DO, shared across the user's fanned-out sessions via the
 // storage-key hash. Owns the active org + org token and the keep-warm cluster
-// token: refreshed a lead time before its real expiry (and on use when close to
-// it), abandoned after 14 idle days.
+// token: refreshed by the alarm a lead time before its real expiry, abandoned after
+// 14 idle days.
 export class UserTokenStoreSQLite {
-	// One refresh at a time: the alarm and on-use refreshes share it, so
-	// concurrent tool calls cause a single gettoken call and a rotated refresh
-	// token is never raced.
-	private refreshInFlight: Promise<RefreshOutcome> | null = null;
-
 	constructor(
 		private state: DurableObjectState,
 		private env: Env,
@@ -211,19 +202,6 @@ export class UserTokenStoreSQLite {
 					return Response.json({ ok: true });
 				}
 
-				// Returns the global token to use. Stores the session's sign-in token
-				// (the grant) first if nothing valid is stored, and refreshes a token
-				// about to expire.
-				case "POST /ensure-fresh": {
-					const { grant } = (await request.json()) as {
-						grant?: GlobalTokenData;
-					};
-					return Response.json(await this.ensureFresh(grant));
-				}
-
-				// Both /global-token-data routes are only for servers still on the
-				// previous release, which reach this store for some seconds during a
-				// deploy. Remove them in the next release.
 				case "GET /global-token-data": {
 					const store =
 						await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY);
@@ -233,6 +211,7 @@ export class UserTokenStoreSQLite {
 					});
 				}
 
+				// Every session sends the token it signed in with, on every use.
 				case "POST /global-token-data": {
 					await this.storeGrantIfNeeded(
 						(await request.json()) as GlobalTokenData,
@@ -240,12 +219,8 @@ export class UserTokenStoreSQLite {
 					return Response.json({ ok: true });
 				}
 
-				// Sent on every tool call, without the call waiting for it. Also
-				// refreshes a token about to expire, so a session that only uses its
-				// org token still covers for a late or failed alarm.
 				case "POST /last-seen": {
 					await this.touchLastSeen();
-					await this.ensureFresh();
 					return Response.json({ ok: true });
 				}
 
@@ -299,90 +274,43 @@ export class UserTokenStoreSQLite {
 		});
 	}
 
-	private async ensureFresh(
-		grant?: GlobalTokenData,
-	): Promise<EnsureFreshResult> {
-		if (grant) {
-			await this.storeGrantIfNeeded(grant);
-		}
-		const store =
-			await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY);
-		const result = (
-			from: GlobalTokenData | undefined,
-			outcome: EnsureFreshResult["outcome"],
-		): EnsureFreshResult => ({
-			globalToken: from?.globalToken ?? null,
-			globalTokenExpiresAt: from?.globalTokenExpiresAt ?? null,
-			outcome,
-		});
-		if (!store) {
-			return result(store, "absent");
-		}
-		// Can't be refreshed any more; the alarm stops for these on its own.
-		if (isExpired(store)) {
-			return result(store, "expired");
-		}
-		// Unknown expiry is left to the alarm, rather than refreshing every call.
-		const now = Date.now();
-		const expiresAt = store.globalTokenExpiresAt ?? Number.POSITIVE_INFINITY;
-		if (expiresAt - now > MIN_REFRESH_LEAD_MS) {
-			return result(store, "fresh");
-		}
-		if ((store.nextRefreshAttemptAt ?? 0) > now) {
-			return result(store, "waiting");
-		}
-		const outcome = await this.refreshOnce("on-use");
-		return result(
-			await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY),
-			outcome,
-		);
-	}
-
-	private refreshOnce(reason: RefreshReason): Promise<RefreshOutcome> {
-		if (!this.refreshInFlight) {
-			this.refreshInFlight = this.refreshGlobalAndOrgTokens(reason).finally(
-				() => {
-					this.refreshInFlight = null;
-				},
-			);
-		}
-		return this.refreshInFlight;
-	}
-
 	private async refreshGlobalAndOrgTokens(
-		reason: RefreshReason,
-	): Promise<RefreshOutcome> {
-		const store =
-			await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY);
-		if (!store) {
-			// Abandoned/never seeded — keep-warm state was already gone.
-			console.log(
-				`[keepwarm-debug] ${this.userKey()} ${reason} refresh but no store present (nothing to refresh)`,
-			);
-			return "absent";
-		}
-
-		console.log(
-			`[keepwarm-debug] ${this.userKey()} ${reason} refresh: ${tokenHealth(store)}`,
-		);
+		store: GlobalTokenData,
+		metrics: MetricsRecorder,
+	): Promise<void> {
+		const startedAt = Date.now();
+		const expiresAt = store.globalTokenExpiresAt;
+		const record = (outcome: TokenRefreshOutcome, error?: unknown) =>
+			recordTokenRefresh(metrics, {
+				outcome,
+				isRetry: (store.consecutiveRefreshFailures ?? 0) > 0,
+				timeToExpiryMs:
+					expiresAt === undefined ? undefined : expiresAt - startedAt,
+				error,
+			});
 
 		// The cluster only refreshes with a valid access token, so an expired one
 		// is a dead session: stop refreshing; the user's next call asks for reauth.
-		const expiresAt = store.globalTokenExpiresAt;
-		if (typeof expiresAt === "number" && expiresAt <= Date.now()) {
+		if (typeof expiresAt === "number" && expiresAt <= startedAt) {
 			console.error(
-				`[keepwarm-debug] ${this.userKey()} TOKEN EXPIRED before ${reason} refresh (expiredBy=${asDuration(Date.now() - expiresAt)}); stopping keep-warm, user will reauth. ${tokenHealth(store)}`,
+				`[keepwarm-debug] ${this.userKey()} TOKEN EXPIRED before refresh (expiredBy=${asDuration(startedAt - expiresAt)}); stopping keep-warm, user will reauth. ${tokenHealth(store)}`,
 			);
+			record("expired");
 			await this.stopRefreshing(store);
-			return "expired";
+			return;
 		}
 
 		try {
-			const refreshed = await refreshGlobalToken({
-				instanceUrl: store.instanceUrl,
-				globalToken: store.globalToken,
-				globalRefreshToken: store.globalRefreshToken,
-			});
+			const refreshed = await observeUpstreamCall(
+				metrics,
+				UPSTREAM_OPERATION_NAMES.refreshGlobalToken,
+				() =>
+					refreshGlobalToken({
+						instanceUrl: store.instanceUrl,
+						globalToken: store.globalToken,
+						globalRefreshToken: store.globalRefreshToken,
+					}),
+			);
 			// May be unknown. Never keep the old token's expiry instead: it would
 			// re-fire the alarm at once and keep refreshing.
 			const newExpiresAt = refreshed.globalTokenExpiresAt;
@@ -404,17 +332,18 @@ export class UserTokenStoreSQLite {
 				store.instanceUrl,
 				refreshed.globalToken,
 				newExpiresAt,
+				metrics,
 			);
 			const now = Date.now();
 			console.log(
-				`[keepwarm-debug] ${this.userKey()} ${reason} refresh OK: ${tokPrefix(store.globalToken)} -> ${tokPrefix(refreshed.globalToken)} newExpiresIn=${
+				`[keepwarm-debug] ${this.userKey()} refresh OK: ${tokPrefix(store.globalToken)} -> ${tokPrefix(refreshed.globalToken)} newExpiresIn=${
 					typeof newExpiresAt === "number"
 						? asDuration(newExpiresAt - now)
 						: "unknown"
 				} nextRefreshIn=${asDuration(refreshAt - now)} cluster=${store.instanceUrl}`,
 			);
 			await this.state.storage.setAlarm(refreshAt);
-			return "refreshed";
+			record("success");
 		} catch (error) {
 			// Any status is retried, also 401/403: the cluster answers 401 for every
 			// failed refresh, even when its identity provider was only unreachable.
@@ -426,29 +355,33 @@ export class UserTokenStoreSQLite {
 			const latest =
 				(await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY)) ??
 				store;
-			await this.state.storage.put<GlobalTokenData>(GLOBAL_TOKEN_KEY, {
+			const updated: GlobalTokenData = {
 				...latest,
 				consecutiveRefreshFailures: failures,
-				nextRefreshAttemptAt: retryAt,
 				// Count it as expired: calls then ask for a new sign-in instead of
 				// using it.
 				...(giveUp && { globalTokenExpiresAt: now }),
-			});
+			};
 			console.error(
-				`[keepwarm-debug] ${this.userKey()} ${reason} refresh FAILED (consecutive=${failures}), ${giveUp ? "giving up, user will reauth" : `retry in ${asDuration(retryAt - now)}`}: ${tokenHealth(store)} cluster=${store.instanceUrl} err=${error instanceof Error ? error.message : String(error)}`,
+				`[keepwarm-debug] ${this.userKey()} refresh FAILED (consecutive=${failures}), ${giveUp ? "giving up, user will reauth" : `retry in ${asDuration(retryAt - now)}`}: ${tokenHealth(store)} cluster=${store.instanceUrl} err=${error instanceof Error ? error.message : String(error)}`,
 			);
+			record(giveUp ? "expired" : "upstream_error", error);
 			if (giveUp) {
-				await this.stopRefreshing(store);
-				return "expired";
+				await this.stopRefreshing(updated);
+				return;
 			}
+			await this.state.storage.put<GlobalTokenData>(GLOBAL_TOKEN_KEY, updated);
 			await this.state.storage.setAlarm(retryAt);
-			return "failed";
 		}
 	}
 
 	// Stop refreshing, but leave the alarm set for the idle cutoff, so the stored
 	// tokens are still deleted once the user has been idle that long.
 	private async stopRefreshing(store: GlobalTokenData): Promise<void> {
+		await this.state.storage.put<GlobalTokenData>(GLOBAL_TOKEN_KEY, {
+			...store,
+			refreshStopped: true,
+		});
 		const now = Date.now();
 		const idleCutoffAt = (store.lastSeenAt ?? now) + SESSION_IDLE_TTL_MS;
 		await this.state.storage.setAlarm(
@@ -465,6 +398,7 @@ export class UserTokenStoreSQLite {
 		instanceUrl: string,
 		globalToken: string,
 		globalTokenExpiresAt: number | undefined,
+		metrics: MetricsRecorder,
 	): Promise<number> {
 		const refreshAt = nextRefreshAt(globalTokenExpiresAt, Date.now());
 		const [activeOrgId, orgTokenExpiresAt = 0] = await Promise.all([
@@ -477,11 +411,16 @@ export class UserTokenStoreSQLite {
 			return refreshAt;
 		}
 		try {
-			const orgToken = await fetchOrgToken({
-				instanceUrl,
-				bearerToken: globalToken,
-				orgId: activeOrgId,
-			});
+			const orgToken = await observeUpstreamCall(
+				metrics,
+				UPSTREAM_OPERATION_NAMES.refreshOrgToken,
+				() =>
+					fetchOrgToken({
+						instanceUrl,
+						bearerToken: globalToken,
+						orgId: activeOrgId,
+					}),
+			);
 			// If the user switched org while this was in flight, that stored the new
 			// org's own token, so drop this one.
 			if (
@@ -505,11 +444,50 @@ export class UserTokenStoreSQLite {
 		}
 	}
 
-	async alarm(): Promise<void> {
+	async alarm(alarmInfo?: {
+		isRetry: boolean;
+		scheduledTime?: number;
+	}): Promise<void> {
+		const metrics = createRequestMetricsRecorder(
+			this.env as unknown as Record<string, unknown>,
+		);
+		// isRetry: Cloudflare runs the alarm again because the last run threw.
+		const isRetry = alarmInfo?.isRetry ?? false;
+		const delayMs =
+			alarmInfo?.scheduledTime === undefined || isRetry
+				? undefined
+				: Math.max(0, Date.now() - alarmInfo.scheduledTime);
+		if (delayMs !== undefined) {
+			metrics.histogram(METRIC_NAMES.tokenRefreshTimerDelayMs, delayMs);
+		}
+		try {
+			await this.refreshOrAbandon(metrics, delayMs);
+		} catch (error) {
+			recordTokenRefresh(metrics, { outcome: "error", isRetry });
+			throw error;
+		} finally {
+			scheduleMetricsFlush(metrics, (flush) => this.state.waitUntil(flush));
+		}
+	}
+
+	private async refreshOrAbandon(
+		metrics: MetricsRecorder,
+		delayMs: number | undefined,
+	): Promise<void> {
 		const store =
 			await this.state.storage.get<GlobalTokenData>(GLOBAL_TOKEN_KEY);
+		if (!store) {
+			// Abandoned/never seeded — keep-warm state was already gone.
+			console.log(
+				`[keepwarm-debug] ${this.userKey()} alarm fired but no store present (nothing to refresh)`,
+			);
+			return;
+		}
+		console.log(
+			`[keepwarm-debug] ${this.userKey()} alarm fired (late by ${delayMs ?? "unknown"} ms): ${tokenHealth(store)}`,
+		);
 		if (
-			store?.lastSeenAt != null &&
+			store.lastSeenAt != null &&
 			Date.now() - store.lastSeenAt >= SESSION_IDLE_TTL_MS
 		) {
 			console.log(
@@ -523,6 +501,11 @@ export class UserTokenStoreSQLite {
 			]);
 			return;
 		}
-		await this.refreshOnce("alarm");
+		if (store.refreshStopped) {
+			// Still in use until its org token runs out: check again at the cutoff.
+			await this.stopRefreshing(store);
+			return;
+		}
+		await this.refreshGlobalAndOrgTokens(store, metrics);
 	}
 }

@@ -2,6 +2,10 @@ export const HISTOGRAM_BUCKETS_MS = [
 	25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000,
 ] as const;
 
+const SECOND_MS = 1000;
+const MINUTE_MS = 60 * SECOND_MS;
+const HOUR_MS = 60 * MINUTE_MS;
+
 export const METRIC_NAMES = {
 	httpRequestsTotal: "ts_mcp_http_requests_total",
 	httpRequestDurationMs: "ts_mcp_http_request_duration_ms",
@@ -32,9 +36,45 @@ export const METRIC_NAMES = {
 	streamStorageErrorsTotal: "ts_mcp_stream_storage_errors_total",
 	dashboardsCreatedTotal: "ts_mcp_dashboards_created_total",
 	dashboardTilesCount: "ts_mcp_dashboard_tiles_count",
+	tokenRefreshTotal: "ts_mcp_token_refresh_total",
+	tokenRefreshTimeToExpiryMs: "ts_mcp_token_refresh_time_to_expiry_ms",
+	tokenRefreshTimerDelayMs: "ts_mcp_token_refresh_timer_delay_ms",
+	reauthPromptsTotal: "ts_mcp_reauth_prompts_total",
 } as const;
 
 export type MetricName = (typeof METRIC_NAMES)[keyof typeof METRIC_NAMES];
+
+// For histograms whose values don't fit HISTOGRAM_BUCKETS_MS.
+const HISTOGRAM_BUCKETS_BY_METRIC: Partial<
+	Record<MetricName, readonly number[]>
+> = {
+	// A refresh starts between 3 min (10-minute tokens) and 2 h before expiry.
+	[METRIC_NAMES.tokenRefreshTimeToExpiryMs]: [
+		0,
+		10 * SECOND_MS,
+		30 * SECOND_MS,
+		MINUTE_MS,
+		2 * MINUTE_MS,
+		2.5 * MINUTE_MS,
+		3 * MINUTE_MS,
+		10 * MINUTE_MS,
+		30 * MINUTE_MS,
+		HOUR_MS,
+		2 * HOUR_MS,
+	],
+	// Over 3 min late, a 10-minute token has expired.
+	[METRIC_NAMES.tokenRefreshTimerDelayMs]: [
+		...HISTOGRAM_BUCKETS_MS,
+		MINUTE_MS,
+		2 * MINUTE_MS,
+		3 * MINUTE_MS,
+		10 * MINUTE_MS,
+	],
+};
+
+export function getHistogramBuckets(name: MetricName): readonly number[] {
+	return HISTOGRAM_BUCKETS_BY_METRIC[name] ?? HISTOGRAM_BUCKETS_MS;
+}
 export type MetricKind = "counter" | "histogram" | "gauge";
 
 const COUNTER_METRIC_NAMES = new Set<MetricName>([
@@ -56,6 +96,8 @@ const COUNTER_METRIC_NAMES = new Set<MetricName>([
 	METRIC_NAMES.analysisSessionsNeverPolledTotal,
 	METRIC_NAMES.streamStorageErrorsTotal,
 	METRIC_NAMES.dashboardsCreatedTotal,
+	METRIC_NAMES.tokenRefreshTotal,
+	METRIC_NAMES.reauthPromptsTotal,
 ]);
 
 const HISTOGRAM_METRIC_NAMES = new Set<MetricName>([
@@ -67,6 +109,8 @@ const HISTOGRAM_METRIC_NAMES = new Set<MetricName>([
 	METRIC_NAMES.analysisFirstPollDelayMs,
 	METRIC_NAMES.analysisFirstNonEmptyResponseMs,
 	METRIC_NAMES.dashboardTilesCount,
+	METRIC_NAMES.tokenRefreshTimeToExpiryMs,
+	METRIC_NAMES.tokenRefreshTimerDelayMs,
 ]);
 
 const GAUGE_METRIC_NAMES = new Set<MetricName>([
@@ -102,6 +146,7 @@ export const APPROVED_METRIC_LABEL_KEYS = [
 	"is_thinking",
 	"is_done",
 	"operation",
+	"is_retry",
 ] as const;
 
 export const FORBIDDEN_METRIC_LABEL_KEYS = [

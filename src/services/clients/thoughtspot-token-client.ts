@@ -11,7 +11,7 @@ import { ThoughtSpotApiError } from "../types";
 export const ORG_TOKEN_VALIDITY_SEC = 24 * 60 * 60;
 
 // Limit on each token request. They normally take under a second; without a limit
-// a cluster that hangs would hold up every tool call waiting for the refresh.
+// a cluster that hangs would use up the time left to retry before the token expires.
 export const TOKEN_REQUEST_TIMEOUT_MS = 10 * 1000;
 
 // Working org-token mint path is /callosum/v1/v2/auth/token/fetch (the
