@@ -153,6 +153,9 @@ const oauthFetchHandler = createOAuthHandler<Props>({
 	},
 	mcpServerClass: ThoughtSpotMCP,
 	hooks,
+	// Use the user's existing ThoughtSpot session before SSO (SCAL-361868);
+	// static/oauth-callback.js handles the SSO fallback.
+	sessionFirstSignIn: true,
 	enrichMcpRequestProps(request, _ctx, baseProps): Props {
 		// OAuth-authenticated /mcp + /sse: derive apiVersion from query params,
 		// defaulting to legacy for backwards compatibility (matches prior behaviour).
