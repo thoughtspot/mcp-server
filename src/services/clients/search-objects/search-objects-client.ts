@@ -1,5 +1,6 @@
 import { generateRequestId, postJson } from "../../rest-utils";
 import type { ClientContext } from "../../types";
+import { isAiDisabled } from "../ai-answers";
 import {
 	DEFAULT_SEARCH_LIMIT,
 	MAX_PAGES,
@@ -58,6 +59,7 @@ export async function searchObjects(
 	): Promise<{
 		pageObjects: SearchObjectHeader[];
 		rawCount: number;
+		droppedAiDisabled: boolean;
 		isFinalPage?: boolean;
 		totalResults?: number;
 	}> => {
@@ -142,10 +144,21 @@ export async function searchObjects(
 				(o) => (o.last_modified ?? 0) >= modifiedSince,
 			);
 		}
+		// The Analytics Agent can't query data models with AI answers off.
+		const disabled = await findAiDisabledDataModels(
+			ctx,
+			pageObjects.filter((o) => o.type === "DATA_MODEL").map((o) => o.id),
+		);
+		if (disabled.size > 0) {
+			pageObjects = pageObjects.filter(
+				(o) => !(o.type === "DATA_MODEL" && disabled.has(o.id)),
+			);
+		}
 
 		return {
 			pageObjects,
 			rawCount: results.length,
+			droppedAiDisabled: disabled.size > 0,
 			// Backend end-of-results signals; may be absent on older clusters.
 			isFinalPage:
 				typeof queryRequest.isFinalPage === "boolean"
@@ -183,9 +196,12 @@ export async function searchObjects(
 		let pageOffset = startOffset;
 		let hasMorePages = false;
 		let pages = 0;
+		// Refill only once a filter has dropped something, so plain searches stay one page.
+		let mayRefill = hasPostFilters;
 		do {
 			const page = await fetchPage(query, requestId, pageOffset);
 			objects.push(...page.pageObjects);
+			mayRefill ||= page.droppedAiDisabled;
 			// Authoritative signals first (isFinalPage, then totalResults);
 			// rawCount === limit is only a last resort because removeDuplicates
 			// can shrink a page below limit while more results remain.
@@ -199,14 +215,14 @@ export async function searchObjects(
 			}
 			pages += 1;
 		} while (
-			hasPostFilters &&
+			mayRefill &&
 			objects.length < limit &&
 			hasMorePages &&
 			pages < MAX_PAGES &&
 			Date.now() - startedAt < POST_FILTERING_TIME_LIMIT
 		);
 
-		if (hasPostFilters && objects.length < limit && hasMorePages) {
+		if (mayRefill && objects.length < limit && hasMorePages) {
 			console.warn(
 				`searchObjects: stopped after ${pages} page(s)/${Date.now() - startedAt}ms with ${objects.length}/${limit} matches; more may exist (continue via next_cursor).`,
 			);
@@ -267,6 +283,36 @@ export async function searchObjects(
 // Map a thrown search failure to the typed error envelope. Codes are derived
 // from the upstream HTTP status (postJson embeds "status <N>") or the message;
 // `message` is a friendly, safe string.
+// Ids of the given data models with AI answers turned off. Fails open: the lookup
+// only refines results.
+async function findAiDisabledDataModels(
+	ctx: ClientContext,
+	ids: string[],
+): Promise<Set<string>> {
+	if (ids.length === 0) {
+		return new Set();
+	}
+	try {
+		const headers: any[] = await postJson(
+			ctx,
+			"/api/rest/2.0/metadata/search",
+			{
+				metadata: ids.map((id) => ({ identifier: id, type: "LOGICAL_TABLE" })),
+				record_size: ids.length,
+			},
+			"searchObjects failed to check AI answer status",
+		);
+		return new Set(
+			(headers ?? [])
+				.filter((d) => isAiDisabled(d?.metadata_header))
+				.map((d) => d.metadata_id ?? d.metadata_header?.id),
+		);
+	} catch (error) {
+		console.error("Failed to check AI answer status of data models:", error);
+		return new Set();
+	}
+}
+
 function classifySearchError(error: unknown): SearchObjectsError {
 	const raw = error instanceof Error ? error.message : String(error);
 	const status = Number(raw.match(/status (\d{3})/)?.[1]);

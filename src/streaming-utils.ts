@@ -119,6 +119,8 @@ export const processSpotter3EventStream = async (
 		span.setAttribute("conversation_id", conversationId);
 		let nTextMessagesParsed = 0;
 		let nAnswerMessagesParsed = 0;
+		// Data source id -> name, for ThoughtSpot versions whose answers carry no name
+		const dataSourceNames = new Map<string, string>();
 		let nMessagesIgnored = 0;
 		let spanHasError = false;
 
@@ -250,6 +252,9 @@ export const processSpotter3EventStream = async (
 								answer_id: buildAnswerId(conversationId, item),
 								answer_title: item.metadata?.title,
 								answer_data_source_id: item.metadata?.worksheet_id,
+								answer_data_source_name:
+									item.metadata?.worksheet_name ??
+									dataSourceNames.get(item.metadata?.worksheet_id),
 								answer_query: item.metadata?.sage_query,
 								// An answer without metadata has no session to embed
 								...(!suppressIframes &&
@@ -286,9 +291,15 @@ export const processSpotter3EventStream = async (
 								type: "step_notification",
 								text: item.metadata.tool_title,
 							});
+						} else if (item.type === "search_datasets") {
+							for (const ds of item.metadata?.data_sources ?? []) {
+								if (ds?.worksheet_id && ds?.worksheet_name) {
+									dataSourceNames.set(ds.worksheet_id, ds.worksheet_name);
+								}
+							}
+							nMessagesIgnored++;
 						} else if (
 							item.type === "ack" ||
-							item.type === "search_datasets" ||
 							item.type === "file" ||
 							item.type === "conv_title"
 						) {
@@ -369,6 +380,8 @@ interface SpotterXNlsAnswerResponse {
 	transaction_id?: string;
 	generation_number?: number;
 	worksheet_id?: string;
+	// Null when unknown; older ThoughtSpot versions leave it out
+	worksheet_name?: string | null;
 	sage_query?: string;
 }
 
@@ -415,6 +428,8 @@ interface SpotterXEvent {
 	content?: { parts?: SpotterXEventPart[] };
 	error_code?: string;
 	error_message?: string;
+	// Agent state changes. `worksheet_names` maps data source id -> name
+	actions?: { state_delta?: { worksheet_names?: Record<string, string> } };
 	custom_metadata?: {
 		__ba_error?: { display_message?: string };
 		// Marks where the agent presents a tool call's result (e.g. an answer) in its
@@ -432,6 +447,23 @@ interface SpotterXStreamItem {
 		raw_event?: SpotterXEvent;
 		error?: { code?: number; message?: string };
 	};
+}
+
+// Record data source names from the agent state, which SpotterX updates as it
+// searches data sources.
+function collectSpotterXDataSourceNames(
+	item: SpotterXStreamItem,
+	names: Map<string, string>,
+): void {
+	const event = item?.result?.event ?? item?.result?.raw_event;
+	const worksheetNames =
+		event?.actions?.state_delta?.worksheet_names ??
+		item?.result?.raw_event?.actions?.state_delta?.worksheet_names;
+	for (const [id, name] of Object.entries(worksheetNames ?? {})) {
+		if (typeof name === "string" && name) {
+			names.set(id, name);
+		}
+	}
 }
 
 /*
@@ -539,6 +571,8 @@ export const processSpotterXEventStream = async (
 		const seenThinkingAnswers = new Map<string, RawMessage>();
 		// Keep track of tool call IDs we already sent a step notification for
 		const seenToolCallIds = new Set<string>();
+		// Data source id -> name, from the agent's state as it searches data sources
+		const dataSourceNames = new Map<string, string>();
 
 		try {
 			const decoder = new TextDecoder();
@@ -620,6 +654,8 @@ export const processSpotterXEventStream = async (
 					}
 
 					// For the simplified format, convert the ADK event into our message shapes
+
+					collectSpotterXDataSourceNames(item, dataSourceNames);
 
 					// Handle errors: either a stream-level error or an agent error on the event
 					const event = item?.result?.event ?? item?.result?.raw_event;
@@ -772,6 +808,9 @@ export const processSpotterXEventStream = async (
 								}),
 								answer_title: nlsAnswer.title,
 								answer_data_source_id: nlsAnswer.worksheet_id,
+								answer_data_source_name:
+									nlsAnswer.worksheet_name ??
+									dataSourceNames.get(nlsAnswer.worksheet_id ?? ""),
 								answer_query: nlsAnswer.sage_query,
 								...(!suppressIframes && {
 									iframe_url: buildAnswerIframeUrl(instanceUrl, nlsAnswer, {

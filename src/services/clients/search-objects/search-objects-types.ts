@@ -10,7 +10,7 @@ export interface SearchObjectHeader {
 	// Liveboard, this is the viz to pass as get_data `visualization_ids`.
 	visualization_id?: string;
 	name: string;
-	type: string;
+	type: SearchObjectType;
 	owner: string;
 	description: string | null;
 	tags: string[];
@@ -22,13 +22,20 @@ export interface SearchObjectHeader {
 	confidence: number;
 }
 
+// Known object types; an unrecognized backend kind passes through as its raw type.
+export type SearchObjectType =
+	| "LIVEBOARD"
+	| "LIVEBOARD_VIZ"
+	| "ANSWER"
+	| "DATA_MODEL"
+	| (string & {});
+
 // Spec-shaped result item surfaced to the client (Slack contract 2026-07-09).
 export interface SearchObjectResult {
 	object_id: string;
 	visualization_id?: string;
 	title: string;
-	// UPPER-case enum: LIVEBOARD | ANSWER | WORKSHEET (viz collapses to LIVEBOARD).
-	type: string;
+	type: SearchObjectType;
 	author_name: string;
 	// Omitted when the object has no description.
 	description?: string;
@@ -98,7 +105,7 @@ export type SearchObjectsResponse =
 	| SearchObjectsError;
 
 // Object-type mappings for the search: between the strict `types` filter enum
-// (LIVEBOARD | LIVEBOARD_VIZ | ANSWER | WORKSHEET) the agent supplies and the
+// (LIVEBOARD | LIVEBOARD_VIZ | ANSWER | DATA_MODEL) the agent supplies and the
 // two backend vocabularies — the Eureka OBJECT_TYPE facet, and the resultType
 // strings the backend returns which we surface as `type`.
 
@@ -108,6 +115,8 @@ const OBJECT_TYPE_FACET_VALUE: Record<string, string> = {
 	LIVEBOARD: "pinboard_answer_book",
 	LIVEBOARD_VIZ: "visualization",
 	ANSWER: "question_answer_book",
+	DATA_MODEL: "logical_table",
+	// Older name for DATA_MODEL, still accepted
 	WORKSHEET: "logical_table",
 };
 
@@ -127,17 +136,17 @@ export function resolveObjectTypeFacets(types: string[]): string[] {
 // Eureka resultType -> canonical concept surfaced as `type`. A viz pinned on a
 // Liveboard ("Liveboard viz") is distinct from a standalone Answer: `id` is the
 // parent Liveboard and `visualization_id` the viz (for get_data).
-const RESULT_TYPE_TO_CANONICAL: Record<string, string> = {
-	ANSWER_RESULT: "Answer",
-	PINBOARD_RESULT: "Liveboard",
-	PINBOARD_VIZ_RESULT: "Liveboard viz",
-	WORKSHEET_RESULT: "Worksheet",
-	LOGICAL_TABLE_RESULT: "Worksheet",
+const RESULT_TYPE_TO_CANONICAL: Record<string, SearchObjectType> = {
+	ANSWER_RESULT: "ANSWER",
+	PINBOARD_RESULT: "LIVEBOARD",
+	PINBOARD_VIZ_RESULT: "LIVEBOARD_VIZ",
+	WORKSHEET_RESULT: "DATA_MODEL",
+	LOGICAL_TABLE_RESULT: "DATA_MODEL",
 };
 
 // Map an Eureka resultType to its canonical concept, or undefined if unknown.
 export function resolveResultTypeToCanonical(
 	resultType: string,
-): string | undefined {
+): SearchObjectType | undefined {
 	return RESULT_TYPE_TO_CANONICAL[resultType];
 }
