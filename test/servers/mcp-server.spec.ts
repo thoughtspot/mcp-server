@@ -2971,9 +2971,10 @@ describe("MCP Server", () => {
 					NOOP_METRICS_RECORDER,
 				)) as any;
 				expect(result.isError).toBe(true);
-				expect((result.content[0] as any).text).toContain(
-					"Your authentication has expired",
+				expect((result.content[0] as any).text).toMatch(
+					/Please reauthenticate/,
 				);
+				expect((result.content[0] as any).text).not.toMatch(/expir/i);
 
 				await expect(
 					testServer.callCreateAnalysisSession(request, NOOP_METRICS_RECORDER),
@@ -3056,9 +3057,8 @@ describe("MCP Server", () => {
 			);
 
 			expect(result.isError).toBe(true);
-			expect((result.content[0] as any).text).toContain(
-				"Your authentication has expired",
-			);
+			expect((result.content[0] as any).text).toMatch(/Please reauthenticate/);
+			expect((result.content[0] as any).text).not.toMatch(/expir/i);
 		});
 	});
 

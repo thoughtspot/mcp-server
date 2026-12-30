@@ -142,6 +142,10 @@ export function getAnalyticsEngineMetricFamily(
 		case METRIC_NAMES.oauthCallbackTotal:
 		case METRIC_NAMES.oauthStoreTokenTotal:
 		case METRIC_NAMES.bearerAuthRequestsTotal:
+		case METRIC_NAMES.tokenRefreshTotal:
+		case METRIC_NAMES.tokenRefreshTimeToExpiryMs:
+		case METRIC_NAMES.tokenRefreshTimerDelayMs:
+		case METRIC_NAMES.reauthPromptsTotal:
 			return "auth";
 		case METRIC_NAMES.upstreamCallsTotal:
 		case METRIC_NAMES.upstreamDurationMs:

@@ -6,7 +6,10 @@ import { SpanStatusCode, context, trace } from "@opentelemetry/api";
 import type { AgentConversation } from "@thoughtspot/rest-api-sdk";
 import type { z } from "zod";
 import { TrackEvent } from "../metrics";
-import type { ApiVersionMode } from "../metrics/runtime/metric-types";
+import {
+	type ApiVersionMode,
+	METRIC_NAMES,
+} from "../metrics/runtime/metric-types";
 import {
 	type MetricsRecorder,
 	NOOP_METRICS_RECORDER,
@@ -162,7 +165,7 @@ export class MCPServer extends BaseMCPServer {
 		throw new ThoughtSpotApiError(
 			401,
 			"getActiveToken",
-			"No valid token available; the session token has expired. Please reauthenticate.",
+			"No valid token available. Please reauthenticate.",
 		);
 	}
 
@@ -360,7 +363,7 @@ export class MCPServer extends BaseMCPServer {
 		throw new ThoughtSpotApiError(
 			401,
 			"initGlobalTokenAndReconcileWithStorage",
-			"No valid global token available; the session token has expired. Please reauthenticate.",
+			"No valid token available. Please reauthenticate.",
 		);
 	}
 
@@ -663,11 +666,18 @@ export class MCPServer extends BaseMCPServer {
 			if (this.apiErrorStatus(error) !== 401) {
 				throw error;
 			}
-			return this.createErrorResponse(
-				"Your authentication has expired, please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
-				"User authentication has expired, prompting them to reauthenticate",
-			);
+			return this.createReauthResponse(recorder);
 		}
+	}
+
+	// Tells the user what to do, but not that a token expired: that detail stays in
+	// the span status and the logs.
+	private createReauthResponse(recorder: MetricsRecorder) {
+		recorder.count(METRIC_NAMES.reauthPromptsTotal);
+		return this.createErrorResponse(
+			"Authentication is required. Please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
+			"User authentication has expired, prompting them to reauthenticate",
+		);
 	}
 
 	private async dispatchTool(
@@ -1007,10 +1017,7 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 				throw error;
 			}
 
-			return this.createErrorResponse(
-				"Your authentication has expired, please reauthenticate and try again. You may need to disconnect and reconnect the MCP Server if you don't have any other way to reauthenticate.",
-				"User authentication has expired, prompting them to reauthenticate",
-			);
+			return this.createReauthResponse(recorder);
 		}
 		recorder.setAnalyticsContext({
 			analyticalSessionId: response.conversation_id,
@@ -1864,9 +1871,9 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		const orgId = String(org_id);
 		span?.setAttribute("requested_org_id", orgId);
 
+		const globalToken = await this.initGlobalTokenAndReconcileWithStorage();
 		let orgToken: string;
 		try {
-			const globalToken = await this.initGlobalTokenAndReconcileWithStorage();
 			orgToken = await this.getOrgService(
 				globalToken,
 				undefined,
@@ -1874,6 +1881,11 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			).fetchOrgBearerToken(globalToken, orgId);
 		} catch (error) {
 			const status = this.apiErrorStatus(error);
+			// 401 is about the sign-in, not the org (that is a 400 or 403), so let
+			// callTool ask for a new sign-in.
+			if (status === 401) {
+				throw error;
+			}
 			if (status !== undefined && status >= 400 && status < 500) {
 				return this.createErrorResponse(
 					`You do not have access to org "${orgId}", or it does not exist. Call list_orgs to see the orgs you can access.`,

@@ -32,6 +32,8 @@ export const UPSTREAM_OPERATION_NAMES = {
 	submitAuroraQuery: "submit_aurora_query",
 	listOrgs: "list_orgs",
 	fetchOrgBearerToken: "fetch_org_bearer_token",
+	refreshGlobalToken: "refresh_global_token",
+	refreshOrgToken: "refresh_org_token",
 	getData: "get_data",
 	searchAnalysts: "search_analysts",
 } as const;

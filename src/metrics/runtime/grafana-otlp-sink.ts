@@ -1,8 +1,8 @@
 import {
-	HISTOGRAM_BUCKETS_MS,
 	type MetricKind,
 	type MetricLabelValue,
 	type MetricName,
+	getHistogramBuckets,
 } from "./metric-types";
 import type {
 	MetricObservation,
@@ -180,9 +180,12 @@ function toTimeUnixNano(timestampMs: number): string {
 	).toString();
 }
 
-function getHistogramBucketIndex(value: number): number {
-	const bucketIndex = HISTOGRAM_BUCKETS_MS.findIndex((bound) => value <= bound);
-	return bucketIndex === -1 ? HISTOGRAM_BUCKETS_MS.length : bucketIndex;
+function getHistogramBucketIndex(
+	buckets: readonly number[],
+	value: number,
+): number {
+	const bucketIndex = buckets.findIndex((bound) => value <= bound);
+	return bucketIndex === -1 ? buckets.length : bucketIndex;
 }
 
 function groupObservationsByMetric(
@@ -213,13 +216,14 @@ function toNumberDataPoint(
 
 function toHistogramDataPoint(
 	observation: AggregatedMetricDataPoint,
+	buckets: readonly number[],
 ): OtlpHistogramDataPoint {
 	return {
 		attributes: observation.attributes,
 		count: String(observation.count),
 		sum: observation.value,
 		bucketCounts: observation.bucketCounts.map(String),
-		explicitBounds: HISTOGRAM_BUCKETS_MS,
+		explicitBounds: buckets,
 		timeUnixNano: toTimeUnixNano(observation.timestampMs),
 	};
 }
@@ -227,6 +231,7 @@ function toHistogramDataPoint(
 function aggregateObservations(
 	kind: MetricKind,
 	observations: readonly MetricObservation[],
+	buckets: readonly number[],
 ): AggregatedMetricDataPoint[] {
 	const aggregated = new Map<string, AggregatedMetricDataPoint>();
 
@@ -237,7 +242,7 @@ function aggregateObservations(
 			attributes,
 			bucketCounts:
 				kind === "histogram"
-					? (new Array(HISTOGRAM_BUCKETS_MS.length + 1).fill(0) as number[])
+					? (new Array(buckets.length + 1).fill(0) as number[])
 					: [],
 			count: 0,
 			timestampMs: observation.timestampMs,
@@ -256,7 +261,7 @@ function aggregateObservations(
 				dataPoint.timestampMs = observation.timestampMs;
 				break;
 			case "histogram": {
-				const bucketIndex = getHistogramBucketIndex(observation.value);
+				const bucketIndex = getHistogramBucketIndex(buckets, observation.value);
 				dataPoint.bucketCounts[bucketIndex] += 1;
 				dataPoint.value += observation.value;
 				dataPoint.count += 1;
@@ -276,7 +281,8 @@ function toOtlpMetric(
 	kind: MetricKind,
 	observations: readonly MetricObservation[],
 ): OtlpMetric {
-	const dataPoints = aggregateObservations(kind, observations);
+	const buckets = getHistogramBuckets(name);
+	const dataPoints = aggregateObservations(kind, observations, buckets);
 
 	switch (kind) {
 		case "counter":
@@ -300,7 +306,9 @@ function toOtlpMetric(
 				name,
 				histogram: {
 					aggregationTemporality: OTLP_AGGREGATION_TEMPORALITY_DELTA,
-					dataPoints: dataPoints.map(toHistogramDataPoint),
+					dataPoints: dataPoints.map((point) =>
+						toHistogramDataPoint(point, buckets),
+					),
 				},
 			};
 	}

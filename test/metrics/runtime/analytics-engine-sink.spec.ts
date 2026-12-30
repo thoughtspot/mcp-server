@@ -88,6 +88,9 @@ describe("AnalyticsEngineMetricsSink", () => {
 		expect(
 			getAnalyticsEngineMetricFamily(METRIC_NAMES.sessionsStartedTotal),
 		).toBe("auth");
+		expect(getAnalyticsEngineMetricFamily(METRIC_NAMES.tokenRefreshTotal)).toBe(
+			"auth",
+		);
 	});
 
 	it("keeps the Analytics Engine schema aligned with the compact single-index layout", () => {
