@@ -179,6 +179,14 @@ describe("askInstance", () => {
 		).resolves.toBe(answer);
 	});
 
+	it("never asks an instance over plain http", async () => {
+		const fetchMock = stubFetch(Response.json({ allowed: true }));
+		await expect(
+			askInstance("http://acme.thoughtspot.cloud", "https://x/cb"),
+		).resolves.toBe("error");
+		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
 	it("names the status and content type when the instance answers with a page", async () => {
 		const warn = vi.fn();
 		stubFetch(

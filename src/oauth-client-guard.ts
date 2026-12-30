@@ -25,7 +25,7 @@ import { PUBLIC_ROUTES } from "./routes";
 // Stops two defects of @thoughtspot/mcp-auth 3.0.0 at this server's boundary:
 // the consent page writes client_uri into an HTML attribute unescaped, and the
 // callback page navigates to redirectTo without checking its scheme. It also
-// names the client and its redirect target on the consent page. CSP and frame
+// names the redirect target on the consent page. CSP and frame
 // protection on the OAuth pages come from mcp-auth itself (3.0.2+).
 //
 // Registration is open to anyone, so a client's name and redirect URI prove
@@ -295,7 +295,7 @@ function showRedirectOnConsentPage(
 	const destination = isLoopbackRedirect(redirectUri)
 		? `an application on this computer (${target})`
 		: target;
-	const notice = `<div class="approval-subtitle">You are granting access to ${destination}.</div>`;
+	const notice = `<div class="approval-subtitle">You are granting access to ${destination}. Continue only if you started this connection.</div>`;
 	return new HTMLRewriter()
 		.on(CONSENT_SUBTITLE_SELECTOR, {
 			element(element) {
@@ -407,6 +407,20 @@ async function loadAuthState(
 	}
 }
 
+// mcp-auth's own answer to a missing, expired or mismatched login state.
+const AUTH_STATE_NOT_LOADED_MESSAGE =
+	"This sign-in link has expired or was opened in a different browser. Restart the connection from your MCP client.";
+
+function rejectStateNotLoaded(): Response {
+	return new Response(AUTH_STATE_NOT_LOADED_MESSAGE, {
+		status: 403,
+		headers: {
+			"Content-Type": "text/plain; charset=utf-8",
+			"Cache-Control": "no-store",
+		},
+	});
+}
+
 // One message for every refusal: it doesn't say whether the admin, the
 // instance or the check itself was the reason.
 const REDIRECT_NOT_ALLOWLISTED_MESSAGE =
@@ -449,7 +463,9 @@ async function readApprovalForm(
  * instance on the consent page, before they are sent to sign in. The instance
  * is the one mcp-auth stores for the rest of the login, so every later step
  * uses a checked pair. Submissions mcp-auth will reject anyway (no state or
- * instance, unknown or expired state) go on to it unchecked.
+ * instance, or an invalid instance) go on to it unchecked. A login state that
+ * can't be loaded is refused when enforcing: mcp-auth reads the state itself
+ * and could still go on, so letting it through would skip the check.
  */
 async function checkRedirectAllowlist(
 	request: Request,
@@ -483,7 +499,15 @@ async function checkRedirectAllowlist(
 	}
 	const state = await loadAuthState(env, stateId);
 	if (!state) {
-		return null;
+		// Missing, expired, a KV error, or mcp-auth stores its state elsewhere.
+		console.warn(
+			`OAuth redirect allowlist: login state not loaded (${config.mode})`,
+		);
+		getActiveSpan()?.setAttributes({
+			"oauth.redirect_allowlist.decision": "state_not_loaded",
+			"oauth.redirect_allowlist.blocked": config.mode === "enforce",
+		});
+		return config.mode === "enforce" ? rejectStateNotLoaded() : null;
 	}
 	const redirectUri = state.oauthReqInfo?.redirectUri;
 	if (typeof redirectUri !== "string" || !isSafeRedirectUri(redirectUri)) {

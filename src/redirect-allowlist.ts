@@ -1,5 +1,9 @@
 import { EnvConfigError, parseJsonEnvVar } from "./env-config";
-import { canonicalHost } from "./redirect-denylist";
+import {
+	type RedirectEntry,
+	matchesRedirectEntry,
+	parseRedirectEntry,
+} from "./redirect-entries";
 
 /**
  * Whether OAuth redirects must be on an allowlist: "off" (default), "warn"
@@ -17,7 +21,7 @@ export const DEFAULT_ALLOWED_REDIRECTS_ENV_VAR =
 export type RedirectAllowlistMode = "off" | "warn" | "enforce";
 
 /** A host matches exactly, on any port. A scheme matches every URI using it. */
-export type AllowedRedirect = { host: string } | { scheme: string };
+export type AllowedRedirect = RedirectEntry;
 
 export interface RedirectAllowlistConfig {
 	mode: RedirectAllowlistMode;
@@ -35,8 +39,6 @@ export const INSTANCE_REDIRECT_CHECK_PATH =
 const INSTANCE_CHECK_TIMEOUT_MS = 5000;
 
 const MODES = new Set<RedirectAllowlistMode>(["off", "warn", "enforce"]);
-const SCHEME_ENTRY = /^([a-z][a-z0-9+.-]*):\/\/$/i;
-const HOST_ENTRY = /^(?:[^\s:/?#@\\[\]*%]+|\[[0-9a-f:.]+\])$/i;
 
 function parseMode(raw: unknown): RedirectAllowlistMode {
 	if (raw === undefined || raw === null || raw === "") {
@@ -52,23 +54,12 @@ function parseMode(raw: unknown): RedirectAllowlistMode {
 }
 
 function parseEntry(entry: unknown): AllowedRedirect {
-	const value = typeof entry === "string" ? entry.trim() : "";
-	const scheme = SCHEME_ENTRY.exec(value)?.[1].toLowerCase();
-	if (scheme === "http" || scheme === "https") {
-		throw new EnvConfigError(
-			`${DEFAULT_ALLOWED_REDIRECTS_ENV_VAR} entry ${JSON.stringify(entry)} would allow every web redirect; list hosts instead`,
-		);
-	}
-	if (scheme) {
-		return { scheme: `${scheme}:` };
-	}
-	const host = HOST_ENTRY.test(value) ? canonicalHost(value) : undefined;
-	if (!host) {
-		throw new EnvConfigError(
-			`${DEFAULT_ALLOWED_REDIRECTS_ENV_VAR} entry ${JSON.stringify(entry)} must be a host such as "claude.ai" or an app scheme such as "cursor://"`,
-		);
-	}
-	return { host };
+	return parseRedirectEntry(entry, {
+		envVar: DEFAULT_ALLOWED_REDIRECTS_ENV_VAR,
+		effect: "allow",
+		hostExample: "claude.ai",
+		schemeExample: "cursor://",
+	});
 }
 
 /**
@@ -99,18 +90,9 @@ export function isDefaultAllowedRedirect(
 	uri: string,
 	defaults: readonly AllowedRedirect[],
 ): boolean {
-	let url: URL;
-	try {
-		url = new URL(uri);
-	} catch {
-		return false;
-	}
-	const host = canonicalHost(url.hostname) ?? url.hostname.toLowerCase();
-	return defaults.some((allowed) =>
-		"scheme" in allowed
-			? allowed.scheme === url.protocol
-			: (url.protocol === "https:" || url.protocol === "http:") &&
-				host === allowed.host,
+	return (
+		matchesRedirectEntry(uri, defaults, { subdomains: false, webOnly: true }) ??
+		false
 	);
 }
 
@@ -135,6 +117,12 @@ export async function askInstance(
 	instanceUrl: string,
 	redirectUri: string,
 ): Promise<InstanceAnswer> {
+	// mcp-auth already accepts only https instances; check here too so the
+	// question never goes out in plaintext.
+	if (!/^https:\/\//i.test(instanceUrl)) {
+		console.warn("Redirect allowlist check: the instance URL is not https");
+		return "error";
+	}
 	try {
 		const response = await fetch(
 			`${instanceUrl.replace(/\/+$/, "")}${INSTANCE_REDIRECT_CHECK_PATH}`,

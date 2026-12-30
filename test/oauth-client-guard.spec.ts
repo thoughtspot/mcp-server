@@ -243,7 +243,7 @@ describe("withOAuthClientGuard", () => {
 		expect(next).not.toHaveBeenCalled();
 	});
 
-	it("names the redirect target on the consent page, without calling the client unverified", async () => {
+	it("names the redirect target on the consent page, without naming the client", async () => {
 		const next = okHandler(
 			new Response(CONSENT_HTML, {
 				headers: { "Content-Type": "text/html; charset=utf-8" },
@@ -261,7 +261,7 @@ describe("withOAuthClientGuard", () => {
 		);
 		const html = await response.text();
 		expect(html).toContain(
-			"You are granting access to <strong>claude.ai</strong>.",
+			"You are granting access to <strong>claude.ai</strong>. Continue only if you started this connection.",
 		);
 		expect(html).not.toContain("not verified");
 		expect(html).not.toContain("calls itself");
@@ -730,7 +730,6 @@ describe("withOAuthClientGuard", () => {
 				submit({ instanceUrl: INSTANCE }),
 				submit({ state: "s1" }),
 				submit({ state: "s1", instanceUrl: "http://acme.thoughtspot.cloud" }),
-				submit({ state: "expired", instanceUrl: INSTANCE }),
 				new Request(`${HOST}/authorize`, {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
@@ -740,8 +739,63 @@ describe("withOAuthClientGuard", () => {
 				const response = await guard(request, envWithLogin(ENFORCE), ctx);
 				expect(response.status).toBe(400);
 			}
-			expect(next).toHaveBeenCalledTimes(5);
+			expect(next).toHaveBeenCalledTimes(4);
 			expect(fetchMock).not.toHaveBeenCalled();
+		});
+
+		const STATE_NOT_LOADED =
+			"This sign-in link has expired or was opened in a different browser. Restart the connection from your MCP client.";
+
+		it.each([
+			["is missing or expired", () => envWithLogin(ENFORCE)],
+			[
+				"can't be read from KV",
+				() => ({
+					...ENFORCE,
+					OAUTH_KV: {
+						get: vi.fn(async () => {
+							throw new Error("KV unavailable");
+						}),
+					},
+				}),
+			],
+			["has no KV to read from", () => ({ ...ENFORCE })],
+		])("refuses when enforcing and the login state %s", async (_name, env) => {
+			const fetchMock = stubInstance(Response.json({ allowed: true }));
+			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+			const next = signInHandler();
+			const response = await withOAuthClientGuard(next)(
+				submit({ state: "expired", instanceUrl: INSTANCE }),
+				env(),
+				ctx,
+			);
+			expect(response.status).toBe(403);
+			expect(await response.text()).toBe(STATE_NOT_LOADED);
+			expect(next).not.toHaveBeenCalled();
+			expect(fetchMock).not.toHaveBeenCalled();
+			expect(warn).toHaveBeenCalledWith(
+				"OAuth redirect allowlist: login state not loaded (enforce)",
+			);
+			expect(spanAttributes()).toMatchObject({
+				"oauth.redirect_allowlist.decision": "state_not_loaded",
+				"oauth.redirect_allowlist.blocked": true,
+			});
+		});
+
+		it("only logs a login state it can't load in warn mode", async () => {
+			vi.spyOn(console, "warn").mockImplementation(() => {});
+			const next = signInHandler();
+			const response = await withOAuthClientGuard(next)(
+				submit({ state: "expired", instanceUrl: INSTANCE }),
+				envWithLogin(WARN),
+				ctx,
+			);
+			expect(response.status).toBe(302);
+			expect(next).toHaveBeenCalledOnce();
+			expect(spanAttributes()).toMatchObject({
+				"oauth.redirect_allowlist.decision": "state_not_loaded",
+				"oauth.redirect_allowlist.blocked": false,
+			});
 		});
 
 		it("refuses a login state it cannot read when enforcing", async () => {
