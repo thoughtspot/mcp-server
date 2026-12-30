@@ -271,17 +271,16 @@ describe("thoughtspot-service", () => {
 				.mockResolvedValue({ conversation_id: "conv-x" });
 
 			const service = new ThoughtSpotService(spotterXClient);
-			const result = await service.createSpotterXConversation(
-				true,
-				false,
-				"worksheet-123",
-			);
-
-			expect(spotterXClient.createSpotterXConversation).toHaveBeenCalledWith({
+			const options = {
 				isSpotterDataSourceDiscoveryEnabled: true,
 				isSpotterChatHistoryEnabled: false,
 				dataSourceId: "worksheet-123",
-			});
+			};
+			const result = await service.createSpotterXConversation(options);
+
+			expect(spotterXClient.createSpotterXConversation).toHaveBeenCalledWith(
+				options,
+			);
 			expect(result).toEqual({ conversation_id: "conv-x" });
 		});
 
@@ -293,7 +292,46 @@ describe("thoughtspot-service", () => {
 			const service = new ThoughtSpotService(spotterXClient);
 
 			await expect(
-				service.createSpotterXConversation(false, false),
+				service.createSpotterXConversation({
+					isSpotterDataSourceDiscoveryEnabled: false,
+					isSpotterChatHistoryEnabled: false,
+				}),
+			).rejects.toThrow("SpotterX API Error");
+		});
+	});
+
+	describe("createSpotterXAnalystSession", () => {
+		it("passes the analyst to the client", async () => {
+			const client = {
+				...mockClient,
+				createSpotterXAnalystSession: vi
+					.fn()
+					.mockResolvedValue({ conversation_id: "conv-xa" }),
+			};
+
+			const service = new ThoughtSpotService(client);
+			const options = { analystId: "analyst-1", saved: true };
+			const result = await service.createSpotterXAnalystSession(options);
+
+			expect(client.createSpotterXAnalystSession).toHaveBeenCalledWith(options);
+			expect(result).toEqual({ conversation_id: "conv-xa" });
+		});
+
+		it("rethrows when session creation fails", async () => {
+			const client = {
+				...mockClient,
+				createSpotterXAnalystSession: vi
+					.fn()
+					.mockRejectedValue(new Error("SpotterX API Error")),
+			};
+
+			const service = new ThoughtSpotService(client);
+
+			await expect(
+				service.createSpotterXAnalystSession({
+					analystId: "analyst-1",
+					saved: false,
+				}),
 			).rejects.toThrow("SpotterX API Error");
 		});
 	});

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	CreateAnalysisSessionWithAnalystInputSchema,
 	ListAnalystsInputSchema,
+	MCP_CONNECTORS_UNSUPPORTED_NOTICE,
 	createAnalysisSessionToolDefinition,
 	createAnalysisSessionToolDefinitionWithAnalyst,
 	listAnalystsToolDefinition,
@@ -41,6 +43,15 @@ describe("Analyst tool definitions", () => {
 		expect(derived.annotations).toEqual(base.annotations);
 		expect(JSON.stringify(derived.outputSchema)).not.toContain(
 			"connector_notice",
+		);
+	});
+
+	it("carries the connector notice on analyst_id only, not on list_analysts", () => {
+		const analystIdDescription =
+			CreateAnalysisSessionWithAnalystInputSchema.shape.analyst_id.description;
+		expect(analystIdDescription).toContain(MCP_CONNECTORS_UNSUPPORTED_NOTICE);
+		expect(listAnalystsToolDefinition.description).not.toContain(
+			MCP_CONNECTORS_UNSUPPORTED_NOTICE,
 		);
 	});
 
