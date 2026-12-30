@@ -2492,32 +2492,25 @@ describe("MCP Server", () => {
 			expect(createSpotter3).not.toHaveBeenCalled();
 		});
 
-		it("rejects analyst_id on 2026-10-14, which predates Analysts", async () => {
-			const { result, createSpotter3, createSpotterX } = await call(
-				{ analyst_id: ANALYST_ID },
-				{ apiVersion: "2026-10-14" },
-			);
+		it.each([
+			{ apiVersion: "2026-10-14", reason: "it predates Analysts" },
+			{ apiVersion: "2026-10-02", reason: "Analysts are unavailable" },
+		])(
+			"rejects analyst_id on $apiVersion, where $reason",
+			async ({ apiVersion }) => {
+				const { result, createSpotter3, createSpotterX } = await call(
+					{ analyst_id: ANALYST_ID },
+					{ apiVersion },
+				);
 
-			expect(result.isError).toBe(true);
-			expect(result.content[0].text).toContain("analysts_not_supported");
-			expect(result.content[0].text).toContain("session was not created");
-			expect(createSpotter3).not.toHaveBeenCalled();
-			expect(createSpotterX).not.toHaveBeenCalled();
-		});
-
-		it("rejects analyst_id where Analysts are unavailable", async () => {
-			const { result, createSpotter3, createSpotterX } = await call(
-				{ analyst_id: ANALYST_ID },
-				{ apiVersion: "2026-10-02" },
-			);
-
-			expect(result.isError).toBe(true);
-			expect(result.content[0].text).toContain("analysts_not_supported");
-			expect(result.content[0].text).toContain("session was not created");
-			expect(result.content[0].text).not.toMatch(/spotter|thoughtspot/i);
-			expect(createSpotter3).not.toHaveBeenCalled();
-			expect(createSpotterX).not.toHaveBeenCalled();
-		});
+				expect(result.isError).toBe(true);
+				expect(result.content[0].text).toContain("analysts_not_supported");
+				expect(result.content[0].text).toContain("session was not created");
+				expect(result.content[0].text).not.toMatch(/spotter|thoughtspot/i);
+				expect(createSpotter3).not.toHaveBeenCalled();
+				expect(createSpotterX).not.toHaveBeenCalled();
+			},
+		);
 
 		describe("on SpotterX", () => {
 			const spotterX = { apiVersion: "beta", isSpotterXEnabled: true };
@@ -2594,7 +2587,7 @@ describe("MCP Server", () => {
 			it.each(["Revenue Analyst", "not-a-uuid", ""])(
 				"rejects analyst_id %j as analyst_not_found without an upstream call",
 				async (analystId) => {
-					const { result, createSpotterX } = await call(
+					const { result, createSpotterX, createSpotterXAnalyst } = await call(
 						{ analyst_id: analystId },
 						spotterX,
 					);
@@ -2603,11 +2596,12 @@ describe("MCP Server", () => {
 					expect(result.content[0].text).toContain("analyst_not_found");
 					expect(result.content[0].text).toContain("not an Analyst ID");
 					expect(createSpotterX).not.toHaveBeenCalled();
+					expect(createSpotterXAnalyst).not.toHaveBeenCalled();
 				},
 			);
 
 			it("rejects analyst_id combined with data_source_id", async () => {
-				const { result, createSpotterX } = await call(
+				const { result, createSpotterX, createSpotterXAnalyst } = await call(
 					{ analyst_id: ANALYST_ID, data_source_id: "ds-123" },
 					spotterX,
 				);
@@ -2615,6 +2609,7 @@ describe("MCP Server", () => {
 				expect(result.isError).toBe(true);
 				expect(result.content[0].text).toContain("cannot be combined");
 				expect(createSpotterX).not.toHaveBeenCalled();
+				expect(createSpotterXAnalyst).not.toHaveBeenCalled();
 			});
 
 			it("checks a malformed id before the data_source_id conflict", async () => {
