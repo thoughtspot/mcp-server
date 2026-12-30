@@ -178,7 +178,18 @@ export class UserTokenStoreSQLite {
 					const body = (await request.json()) as {
 						activeOrgId: string;
 						activeOrgToken?: string | null;
+						onlyIfNoOtherActiveOrg?: boolean;
 					};
+					// A re-created token must not undo a switch_org made while it was being
+					// minted. Only storage calls between this check and the write below, so
+					// no other request can run in between.
+					if (body.onlyIfNoOtherActiveOrg) {
+						const current =
+							await this.state.storage.get<string>(ACTIVE_ORG_KEY);
+						if (current && current !== body.activeOrgId) {
+							return Response.json({ ok: true });
+						}
+					}
 					if (body.activeOrgToken) {
 						await this.state.storage.put({
 							[ACTIVE_ORG_KEY]: body.activeOrgId,

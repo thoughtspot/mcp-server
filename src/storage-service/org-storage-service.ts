@@ -55,9 +55,11 @@ export class OrgStorageServiceClient {
 		};
 	}
 
+	// With onlyIfNoOtherActiveOrg, stores nothing when a different org is active.
 	async setActiveOrgIdAndToken(
 		activeOrgId: string,
 		orgToken?: string,
+		{ onlyIfNoOtherActiveOrg = false } = {},
 	): Promise<void> {
 		const id = OrgStorageServiceClient.STORAGE_STUB_ID;
 		const response = await this.stubFor(id).fetch(
@@ -65,7 +67,11 @@ export class OrgStorageServiceClient {
 			{
 				method: "POST",
 				headers: this.headers(),
-				body: JSON.stringify({ activeOrgId, activeOrgToken: orgToken ?? null }),
+				body: JSON.stringify({
+					activeOrgId,
+					activeOrgToken: orgToken ?? null,
+					onlyIfNoOtherActiveOrg,
+				}),
 			},
 		);
 		if (!response.ok) {

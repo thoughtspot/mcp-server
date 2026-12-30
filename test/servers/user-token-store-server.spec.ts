@@ -195,6 +195,38 @@ describe("UserTokenStoreSQLite", () => {
 			expect(mock.store.get("active-org-token")).toBe("org-tok");
 			expect(mock.store.get("active-org-id")).toBe("101");
 		});
+
+		describe("with onlyIfNoOtherActiveOrg (a re-created token)", () => {
+			const recreated = (activeOrgId: string, activeOrgToken: string) =>
+				server.fetch(
+					makeRequest("POST", "active-org-id-and-token", {
+						activeOrgId,
+						activeOrgToken,
+						onlyIfNoOtherActiveOrg: true,
+					}),
+				);
+
+			it("keeps another active org and its token", async () => {
+				mock.store.set("active-org-id", "7");
+				mock.store.set("active-org-token", "org-7-token");
+				const res = await recreated("0", "org-0-token");
+				expect(res.status).toBe(200);
+				expect(mock.store.get("active-org-id")).toBe("7");
+				expect(mock.store.get("active-org-token")).toBe("org-7-token");
+			});
+
+			it("stores the token when no org is active", async () => {
+				await recreated("0", "org-0-token");
+				expect(mock.store.get("active-org-id")).toBe("0");
+				expect(mock.store.get("active-org-token")).toBe("org-0-token");
+			});
+
+			it("stores the token when the same org is active", async () => {
+				mock.store.set("active-org-id", "0");
+				await recreated("0", "org-0-token");
+				expect(mock.store.get("active-org-token")).toBe("org-0-token");
+			});
+		});
 	});
 
 	describe("keep-warm token store", () => {
