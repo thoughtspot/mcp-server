@@ -3,8 +3,6 @@ name: Publish Docker image to GHCR
 on:
   push:
     branches: [ main ]
-    tags:
-      - 'v*'           # e.g. v1.2.3
   workflow_dispatch:
 
 env:
@@ -13,11 +11,24 @@ env:
 
 permissions:
   contents: read
-  packages: write   # required to push to GHCR
+
+# Publish in merge order, so an older commit cannot move `latest` back
+concurrency:
+  group: publish-ghcr-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
+  test:
+    uses: ./.github/workflows/build.yml
+
   build-and-push:
+    needs: test
+    # workflow_dispatch can be started from any branch or tag
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write   # required to push to GHCR
 
     steps:
       - name: Checkout
@@ -34,7 +45,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Generates labels and tags automatically (latest, sha, semver if present)
+      # Generates labels and tags automatically (latest, sha)
       - name: Docker metadata
         id: meta
         uses: docker/metadata-action@v5
@@ -43,10 +54,6 @@ jobs:
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha,format=short
-            type=ref,event=tag
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
 
       - name: Build & push
         uses: docker/build-push-action@v6
