@@ -1304,7 +1304,7 @@ export const toolDefinitionsV3 = [
 ];
 
 export const GET_DATA_ANALYTICS_AGENT_ANSWER_DESCRIPTION =
-	"It can also fetch the rows behind an answer from the Analytics Agent: pass the answer's `answer_id` from `get_session_updates` verbatim as `object_id`, with `object_type` `ANALYTICS_AGENT_ANSWER` (`visualization_ids` is ignored). By default, present the Agent's answer with the visualization it provides and do not build your own chart. Call this for an answer only when the user asks to chart it yourself, reshape or modify it, combine it with other answers or data, or build a dashboard or visualization of your own from the results.";
+	"It can also fetch the rows behind an answer from the Analytics Agent: pass the answer's `answer_id` from `get_session_updates` verbatim as `object_id`, with `object_type` `ANALYTICS_AGENT_ANSWER` (`visualization_ids` is ignored). By default, present the Agent's answer with the visualization it provides and do not build your own chart. Call this for an answer only when the user asks to chart it yourself, reshape or modify it, combine it with other answers or data, or build a dashboard or visualization of your own from the results. The user can edit an answer after you receive it, and you are not told when they do: if they mention a change to it, call this again with the same `answer_id` to get the latest saved version.";
 
 // With the undocumented `suppress-iframes` URL flag, answers carry no
 // visualization, so get_data's description swaps this in for the default one.

@@ -106,6 +106,7 @@ describe("MCP Server", () => {
 				sessionIdentifier: "session-fresh",
 				generationNumber: 5,
 			}),
+			fetchSpotterXAnswerArtifacts: vi.fn().mockResolvedValue({}),
 			fetchSpotterXAnswerRecipe: vi
 				.fn()
 				.mockResolvedValue({ recipe_version: "recipe.v1" }),
@@ -1403,7 +1404,13 @@ describe("MCP Server", () => {
 					conversation_id: "cx-conv-1",
 				});
 
-				it("remints the answer from its stored recipe and exports the new session's rows", async () => {
+				it("exports the rows of the latest edit, rebuilt from its recipe", async () => {
+					mockClient().fetchSpotterXAnswerArtifacts.mockResolvedValueOnce({
+						"answer-session-9-3": {
+							version: 2,
+							assets: ["recipe-session-edited-5-json"],
+						},
+					});
 					mockClient().exportAnswerReport.mockResolvedValueOnce({
 						text: vi.fn().mockResolvedValue("Region,Revenue\nEast,100\n"),
 					});
@@ -1417,10 +1424,14 @@ describe("MCP Server", () => {
 
 					expect(result.isError).toBeUndefined();
 					expect(mockClient().loadSpotter3Answer).not.toHaveBeenCalled();
+					expect(
+						mockClient().fetchSpotterXAnswerArtifacts,
+					).toHaveBeenCalledWith({
+						conversationId: "cx-conv-1",
+					});
 					expect(mockClient().fetchSpotterXAnswerRecipe).toHaveBeenCalledWith({
 						conversationId: "cx-conv-1",
-						sessionId: "session-9",
-						genNo: 3,
+						recipeName: "recipe-session-edited-5-json",
 					});
 					expect(mockClient().remintSpotterXAnswer).toHaveBeenCalledWith({
 						recipe: { recipe_version: "recipe.v1" },
@@ -4265,6 +4276,52 @@ describe("MCP Server", () => {
 				expect(service.openStream).not.toHaveBeenCalled();
 			},
 		);
+
+		it("reads the agent session once for SpotterX answers of the same chat, each with its own edit", async () => {
+			const fetchTML = vi
+				.spyOn(ThoughtSpotService.prototype, "fetchTMLAndCreateLiveboard")
+				.mockResolvedValue({
+					url: "https://test.thoughtspot.cloud/#/insights/pinboard/lb-9",
+					liveboardId: "lb-9",
+					error: null,
+				});
+			mockClient().fetchSpotterXAnswerArtifacts.mockResolvedValueOnce({
+				"answer-sess-456-2": {
+					version: 3,
+					assets: ["recipe-sess-edited-8-json"],
+				},
+				"answer-sess-789-1": { version: 1 },
+			});
+			stubDashboardWork();
+			await server.init();
+			const { callTool } = connect(server);
+
+			const result: any = await callTool("create_dashboard", {
+				title: "Revenue Dashboard",
+				answers: [
+					ANSWERS[1],
+					{
+						answer_id: JSON.stringify({
+							session_id: "sess-789",
+							gen_no: 1,
+							conversation_id: "cx-conv-1",
+						}),
+						title: "Revenue by Month",
+					},
+				],
+			});
+
+			expect(result.structuredContent).toMatchObject({ status: "completed" });
+			expect(mockClient().fetchSpotterXAnswerArtifacts).toHaveBeenCalledTimes(
+				1,
+			);
+			expect(
+				mockClient().fetchSpotterXAnswerRecipe.mock.calls.map(
+					([{ recipeName }]: any) => recipeName,
+				),
+			).toEqual(["recipe-sess-edited-8-json", "recipe-sess-789-1-json"]);
+			expect(fetchTML).toHaveBeenCalledTimes(1);
+		});
 
 		it("creates no liveboard when the answers load after the time limit", async () => {
 			const fetchTML = vi.spyOn(

@@ -403,12 +403,95 @@ describe("spotter-x-client", () => {
 		});
 	});
 
+	describe("fetchSpotterXAnswerArtifacts", () => {
+		let client: any;
+		const args = { conversationId: "cx/conv-1" };
+
+		beforeEach(() => {
+			client = new ThoughtSpotClient({
+				instanceUrl: mockInstanceUrl,
+				token: mockBearerToken,
+				...identity,
+			}) as any;
+		});
+
+		it("returns the artifacts in the agent session's state", async () => {
+			const artifacts = { "answer-session-1-2": { version: 1 } };
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ session: { state: { artifacts } } }),
+			});
+
+			expect(await client.fetchSpotterXAnswerArtifacts(args)).toEqual(
+				artifacts,
+			);
+			const [url, init] = (fetch as any).mock.calls[0];
+			expect(url).toBe(
+				`${mockInstanceUrl}/agents/v1/agents/spotterx/sessions/cx%2Fconv-1`,
+			);
+			expect(init.method).toBe("GET");
+			expect(init.headers).not.toHaveProperty("x-thoughtspot-orgs");
+			expect(init.signal).toBeInstanceOf(AbortSignal);
+		});
+
+		it("returns none for a session that has no artifacts", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({ session: { id: "cx/conv-1" } }),
+			});
+
+			expect(await client.fetchSpotterXAnswerArtifacts(args)).toEqual({});
+		});
+
+		it("throws when the response has no session, as edits can't be ruled out", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: true,
+				json: vi.fn().mockResolvedValue({}),
+			});
+
+			await expect(client.fetchSpotterXAnswerArtifacts(args)).rejects.toThrow(
+				"returned no session",
+			);
+		});
+
+		const timeout = () =>
+			new DOMException(
+				"The operation was aborted due to timeout",
+				"TimeoutError",
+			);
+
+		it.each([
+			["the request", () => Promise.reject(timeout())],
+			[
+				"the response body",
+				async () => ({ ok: true, json: () => Promise.reject(timeout()) }),
+			],
+		])("says what timed out when %s takes too long", async (_, respond) => {
+			(fetch as any).mockImplementation(respond);
+
+			await expect(client.fetchSpotterXAnswerArtifacts(args)).rejects.toThrow(
+				"Reading the Analytics Agent session timed out after 20s",
+			);
+		});
+
+		it("throws a ThoughtSpotApiError with the status on failure", async () => {
+			(fetch as any).mockResolvedValue({
+				ok: false,
+				status: 404,
+				text: vi.fn().mockResolvedValue("not found"),
+			});
+
+			await expect(
+				client.fetchSpotterXAnswerArtifacts(args),
+			).rejects.toMatchObject({ status: 404 });
+		});
+	});
+
 	describe("fetchSpotterXAnswerRecipe", () => {
 		let client: any;
 		const args = {
 			conversationId: "cx/conv-1",
-			sessionId: "session-1",
-			genNo: 2,
+			recipeName: "recipe-session-1-2-json",
 		};
 
 		beforeEach(() => {
