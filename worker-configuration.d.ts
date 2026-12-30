@@ -11,6 +11,7 @@ declare namespace Cloudflare {
 		MCP_OBJECT: DurableObjectNamespace<import("./src/index").ThoughtSpotMCP>;
 		CONVERSATION_STORAGE_OBJECT: DurableObjectNamespace<import("./src/index").ConversationStorageServerSQLite>;
 		USER_TOKEN_OBJECT: DurableObjectNamespace<import("./src/index").UserTokenStoreSQLite>;
+		MODERN_MCP_OBJECT: DurableObjectNamespace<import("./src/index").ModernMcpObject>;
 		ANALYTICS: AnalyticsEngineDataset;
 		ASSETS: Fetcher;
 	}
