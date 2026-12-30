@@ -221,18 +221,30 @@ const oauthHandler = {
 	},
 };
 
-const instrumentedOAuthHandler = instrument(oauthHandler, config);
-
 // Outermost to innermost: frame protection on every /authorize and /callback
 // response; client checks; the per-host instance allowlist (if any). The guard
-// wraps the allowlist so it can still reject before the allowlist runs.
-const allowlistedOAuthFetch = withFrameProtection(
-	withOAuthClientGuard(
-		withInstanceAllowlist(async (request, env, ctx) =>
-			instrumentedOAuthHandler.fetch!(request as any, env, ctx),
+// wraps the allowlist so it can still reject before the allowlist runs. All of
+// it runs inside the request's trace, so the guard's checks and rejections are
+// on the span too.
+const instrumentedOAuthHandler = instrument(
+	{
+		fetch: withFrameProtection(
+			withOAuthClientGuard(
+				withInstanceAllowlist((request, env, ctx) =>
+					oauthHandler.fetch(request, env, ctx),
+				),
+			),
 		),
-	),
+	},
+	config,
 );
+
+const allowlistedOAuthFetch = (
+	request: Request,
+	env: Env,
+	ctx: ExecutionContext,
+): Promise<Response> =>
+	Promise.resolve(instrumentedOAuthHandler.fetch!(request as any, env, ctx));
 
 // OTEL instrumentation automatically uses or passing along some headers from upstream calls, so we
 // need to strip them from the request before OTEL sees them if we don't want that to happen

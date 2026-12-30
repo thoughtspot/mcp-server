@@ -1,6 +1,14 @@
+import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
 import { misconfiguredResponse } from "./env-config";
 import { escapeHtml, isHtml } from "./html-utils";
 import { restrictInstancePrefill } from "./instance-prefill";
+import { getActiveSpan } from "./metrics/tracing/tracing-utils";
+import {
+	type RedirectAllowlistConfig,
+	askInstance,
+	getRedirectAllowlistConfig,
+	isDefaultAllowedRedirect,
+} from "./redirect-allowlist";
 import {
 	type RedirectDenylist,
 	getRedirectDenylist,
@@ -17,12 +25,14 @@ import { PUBLIC_ROUTES } from "./routes";
 // Stops two defects of @thoughtspot/mcp-auth 3.0.0 at this server's boundary:
 // the consent page writes client_uri into an HTML attribute unescaped, and the
 // callback page navigates to redirectTo without checking its scheme. It also
-// names the client and its redirect target on the consent page. CSP and frame
+// names the redirect target on the consent page. CSP and frame
 // protection on the OAuth pages come from mcp-auth itself (3.0.2+).
 //
 // Registration is open to anyone, so a client's name and redirect URI prove
 // nothing about who it is. The guard therefore never lets an authorization code
-// go to a destination on the deny list (redirect-denylist.ts).
+// go to a destination on the deny list (redirect-denylist.ts), and, when the
+// allowlist is enforced, only lets one go to a destination on the default list
+// or allowed by the instance's admin (redirect-allowlist.ts).
 
 type FetchHandler = (
 	request: Request,
@@ -47,6 +57,7 @@ type GuardedRoute =
 	| "register"
 	| "redirect-update"
 	| "authorize"
+	| "authorize-submit"
 	| "store-token";
 
 export function isSafeClientUri(uri: unknown): boolean {
@@ -155,6 +166,38 @@ function logBlockedRedirect(step: string, uri: string): void {
 	);
 }
 
+/**
+ * The redirect URI without its query, which carries the authorization code
+ * once minted: enough to tell clients apart, such as Copilot Studio's
+ * per-connector paths.
+ */
+function redirectUriForTrace(uri: string): string {
+	try {
+		const url = new URL(uri);
+		return `${url.protocol}//${url.host}${url.pathname}`;
+	} catch {
+		return "unparseable";
+	}
+}
+
+/** Puts the login's redirect on the request's span, so it can be searched. */
+function traceRedirect(
+	redirectUri: string,
+	attributes: Record<string, string | boolean> = {},
+): void {
+	let target = "unparseable";
+	try {
+		target = describeRedirectTarget(redirectUri);
+	} catch {
+		// Keep the placeholder.
+	}
+	getActiveSpan()?.setAttributes({
+		"oauth.redirect_host": target,
+		"oauth.redirect_uri": redirectUriForTrace(redirectUri),
+		...attributes,
+	});
+}
+
 function quoteUri(uri: unknown): string {
 	const quoted = JSON.stringify(uri) ?? String(uri);
 	return quoted.length > MAX_QUOTED_URI_LENGTH
@@ -244,17 +287,15 @@ async function loadClient(
 	return kv.get<StoredClient>(`client:${clientId}`, "json");
 }
 
-function showClientOnConsentPage(
+function showRedirectOnConsentPage(
 	response: Response,
-	client: StoredClient,
 	redirectUri: string,
 ): Response {
-	const name = client.clientName?.trim() || "An unnamed application";
 	const target = `<strong>${escapeHtml(describeRedirectTarget(redirectUri))}</strong>`;
 	const destination = isLoopbackRedirect(redirectUri)
 		? `an application on this computer (${target})`
 		: target;
-	const notice = `<div class="approval-subtitle">You are granting access to ${destination}. It calls itself <strong>${escapeHtml(name)}</strong>, a name ThoughtSpot has not verified. Continue only if you started this connection.</div>`;
+	const notice = `<div class="approval-subtitle">You are granting access to ${destination}. Continue only if you started this connection.</div>`;
 	return new HTMLRewriter()
 		.on(CONSENT_SUBTITLE_SELECTOR, {
 			element(element) {
@@ -297,9 +338,8 @@ async function guardAuthorizePage(
 	}
 	const response = await next(request, env, ctx);
 	if (response.ok && isHtml(response)) {
-		return showClientOnConsentPage(
+		return showRedirectOnConsentPage(
 			restrictInstancePrefill(response, env),
-			client,
 			redirectUri,
 		);
 	}
@@ -327,6 +367,9 @@ async function guardStoreToken(
 	if (body?.redirectTo === undefined) {
 		return response;
 	}
+	if (typeof body.redirectTo === "string") {
+		traceRedirect(body.redirectTo);
+	}
 	if (!isSafeRedirectUri(body.redirectTo)) {
 		return rejectStoreToken("invalid_redirect_uri");
 	}
@@ -336,6 +379,172 @@ async function guardStoreToken(
 		return rejectStoreToken(REDIRECT_BLOCKED_MESSAGE);
 	}
 	return response;
+}
+
+// Where @thoughtspot/mcp-auth keeps an in-flight login (auth-state.ts). Read
+// here for the login's redirect URI, which only that record holds.
+const AUTH_STATE_KEY_PREFIX = "mcp_auth_state:";
+
+interface StoredAuthState {
+	oauthReqInfo?: { redirectUri?: unknown };
+}
+
+async function loadAuthState(
+	env: any,
+	stateId: string,
+): Promise<StoredAuthState | null> {
+	const kv: KVNamespace | undefined = env?.OAUTH_KV;
+	if (!kv) {
+		return null;
+	}
+	try {
+		return await kv.get<StoredAuthState>(
+			`${AUTH_STATE_KEY_PREFIX}${stateId}`,
+			"json",
+		);
+	} catch {
+		return null;
+	}
+}
+
+// mcp-auth's own answer to a missing, expired or mismatched login state.
+const AUTH_STATE_NOT_LOADED_MESSAGE =
+	"This sign-in link has expired or was opened in a different browser. Restart the connection from your MCP client.";
+
+function rejectStateNotLoaded(): Response {
+	return new Response(AUTH_STATE_NOT_LOADED_MESSAGE, {
+		status: 403,
+		headers: {
+			"Content-Type": "text/plain; charset=utf-8",
+			"Cache-Control": "no-store",
+		},
+	});
+}
+
+// One message for every refusal: it doesn't say whether the admin, the
+// instance or the check itself was the reason.
+const REDIRECT_NOT_ALLOWLISTED_MESSAGE =
+	"This application can't sign in to the Spotter MCP Server. Contact your ThoughtSpot administrator.";
+
+// The consent form posts here and the browser shows the answer as it is,
+// like the instance allowlist's refusal at the same step.
+function rejectNotAllowlisted(): Response {
+	return new Response(REDIRECT_NOT_ALLOWLISTED_MESSAGE, {
+		status: 403,
+		headers: {
+			"Content-Type": "text/plain; charset=utf-8",
+			"Cache-Control": "no-store",
+		},
+	});
+}
+
+/** The consent form's fields, read without consuming the request. */
+async function readApprovalForm(
+	request: Request,
+): Promise<URLSearchParams | FormData | undefined | typeof TOO_LARGE> {
+	const text = await readCappedText(request);
+	if (text === undefined) {
+		return TOO_LARGE;
+	}
+	try {
+		return await new Response(text, {
+			headers: {
+				"Content-Type": request.headers.get("Content-Type") ?? "",
+			},
+		}).formData();
+	} catch {
+		// Not a form: mcp-auth rejects it.
+		return undefined;
+	}
+}
+
+/**
+ * Checks the login's redirect against the allowlist when the user submits the
+ * instance on the consent page, before they are sent to sign in. The instance
+ * is the one mcp-auth stores for the rest of the login, so every later step
+ * uses a checked pair. Submissions mcp-auth will reject anyway (no state or
+ * instance, or an invalid instance) go on to it unchecked. A login state that
+ * can't be loaded is refused when enforcing: mcp-auth reads the state itself
+ * and could still go on, so letting it through would skip the check.
+ */
+async function checkRedirectAllowlist(
+	request: Request,
+	env: any,
+	config: RedirectAllowlistConfig,
+): Promise<Response | null> {
+	getActiveSpan()?.setAttribute("oauth.redirect_allowlist.mode", config.mode);
+	if (config.mode === "off") {
+		return null;
+	}
+	const form = await readApprovalForm(request);
+	if (form === TOO_LARGE) {
+		return payloadTooLarge();
+	}
+	const stateId = form?.get("state");
+	const rawInstanceUrl = form?.get("instanceUrl");
+	if (
+		typeof stateId !== "string" ||
+		!stateId ||
+		typeof rawInstanceUrl !== "string" ||
+		!rawInstanceUrl
+	) {
+		return null;
+	}
+	let instanceUrl: string;
+	try {
+		// The same sanitizing mcp-auth applies before it stores the instance.
+		instanceUrl = validateAndSanitizeUrl(rawInstanceUrl);
+	} catch {
+		return null;
+	}
+	const state = await loadAuthState(env, stateId);
+	if (!state) {
+		// Missing, expired, a KV error, or mcp-auth stores its state elsewhere.
+		console.warn(
+			`OAuth redirect allowlist: login state not loaded (${config.mode})`,
+		);
+		getActiveSpan()?.setAttributes({
+			"oauth.redirect_allowlist.decision": "state_not_loaded",
+			"oauth.redirect_allowlist.blocked": config.mode === "enforce",
+		});
+		return config.mode === "enforce" ? rejectStateNotLoaded() : null;
+	}
+	const redirectUri = state.oauthReqInfo?.redirectUri;
+	if (typeof redirectUri !== "string" || !isSafeRedirectUri(redirectUri)) {
+		// Not a shape mcp-auth writes: don't let it skip the check.
+		console.warn("OAuth redirect allowlist: unreadable login state");
+		getActiveSpan()?.setAttributes({
+			"oauth.redirect_allowlist.decision": "unreadable_state",
+			"oauth.redirect_allowlist.blocked": config.mode === "enforce",
+		});
+		return config.mode === "enforce" ? rejectNotAllowlisted() : null;
+	}
+	const instanceHost = new URL(instanceUrl).host;
+	const isDefault = isDefaultAllowedRedirect(redirectUri, config.defaults);
+	const instanceAnswer = isDefault
+		? undefined
+		: await askInstance(instanceUrl, redirectUri);
+	const decision = isDefault
+		? "default"
+		: instanceAnswer === "allowed"
+			? "instance_allowed"
+			: "not_allowed";
+	const blocked = decision === "not_allowed" && config.mode === "enforce";
+	traceRedirect(redirectUri, {
+		"oauth.instance_host": instanceHost,
+		"oauth.redirect_allowlist.decision": decision,
+		"oauth.redirect_allowlist.blocked": blocked,
+		...(instanceAnswer && {
+			"oauth.redirect_allowlist.instance_answer": instanceAnswer,
+		}),
+	});
+	if (decision !== "not_allowed") {
+		return null;
+	}
+	console.warn(
+		`OAuth redirect not on the allowlist (${config.mode}, instance answer: ${instanceAnswer}): ${describeRedirectTarget(redirectUri)} for instance ${instanceHost}`,
+	);
+	return blocked ? rejectNotAllowlisted() : null;
 }
 
 function resolveGuardedRoute(
@@ -350,6 +559,9 @@ function resolveGuardedRoute(
 	}
 	if (method === "GET" && pathname === PUBLIC_ROUTES.authorize) {
 		return "authorize";
+	}
+	if (method === "POST" && pathname === PUBLIC_ROUTES.authorize) {
+		return "authorize-submit";
 	}
 	if (method === "POST" && pathname === PUBLIC_ROUTES.storeToken) {
 		return "store-token";
@@ -393,6 +605,18 @@ export function withOAuthClientGuard(next: FetchHandler): FetchHandler {
 				);
 			case "authorize":
 				return guardAuthorizePage(request, env, ctx, next, denylist);
+			case "authorize-submit": {
+				let allowlist: RedirectAllowlistConfig;
+				try {
+					allowlist = getRedirectAllowlistConfig(env);
+				} catch (error) {
+					return misconfiguredResponse("redirect allowlist", error);
+				}
+				return (
+					(await checkRedirectAllowlist(request, env, allowlist)) ??
+					next(request, env, ctx)
+				);
+			}
 			case "store-token":
 				return guardStoreToken(await next(request, env, ctx), denylist);
 		}
