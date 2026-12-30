@@ -6,7 +6,8 @@
  * Those tools always regenerate the answer rather than read the session it was handed out
  * with. That session expires after about 8 hours, and still shows the original after a user
  * edits the answer. Regenerating takes `conversation_id` plus `message_id` for Spotter 3, or
- * plus the original `session_id` + `gen_no` for SpotterX, whose recipe is stored under them.
+ * plus the original `session_id` + `gen_no` for SpotterX, whose agent session names the answer
+ * after them.
  * SpotterX answers have no message id, so an id without a `message_id` is a SpotterX one.
  */
 
@@ -14,7 +15,7 @@
 export type AnswerRegenerationIds =
 	// Loaded through its conversation message, as last edited
 	| { kind: "spotter3"; conversationId: string; messageId: string }
-	// Rebuilt from the recipe stored under its conversation
+	// Rebuilt from the recipe of its latest version, stored under its conversation
 	| {
 			kind: "spotterx";
 			conversationId: string;

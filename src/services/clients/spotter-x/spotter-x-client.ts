@@ -192,21 +192,75 @@ export async function fetchSpotterXArtifact(
 	return Buffer.from(base64, "base64").toString("utf8");
 }
 
+// The response has the chat's whole event log, so a long chat takes a while. Still short enough
+// to leave time for rebuilding the answer within create_dashboard's limit for loading answers
+const AGENT_SESSION_TIMEOUT_MS = 20_000;
+
+/** An answer as its agent session keeps it. Any field may be missing */
+export interface SpotterXAnswerArtifact {
+	version?: number;
+	// Names of the stored files that belong to this version, its recipe among them
+	assets?: string[];
+}
+
 /*
- * Fetch the recipe SpotterX stored for an answer, which remintSpotterXAnswer rebuilds it
- * from. Keyed by the answer's original session id and generation number.
+ * Fetch the artifacts a SpotterX session keeps, by artifact id. Its answers are among them.
+ */
+export async function fetchSpotterXAnswerArtifacts(
+	ctx: ClientContext,
+	{ conversationId }: { conversationId: string },
+): Promise<Record<string, SpotterXAnswerArtifact>> {
+	const endpoint = `/agents/v1/agents/spotterx/sessions/${encodeURIComponent(conversationId)}`;
+	try {
+		const response = await fetchApi(ctx, endpoint, {
+			...spotterXRequestOptions(),
+			signal: AbortSignal.timeout(AGENT_SESSION_TIMEOUT_MS),
+		});
+
+		if (!response.ok) {
+			const errorText = await response.text();
+			throw new ThoughtSpotApiError(
+				response.status,
+				"fetchSpotterXAnswerArtifacts",
+				errorText,
+			);
+		}
+
+		const data = (await response.json()) as {
+			session?: {
+				state?: { artifacts?: Record<string, SpotterXAnswerArtifact> };
+			};
+		} | null;
+		if (!data?.session) {
+			throw new Error("fetchSpotterXAnswerArtifacts returned no session");
+		}
+		return data.session.state?.artifacts ?? {};
+	} catch (error) {
+		// The signal's own message says neither what timed out nor after how long
+		if ((error as Error)?.name === "TimeoutError") {
+			throw new Error(
+				`Reading the Analytics Agent session timed out after ${AGENT_SESSION_TIMEOUT_MS / 1000}s`,
+				{ cause: error },
+			);
+		}
+		throw error;
+	}
+}
+
+/*
+ * Fetch the recipe SpotterX stored for one version of an answer, which remintSpotterXAnswer
+ * rebuilds it from.
  */
 export async function fetchSpotterXAnswerRecipe(
 	ctx: ClientContext,
 	{
 		conversationId,
-		sessionId,
-		genNo,
-	}: { conversationId: string; sessionId: string; genNo: number },
+		recipeName,
+	}: { conversationId: string; recipeName: string },
 ): Promise<unknown> {
 	const recipeText = await fetchSpotterXArtifact(ctx, {
 		conversationId,
-		filename: `recipe-${sessionId}-${genNo}-json`,
+		filename: recipeName,
 		category: "ASSETS",
 	});
 	return JSON.parse(recipeText);

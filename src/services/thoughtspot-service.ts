@@ -45,6 +45,7 @@ import type {
 	SearchObjectsResponse,
 	ThoughtSpotClient,
 } from "./clients/thoughtspot-client";
+import { SpotterXAnswerRegenerator } from "./spotter-x-answer";
 import {
 	type Answer,
 	type AnswerSessionIds,
@@ -1090,10 +1091,11 @@ export class ThoughtSpotService {
 	 */
 	@WithSpan("regenerate-spotter-answers")
 	async regenerateSpotterAnswers(answers: ParsedAnswer[]): Promise<Answer[]> {
+		const spotterXAnswers = this.createSpotterXAnswerRegenerator();
 		return Promise.all(
 			answers.map(async ({ title, ids }) => {
 				try {
-					const session = await this.regenerateSpotterAnswer(ids);
+					const session = await this.regenerateAnswer(ids, spotterXAnswers);
 					return {
 						title,
 						session_identifier: session.sessionIdentifier,
@@ -1113,14 +1115,26 @@ export class ThoughtSpotService {
 	}
 
 	/**
-	 * Regenerate an Analytics Agent answer, returning the ids of a new answer session. Spotter 3
-	 * answers load through their conversation message, which gives the latest version if the
-	 * user edited the answer. SpotterX answers are rebuilt from their stored recipe, which gives
-	 * the original.
+	 * Regenerate an Analytics Agent answer, returning the ids of a new answer session. Gives the
+	 * latest version if the user edited the answer: Spotter 3 answers load through their
+	 * conversation message, and SpotterX answers are rebuilt from their latest recipe.
 	 */
-	@WithSpan("regenerate-spotter-answer")
 	async regenerateSpotterAnswer(
 		ids: AnswerRegenerationIds,
+	): Promise<AnswerSessionIds> {
+		return this.regenerateAnswer(ids, this.createSpotterXAnswerRegenerator());
+	}
+
+	private createSpotterXAnswerRegenerator(): SpotterXAnswerRegenerator {
+		return new SpotterXAnswerRegenerator(this.client, (operation, call) =>
+			this.observeUpstreamCall(operation, call),
+		);
+	}
+
+	@WithSpan("regenerate-spotter-answer")
+	private async regenerateAnswer(
+		ids: AnswerRegenerationIds,
+		spotterXAnswers: SpotterXAnswerRegenerator,
 	): Promise<AnswerSessionIds> {
 		const span = getActiveSpan();
 		span?.setAttributes({
@@ -1138,25 +1152,8 @@ export class ThoughtSpotService {
 							messageId: ids.messageId,
 						}),
 				);
-			case "spotterx": {
-				span?.setAttributes({
-					session_identifier: ids.sessionId,
-					generation_number: ids.genNo,
-				});
-				const recipe = await this.observeUpstreamCall(
-					UPSTREAM_OPERATION_NAMES.fetchAgentArtifact,
-					() =>
-						this.client.fetchSpotterXAnswerRecipe({
-							conversationId: ids.conversationId,
-							sessionId: ids.sessionId,
-							genNo: ids.genNo,
-						}),
-				);
-				return this.observeUpstreamCall(
-					UPSTREAM_OPERATION_NAMES.remintAgentAnswer,
-					() => this.client.remintSpotterXAnswer({ recipe }),
-				);
-			}
+			case "spotterx":
+				return spotterXAnswers.regenerate(ids);
 			default:
 				// `satisfies never` fails to compile if a regeneration kind is left unhandled
 				throw new Error(

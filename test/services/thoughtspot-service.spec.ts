@@ -1289,6 +1289,40 @@ describe("thoughtspot-service", () => {
 		});
 	});
 
+	describe("regenerateSpotterAnswer", () => {
+		it("reads the SpotterX agent session again on each call, so later edits are seen", async () => {
+			const client = {
+				fetchSpotterXAnswerArtifacts: vi
+					.fn()
+					.mockResolvedValueOnce({})
+					.mockResolvedValueOnce({
+						"answer-session-9-3": { version: 2, assets: ["recipe-edited"] },
+					}),
+				fetchSpotterXAnswerRecipe: vi.fn().mockResolvedValue({}),
+				remintSpotterXAnswer: vi.fn().mockResolvedValue({
+					sessionIdentifier: "session-reminted",
+					generationNumber: 7,
+				}),
+			};
+			const service = new ThoughtSpotService(client as any);
+			const ids = {
+				kind: "spotterx" as const,
+				conversationId: "cx-conv-1",
+				sessionId: "session-9",
+				genNo: 3,
+			};
+
+			await service.regenerateSpotterAnswer(ids);
+			await service.regenerateSpotterAnswer(ids);
+
+			expect(
+				client.fetchSpotterXAnswerRecipe.mock.calls.map(
+					([{ recipeName }]) => recipeName,
+				),
+			).toEqual(["recipe-session-9-3-json", "recipe-edited"]);
+		});
+	});
+
 	describe("fetchTMLAndCreateLiveboard", () => {
 		it("should fetch TML and create liveboard successfully", async () => {
 			const answers = [
