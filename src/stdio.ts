@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth";
+import { validateAndSanitizeUrl } from "@thoughtspot/mcp-auth/core";
 import { MCPServer } from "./servers/mcp-server.js";
 import type { Props } from "./utils.js";
 
