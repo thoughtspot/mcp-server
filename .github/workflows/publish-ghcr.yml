@@ -12,6 +12,11 @@ env:
 permissions:
   contents: read
 
+# Publish in merge order, so an older commit cannot move `latest` back
+concurrency:
+  group: publish-ghcr-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   test:
     uses: ./.github/workflows/build.yml

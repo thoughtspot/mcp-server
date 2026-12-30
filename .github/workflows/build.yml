@@ -6,6 +6,9 @@ on:
       - main
   workflow_call: # publish-ghcr.yml runs this on main before it publishes
 
+permissions:
+  contents: read
+
 jobs:
   test-and-coveralls:
     runs-on: ubuntu-latest

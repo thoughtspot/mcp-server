@@ -46,7 +46,6 @@ The server configuration is defined in `server.json`:
 - **Name**: `io.github.thoughtspot/mcp-server`
 - **Description**: MCP Server for ThoughtSpot - provides OAuth authentication and tools for querying data
 - **Version**: Must match the version in `package.json`
-- **Package**: Published to npm as `@thoughtspot/mcp-server`
 - **Transport**: stdio (for local usage)
 
 ## Environment Variables
