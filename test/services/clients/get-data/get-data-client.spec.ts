@@ -56,6 +56,29 @@ describe("get-data-client", () => {
 			}) as any;
 		});
 
+		it.each([
+			[1000, 1000],
+			[2_147_483_647, LIVEBOARD_RECORD_SIZE],
+			[4_294_967_295, LIVEBOARD_RECORD_SIZE],
+		])(
+			"sends Answer maxRows %i as record_size %i",
+			async (maxRows, expected) => {
+				(fetch as any).mockResolvedValueOnce({
+					ok: true,
+					json: vi.fn().mockResolvedValue({ contents: [] }),
+				});
+
+				await client.getData({
+					objectId: "obj-1",
+					objectType: "ANSWER",
+					maxRows,
+				});
+
+				const body = JSON.parse((fetch as any).mock.calls[0][1].body);
+				expect(body.record_size).toBe(expected);
+			},
+		);
+
 		// Mirrors the real /metadata/answer/data FULL response: column_names plus
 		// object rows keyed by column name. The caller supplies object_type.
 		it("fetches and maps a saved Answer", async () => {
@@ -351,6 +374,8 @@ describe("get-data-client", () => {
 				`${mockInstanceUrl}/api/rest/2.0/metadata/liveboard/data`,
 			);
 			expect(dataBody.record_size).toBe(LIVEBOARD_RECORD_SIZE);
+			// The load balancer blocks requests containing int32 max
+			expect(LIVEBOARD_RECORD_SIZE).toBe(2_147_483_646);
 			expect(dataBody.visualization_identifiers).toEqual([
 				"de1240fc-2d4d-4c67-9317-02e9c6e3bf1c",
 				"cf049bb9-f3b7-466b-9000-41d814d3967a",
