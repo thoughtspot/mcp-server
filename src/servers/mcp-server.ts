@@ -961,69 +961,40 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		);
 	}
 
-	private async callCreateAnalysisSessionSpotterX(
-		request: z.infer<typeof CallToolRequestSchema>,
-		recorder: MetricsRecorder,
-	) {
-		const span = trace.getSpan(context.active());
-		const { data_source_id, analyst_id } =
-			CreateAnalysisSessionWithAnalystInputSchema.parse(
-				request.params.arguments,
-			);
-		span?.setAttribute("data_source_id", data_source_id ?? "(none)");
+	/** Create the conversation with the service call that fits the instance and the request. */
+	private async createSession({
+		recorder,
+		dataSourceId,
+		analystId,
+	}: {
+		recorder: MetricsRecorder;
+		dataSourceId: string | undefined;
+		analystId: string | undefined;
+	}): Promise<AgentConversation> {
+		const service = this.getThoughtSpotService(recorder);
+		const isSpotterChatHistoryEnabled = this.isSpotterChatHistoryEnabled();
+		const isSpotterDataSourceDiscoveryEnabled =
+			this.isSpotterDataSourceDiscoveryEnabled();
 
-		const invalid = this.invalidAnalystCreateResponse(
-			analyst_id,
-			data_source_id,
-		);
-		if (invalid) {
-			return invalid;
+		if (!this.isSpotterXActive()) {
+			return service.createSpotter3Conversation({
+				isSpotterDataSourceDiscoveryEnabled,
+				isSpotterChatHistoryEnabled,
+				dataSourceId,
+				analystId,
+			});
 		}
-
-		// No data source or auto mode check here unlike Spotter 3. This is because in SpotterX we
-		// may be creating a session to chat about a liveboard, and dashboard_id is only passed
-		// later via send_session_message.
-
-		let response: AgentConversation;
-		try {
-			const service = this.getThoughtSpotService(recorder);
-			response = analyst_id
-				? await service.createSpotterXAnalystSession({
-						analystId: analyst_id,
-						saved: this.isSpotterChatHistoryEnabled(),
-					})
-				: await service.createSpotterXConversation({
-						isSpotterDataSourceDiscoveryEnabled:
-							this.isSpotterDataSourceDiscoveryEnabled(),
-						isSpotterChatHistoryEnabled: this.isSpotterChatHistoryEnabled(),
-						dataSourceId: data_source_id,
-					});
-		} catch (error) {
-			// Other failures, including 401, are rethrown: the callTool wrapper turns a 401 into the
-			// reauthenticate response.
-			const analystError =
-				analyst_id !== undefined &&
-				this.analystErrorResponse(error, analyst_id);
-			if (analystError) {
-				return analystError;
-			}
-			throw error;
+		if (analystId) {
+			return service.createSpotterXAnalystSession({
+				analystId,
+				saved: isSpotterChatHistoryEnabled,
+			});
 		}
-		recorder.setAnalyticsContext({
-			analyticalSessionId: response.conversation_id,
+		return service.createSpotterXConversation({
+			isSpotterDataSourceDiscoveryEnabled,
+			isSpotterChatHistoryEnabled,
+			dataSourceId,
 		});
-		span?.setAttribute("analytical_session_id", response.conversation_id);
-
-		// Conversation is initialized in Storage Server from callSendSessionMessage, since that is
-		// the common entrypoint for both initial messages and followup messages.
-
-		return this.createStructuredContentSuccessResponse(
-			{
-				analytical_session_id: response.conversation_id,
-				...(analyst_id && { analyst: { id: analyst_id } }),
-			},
-			"Conversation created successfully",
-		);
 	}
 
 	/**
@@ -1156,11 +1127,6 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 			);
 		}
 
-		// Alternate path if we are using SpotterX
-		if (this.isSpotterXActive()) {
-			return this.callCreateAnalysisSessionSpotterX(request, recorder);
-		}
-
 		const span = trace.getSpan(context.active());
 		const { data_source_id, analyst_id } =
 			CreateAnalysisSessionWithAnalystInputSchema.parse(
@@ -1177,9 +1143,15 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 		}
 
 		// A data source is required if auto mode is not available on the cluster. An Analyst brings
-		// its own data sources, so it does not need one.
-		const discovery = this.isSpotterDataSourceDiscoveryEnabled();
-		if (!data_source_id && !analyst_id && !discovery) {
+		// its own data sources, so it does not need one. Not checked on SpotterX: there we may be
+		// creating a session to chat about a liveboard, and dashboard_id is only passed later via
+		// send_session_message.
+		if (
+			!this.isSpotterXActive() &&
+			!data_source_id &&
+			!analyst_id &&
+			!this.isSpotterDataSourceDiscoveryEnabled()
+		) {
 			return this.createErrorResponse(
 				"This ThoughtSpot instance does not select a data source automatically, so `data_source_id` is required. Find data sources using `search_objects` tool.",
 				"Create analysis session rejected: no data_source_id and data source discovery is disabled",
@@ -1188,11 +1160,8 @@ Provide this url to the user as a link to view the liveboard in ThoughtSpot.`;
 
 		let response: AgentConversation;
 		try {
-			response = await this.getThoughtSpotService(
+			response = await this.createSession({
 				recorder,
-			).createSpotter3Conversation({
-				isSpotterDataSourceDiscoveryEnabled: discovery,
-				isSpotterChatHistoryEnabled: this.isSpotterChatHistoryEnabled(),
 				dataSourceId: data_source_id,
 				analystId: analyst_id,
 			});
