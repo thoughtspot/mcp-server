@@ -29,7 +29,7 @@ describe("Version Registry", () => {
 			expect(result.version).toContain("latest");
 		});
 
-		it.each(["latest", "beta", "2026-12-28"])(
+		it.each(["latest", "beta", "2027-01-04"])(
 			"should expose analyst_id on create_analysis_session and list_analysts for %s",
 			(version) => {
 				const tools = resolveApiVersion(version).tools;
@@ -58,11 +58,11 @@ describe("Version Registry", () => {
 			expect(tools.map((t) => t.name)).not.toContain("list_analysts");
 		});
 
-		it("should resolve latest to the 2026-12-28 entry", () => {
-			expect(resolveApiVersion("latest")).toBe(resolveApiVersion("2026-12-28"));
+		it("should resolve latest to the 2027-01-04 entry", () => {
+			expect(resolveApiVersion("latest")).toBe(resolveApiVersion("2027-01-04"));
 			expect(resolveApiVersion("latest").version).toEqual([
 				"latest",
-				"2026-12-28",
+				"2027-01-04",
 			]);
 		});
 
@@ -173,7 +173,7 @@ describe("Version Registry", () => {
 		it("maps requested selectors onto canonical metrics labels and release dates", () => {
 			expect(resolveApiVersionMetrics("latest")).toEqual({
 				apiVersion: "latest",
-				apiReleaseDate: "2026-12-28",
+				apiReleaseDate: "2027-01-04",
 			});
 			expect(resolveApiVersionMetrics("2025-03-15")).toEqual({
 				apiVersion: "backwards-compatibility-default",
@@ -292,7 +292,7 @@ describe("Version Registry", () => {
 			},
 			{
 				apiVersion: "2030-01-01",
-				expectedVersionDate: "2026-12-28",
+				expectedVersionDate: "2027-01-04",
 				label: "far future date",
 			},
 		])(

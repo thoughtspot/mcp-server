@@ -67,7 +67,7 @@ export const VERSION_REGISTRY: VersionConfig[] = [
 		description: "Beta version",
 	},
 	{
-		version: ["latest", "2026-12-28"],
+		version: ["latest", "2027-01-04"],
 		tools: [...toolDefinitionsV6],
 		description:
 			"Analysts: create_analysis_session accepts analyst_id, list_analysts added",
