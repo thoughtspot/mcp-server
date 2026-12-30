@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+	HISTOGRAM_BUCKETS_MS,
 	METRIC_NAMES,
+	getHistogramBuckets,
 	getMetricKind,
 	normalizeMetricLabels,
 } from "../../../src/metrics/runtime/metric-types";
@@ -10,6 +12,16 @@ describe("metric-types", () => {
 		expect(getMetricKind(METRIC_NAMES.httpRequestsTotal)).toBe("counter");
 		expect(getMetricKind(METRIC_NAMES.httpRequestDurationMs)).toBe("histogram");
 		expect(getMetricKind(METRIC_NAMES.httpInflightRequests)).toBe("gauge");
+	});
+
+	it("gives every metric increasing histogram buckets", () => {
+		for (const name of Object.values(METRIC_NAMES)) {
+			const buckets = getHistogramBuckets(name);
+			expect(buckets).toEqual([...new Set(buckets)].sort((a, b) => a - b));
+		}
+		expect(getHistogramBuckets(METRIC_NAMES.toolDurationMs)).toBe(
+			HISTOGRAM_BUCKETS_MS,
+		);
 	});
 
 	it("normalizes labels and drops forbidden or unknown keys", () => {

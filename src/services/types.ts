@@ -129,6 +129,12 @@ export interface StreamingMessagesState {
 
 // Spotter Model (Lumos) types live with their handlers in ./spotter-model/spotter-model-types.
 
+/** The ids of an Analytics Agent answer's live session, which expires after about 8 hours */
+export interface AnswerSessionIds {
+	sessionIdentifier: string;
+	generationNumber: number;
+}
+
 export interface Answer {
 	title: string;
 	session_identifier: string;

@@ -20,6 +20,7 @@ export const UPSTREAM_OPERATION_NAMES = {
 	sendAgentConversationMessageStreaming:
 		"send_agent_conversation_message_streaming",
 	loadAgentConversationAnswer: "load_agent_conversation_answer",
+	fetchAgentSession: "fetch_agent_session",
 	fetchAgentArtifact: "fetch_agent_artifact",
 	remintAgentAnswer: "remint_agent_answer",
 	importMetadataTml: "import_metadata_tml",
@@ -31,7 +32,10 @@ export const UPSTREAM_OPERATION_NAMES = {
 	submitAuroraQuery: "submit_aurora_query",
 	listOrgs: "list_orgs",
 	fetchOrgBearerToken: "fetch_org_bearer_token",
+	refreshGlobalToken: "refresh_global_token",
+	refreshOrgToken: "refresh_org_token",
 	getData: "get_data",
+	searchAnalysts: "search_analysts",
 } as const;
 
 export type UpstreamOperation =

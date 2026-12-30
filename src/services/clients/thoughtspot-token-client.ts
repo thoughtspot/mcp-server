@@ -1,12 +1,18 @@
+import { ThoughtSpotApiError } from "../types";
+
 // Single source of truth for ThoughtSpot's low-level token endpoints. Both the
 // SDK-based client (thoughtspot-client.ts, interactive path) and the keep-warm
-// Durable Object (user-token-store-server.ts, background 11h path) mint/refresh
+// Durable Object (user-token-store-server.ts, refresh-before-expiry path) mint/refresh
 // tokens; this module owns the private-endpoint paths, headers, validity, and
 // response shape so a change is picked up by both instead of silently drifting.
 
-// Org-scoped token validity (24h); the keep-warm alarm re-mints it alongside
-// the global token so it never expires under an active session.
+// Org-scoped token validity (24h); the keep-warm refresh re-mints it once it is
+// past half its life, so it never expires under an active session.
 export const ORG_TOKEN_VALIDITY_SEC = 24 * 60 * 60;
+
+// Limit on each token request. They normally take under a second; without a limit
+// a cluster that hangs would use up the time left to retry before the token expires.
+export const TOKEN_REQUEST_TIMEOUT_MS = 10 * 1000;
 
 // Working org-token mint path is /callosum/v1/v2/auth/token/fetch (the
 // /callosum/v2/... path 404s); the token is nested under data.token.
@@ -34,13 +40,28 @@ function extractToken(data: unknown): string | undefined {
 	return typeof token === "string" ? token : undefined;
 }
 
+// Expiry (epoch ms) from a JWT's exp claim; undefined if it isn't a JWT with one.
+export function jwtExpiryMs(token: string): number | undefined {
+	try {
+		const payload = JSON.parse(
+			Buffer.from(token.split(".")[1], "base64url").toString("utf8"),
+		) as { exp?: unknown };
+		return typeof payload.exp === "number" ? payload.exp * 1000 : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
 async function readJsonOrThrow(
 	response: Response,
 	context: string,
 ): Promise<unknown> {
 	if (!response.ok) {
-		const text = await response.text();
-		throw new Error(`${context}: status ${response.status}: ${text}`);
+		throw new ThoughtSpotApiError(
+			response.status,
+			context,
+			await response.text(),
+		);
 	}
 	return response.json();
 }
@@ -65,6 +86,7 @@ export async function fetchOrgToken({
 	const response = await fetch(`${instanceUrl}${ORG_TOKEN_PATH}?${params}`, {
 		method: "GET",
 		headers: tokenHeaders(bearerToken),
+		signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
 	});
 	const data = await readJsonOrThrow(response, "fetchOrgToken");
 	const token = extractToken(data);
@@ -75,7 +97,8 @@ export async function fetchOrgToken({
 }
 
 // Refresh the global cluster token via gettoken?refresh=true. Returns the new
-// token plus the (possibly rotated) refresh token and any new expiry.
+// token plus the (possibly rotated) refresh token and the new expiry: from the
+// response, else from the token itself, else undefined.
 export async function refreshGlobalToken({
 	instanceUrl,
 	globalToken,
@@ -94,6 +117,7 @@ export async function refreshGlobalToken({
 		headers: tokenHeaders(globalToken, {
 			"X-Refresh-Token": globalRefreshToken,
 		}),
+		signal: AbortSignal.timeout(TOKEN_REQUEST_TIMEOUT_MS),
 	});
 	const data = (await readJsonOrThrow(response, "refreshGlobalToken")) as {
 		token?: string;
@@ -116,6 +140,6 @@ export async function refreshGlobalToken({
 		globalRefreshToken:
 			data.refreshToken ?? data.data?.refreshToken ?? globalRefreshToken,
 		globalTokenExpiresAt:
-			typeof newExpiresAt === "number" ? newExpiresAt : undefined,
+			typeof newExpiresAt === "number" ? newExpiresAt : jwtExpiryMs(token),
 	};
 }

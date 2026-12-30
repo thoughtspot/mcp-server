@@ -1,6 +1,8 @@
 import { connect } from "mcp-testing-kit";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MixpanelTracker } from "../../src/metrics/mixpanel/mixpanel";
+import { METRIC_NAMES } from "../../src/metrics/runtime/metric-types";
+import { NOOP_METRICS_RECORDER } from "../../src/metrics/runtime/metrics-recorder";
 import { MCPServer } from "../../src/servers/mcp-server";
 import * as thoughtspotClient from "../../src/services/clients/thoughtspot-client";
 import { ThoughtSpotApiError } from "../../src/services/types";
@@ -711,21 +713,49 @@ describe("MCP Server org tools", () => {
 			expect(notify).toHaveBeenCalledTimes(1);
 		});
 
-		it("returns 'not accessible' when minting the org token 401s", async () => {
-			const { server } = makeServer({
+		// The cluster answers 400 or 403 when the user can't access the org, so a 401
+		// is about the sign-in itself.
+		it("asks to reauthenticate when minting the org token 401s", async () => {
+			const { server, store } = makeServer({
 				authMode: "oauth",
 				session: { orgsEnabled: true },
 				fetchOrgBearerToken: vi
 					.fn()
+					.mockResolvedValueOnce("org-0-token")
 					.mockRejectedValue(
-						new Error("fetchOrgBearerToken failed with status 401: nope"),
+						new ThoughtSpotApiError(401, "fetchOrgBearerToken", "nope"),
 					),
 			});
 			await server.init();
 			const { callTool } = connect(server);
 			const res = await callTool("switch_org", { org_id: 999 });
 			expect(res.isError).toBe(true);
-			expect(res.content[0].text).toMatch(/do not have access/i);
+			expect(res.content[0].text).toMatch(/reauthenticate/i);
+			expect(res.content[0].text).not.toMatch(/do not have access/i);
+			expect([...store.values()][0].activeOrgId).toBe("0");
+		});
+
+		it("asks to reauthenticate when the cluster token has expired, though the org token still works", async () => {
+			const store = new Map<
+				string,
+				{ activeOrgId?: string; orgToken?: string }
+			>();
+			const session = { orgsEnabled: true, currentOrgId: "0" };
+			await makeServer({ authMode: "oauth", session, store }).server.init();
+			expect([...store.values()][0].orgToken).toBe("org-scoped-token");
+
+			const { server } = makeServer({
+				authMode: "oauth",
+				session,
+				store,
+				globalTokenExpiresAt: Date.now() - 60_000,
+			});
+			await server.init();
+			const res = await connect(server).callTool("switch_org", { org_id: 101 });
+			expect(res.isError).toBe(true);
+			expect(res.content[0].text).toMatch(/reauthenticate/i);
+			expect(res.content[0].text).not.toMatch(/expir/i);
+			expect([...store.values()][0].activeOrgId).toBe("0");
 		});
 
 		it("returns 'not accessible' when minting the org token 403s (no access)", async () => {
@@ -1421,7 +1451,36 @@ describe("MCP Server org tools", () => {
 			const res = await connect(server).callTool("check_connectivity", {});
 			expect(res.isError).toBe(true);
 			expect(res.content[0].text).toMatch(/reauthenticate/i);
+			expect(res.content[0].text).not.toMatch(/expir/i);
 		});
+
+		it.each([
+			["expired", PAST, 1],
+			["valid", undefined, 0],
+		])(
+			"counts the sign-in prompts: token %s",
+			async (_name, globalTokenExpiresAt, prompts) => {
+				const { server } = makeServer({
+					authMode: "oauth",
+					session: { orgsEnabled: false, currentOrgId: "0" },
+					globalTokenExpiresAt,
+				});
+				await server.init();
+				const count = vi.fn();
+				await (server as any).callTool(
+					{
+						method: "tools/call",
+						params: { name: "check_connectivity", arguments: {} },
+					},
+					{ ...NOOP_METRICS_RECORDER, count },
+				);
+				expect(
+					count.mock.calls.filter(
+						([name]) => name === METRIC_NAMES.reauthPromptsTotal,
+					),
+				).toHaveLength(prompts);
+			},
+		);
 	});
 
 	// Non-orgs OAuth data tools authenticate with the global token directly. The

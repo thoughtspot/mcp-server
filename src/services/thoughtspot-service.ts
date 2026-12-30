@@ -21,7 +21,8 @@ import {
 	processSpotter3EventStream,
 	processSpotterXEventStream,
 } from "../streaming-utils";
-import type { AnswerReloadIds } from "./answer-id-utils";
+import { answerErrorHint } from "./answer-error-hint";
+import type { AnswerRegenerationIds, ParsedAnswer } from "./answer-id-utils";
 import { GET_DATA_DEFAULT_MAX_ROWS } from "./clients/get-data/get-data-client";
 import type { GetDataViz } from "./clients/get-data/get-data-types";
 import {
@@ -38,19 +39,24 @@ import type {
 import type {
 	GetDataParams,
 	GetDataResult,
+	SearchAnalystsParams,
+	SearchAnalystsResult,
 	SearchObjectsParams,
 	SearchObjectsResponse,
 	ThoughtSpotClient,
 } from "./clients/thoughtspot-client";
-import type {
-	Answer,
-	DataSource,
-	DataSourceSuggestion,
-	LiveboardContext,
-	Message,
-	RawMessage,
-	SessionInfo,
-	SpotterResponseFormat,
+import { SpotterXAnswerRegenerator } from "./spotter-x-answer";
+import {
+	type Answer,
+	type AnswerSessionIds,
+	type DataSource,
+	type DataSourceSuggestion,
+	type LiveboardContext,
+	type Message,
+	type RawMessage,
+	type SessionInfo,
+	type SpotterResponseFormat,
+	ThoughtSpotApiError,
 } from "./types";
 
 type ThoughtSpotServiceMetricsOptions = {
@@ -309,8 +315,11 @@ export class ThoughtSpotService {
 				code: SpanStatusCode.ERROR,
 				message: `Error getting answer TML ${error}`,
 			});
-			console.error("Error getting answer TML: ", error);
-			return null;
+			console.error(`Error getting TML for answer "${title}": `, error);
+			throw new Error(
+				`could not export the answer "${title}": ${(error as Error).message}`,
+				{ cause: error },
+			);
 		}
 	}
 
@@ -319,23 +328,17 @@ export class ThoughtSpotService {
 	 */
 	@WithSpan("create-spotter3-conversation")
 	async createSpotter3Conversation(
-		isSpotterDataSourceDiscoveryEnabled: boolean,
-		isSpotterChatHistoryEnabled: boolean,
-		dataSourceId?: string,
+		options: Parameters<ThoughtSpotClient["createSpotter3Conversation"]>[0],
 	): Promise<AgentConversation> {
 		const span = trace.getSpan(context.active());
-		span?.setAttribute("data_source_id", dataSourceId ?? "(none)");
+		span?.setAttribute("data_source_id", options.dataSourceId ?? "(none)");
+		span?.setAttribute("analyst_id", options.analystId ?? "(none)");
 
 		try {
 			// Use auto mode by default, but support passing an explicit data source context
 			const response = await this.observeUpstreamCall(
 				UPSTREAM_OPERATION_NAMES.createAgentConversation,
-				() =>
-					this.client.createSpotter3Conversation({
-						isSpotterDataSourceDiscoveryEnabled,
-						isSpotterChatHistoryEnabled,
-						dataSourceId,
-					}),
+				() => this.client.createSpotter3Conversation(options),
 			);
 
 			span?.setStatus({
@@ -639,7 +642,12 @@ export class ThoughtSpotService {
 						}),
 				),
 				shouldGetTML
-					? this.getAnswerTML(question, session_identifier, generation_number)
+					? // The answer is still useful without its TML
+						this.getAnswerTML(
+							question,
+							session_identifier,
+							generation_number,
+						).catch(() => null)
 					: Promise.resolve(null),
 			]);
 
@@ -675,7 +683,8 @@ export class ThoughtSpotService {
 	}
 
 	/**
-	 * Fetch TML and create liveboard
+	 * Fetch the answers' TML and create a liveboard from it. If any answer's TML cannot be
+	 * exported, no liveboard is created, rather than one with a tile missing.
 	 */
 	@WithSpan("fetch-tml-and-create-liveboard")
 	async fetchTMLAndCreateLiveboard(
@@ -708,23 +717,17 @@ export class ThoughtSpotService {
 				: [];
 
 			// Update answers with TML data to match TML visualization format
-			const visualizationAnswers = answers
-				.map((answer, idx) => {
-					const tml = tmls[idx];
-					if (!tml) return null;
-					return {
-						answer: {
-							...tml.answer,
-							name: answer.title,
-						},
-					};
-				})
-				.filter((viz) => viz !== null);
+			const visualizationAnswers = answers.map((answer, idx) => ({
+				answer: {
+					...tmls[idx].answer,
+					name: answer.title,
+				},
+			}));
 
 			// Ids are assigned from final position, because createLiveboard builds the layout's
 			// visualization_id from the array index. Deriving them any other way desyncs the two:
 			// previously the note tile was hardcoded to Viz_0 and answers to Viz_{idx+1}, which
-			// only lined up while a note tile was always present and no answer was ever dropped.
+			// only lined up while a note tile was always present.
 			const tiles = [...noteTiles, ...visualizationAnswers].map(
 				(tile, idx) => ({
 					id: `Viz_${idx}`,
@@ -998,6 +1001,32 @@ export class ThoughtSpotService {
 	}
 
 	/**
+	 * List the Analysts (saved Spotter configurations) the caller can access
+	 */
+	@WithSpan("search-analysts")
+	async searchAnalysts(
+		params: SearchAnalystsParams,
+	): Promise<SearchAnalystsResult> {
+		const span = getActiveSpan();
+		span?.setAttributes({
+			page_size: params.pageSize,
+			has_cursor: params.cursor !== undefined,
+			has_query: !!params.query,
+		});
+
+		const result = await this.observeUpstreamCall(
+			UPSTREAM_OPERATION_NAMES.searchAnalysts,
+			() => this.client.searchAnalysts(params),
+		);
+
+		span?.setAttribute("results_count", result.analysts.length);
+		if (result.totalSize !== undefined) {
+			span?.setAttribute("total_size", result.totalSize);
+		}
+		return result;
+	}
+
+	/**
 	 * Fetch the full data of a saved Answer or Liveboard by its GUID, shaped to
 	 * its object type.
 	 */
@@ -1025,11 +1054,7 @@ export class ThoughtSpotService {
 		sessionIdentifier,
 		generationNumber,
 		maxRows = GET_DATA_DEFAULT_MAX_ROWS,
-	}: {
-		sessionIdentifier: string;
-		generationNumber: number;
-		maxRows?: number;
-	}): Promise<GetDataResult> {
+	}: AnswerSessionIds & { maxRows?: number }): Promise<GetDataResult> {
 		const span = getActiveSpan();
 		span?.setAttributes({
 			session_identifier: sessionIdentifier,
@@ -1060,53 +1085,79 @@ export class ThoughtSpotService {
 	}
 
 	/**
-	 * Load an Analytics Agent answer again, for fresh session/generation ids once the
-	 * original ones have expired. Re-runs the query. Spotter 3 answers load through their
-	 * conversation message; SpotterX answers are rebuilt from their stored recipe.
+	 * Regenerate the answers going on a dashboard, in parallel. If any of them fails this rejects
+	 * with an error that names the answer and says what the user can do, with the original as its
+	 * `cause`.
 	 */
-	@WithSpan("reload-spotter-answer")
-	async reloadSpotterAnswer(
-		reload: AnswerReloadIds,
-	): Promise<{ sessionIdentifier: string; generationNumber: number }> {
+	@WithSpan("regenerate-spotter-answers")
+	async regenerateSpotterAnswers(answers: ParsedAnswer[]): Promise<Answer[]> {
+		const spotterXAnswers = this.createSpotterXAnswerRegenerator();
+		return Promise.all(
+			answers.map(async ({ title, ids }) => {
+				try {
+					const session = await this.regenerateAnswer(ids, spotterXAnswers);
+					return {
+						title,
+						session_identifier: session.sessionIdentifier,
+						generation_number: session.generationNumber,
+					};
+				} catch (error) {
+					console.error(`Error regenerating answer "${title}":`, error);
+					const status =
+						error instanceof ThoughtSpotApiError ? error.status : undefined;
+					throw new Error(
+						`could not load the answer "${title}": ${(error as Error).message}. ${answerErrorHint(error, status)}`,
+						{ cause: error },
+					);
+				}
+			}),
+		);
+	}
+
+	/**
+	 * Regenerate an Analytics Agent answer, returning the ids of a new answer session. Gives the
+	 * latest version if the user edited the answer: Spotter 3 answers load through their
+	 * conversation message, and SpotterX answers are rebuilt from their latest recipe.
+	 */
+	async regenerateSpotterAnswer(
+		ids: AnswerRegenerationIds,
+	): Promise<AnswerSessionIds> {
+		return this.regenerateAnswer(ids, this.createSpotterXAnswerRegenerator());
+	}
+
+	private createSpotterXAnswerRegenerator(): SpotterXAnswerRegenerator {
+		return new SpotterXAnswerRegenerator(this.client, (operation, call) =>
+			this.observeUpstreamCall(operation, call),
+		);
+	}
+
+	@WithSpan("regenerate-spotter-answer")
+	private async regenerateAnswer(
+		ids: AnswerRegenerationIds,
+		spotterXAnswers: SpotterXAnswerRegenerator,
+	): Promise<AnswerSessionIds> {
 		const span = getActiveSpan();
 		span?.setAttributes({
-			reload_kind: reload.kind,
-			conversation_id: reload.conversationId,
+			regeneration_kind: ids.kind,
+			conversation_id: ids.conversationId,
 		});
-		switch (reload.kind) {
+		switch (ids.kind) {
 			case "spotter3":
-				span?.setAttribute("message_id", reload.messageId);
+				span?.setAttribute("message_id", ids.messageId);
 				return this.observeUpstreamCall(
 					UPSTREAM_OPERATION_NAMES.loadAgentConversationAnswer,
 					() =>
 						this.client.loadSpotter3Answer({
-							conversationId: reload.conversationId,
-							messageId: reload.messageId,
+							conversationId: ids.conversationId,
+							messageId: ids.messageId,
 						}),
 				);
-			case "spotterx": {
-				span?.setAttributes({
-					session_identifier: reload.sessionId,
-					generation_number: reload.genNo,
-				});
-				const recipe = await this.observeUpstreamCall(
-					UPSTREAM_OPERATION_NAMES.fetchAgentArtifact,
-					() =>
-						this.client.fetchSpotterXAnswerRecipe({
-							conversationId: reload.conversationId,
-							sessionId: reload.sessionId,
-							genNo: reload.genNo,
-						}),
-				);
-				return this.observeUpstreamCall(
-					UPSTREAM_OPERATION_NAMES.remintAgentAnswer,
-					() => this.client.remintSpotterXAnswer({ recipe }),
-				);
-			}
+			case "spotterx":
+				return spotterXAnswers.regenerate(ids);
 			default:
-				// `satisfies never` fails to compile if a reload kind is left unhandled
+				// `satisfies never` fails to compile if a regeneration kind is left unhandled
 				throw new Error(
-					`Unknown answer reload kind: ${JSON.stringify(reload satisfies never)}`,
+					`Unknown answer regeneration kind: ${JSON.stringify(ids satisfies never)}`,
 				);
 		}
 	}

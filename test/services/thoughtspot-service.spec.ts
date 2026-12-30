@@ -193,12 +193,14 @@ describe("thoughtspot-service", () => {
 				.mockResolvedValue(mockResponse);
 
 			const service = new ThoughtSpotService(mockClient);
-			const result = await service.createSpotter3Conversation(false, false);
+			const result = await service.createSpotter3Conversation({
+				isSpotterDataSourceDiscoveryEnabled: false,
+				isSpotterChatHistoryEnabled: false,
+			});
 
 			expect(mockClient.createSpotter3Conversation).toHaveBeenCalledWith({
 				isSpotterDataSourceDiscoveryEnabled: false,
 				isSpotterChatHistoryEnabled: false,
-				dataSourceId: undefined,
 			});
 			expect(result).toEqual(mockResponse);
 		});
@@ -213,12 +215,35 @@ describe("thoughtspot-service", () => {
 				.mockResolvedValue(mockResponse);
 
 			const service = new ThoughtSpotService(mockClient);
-			await service.createSpotter3Conversation(false, false, "worksheet-123");
+			await service.createSpotter3Conversation({
+				isSpotterDataSourceDiscoveryEnabled: false,
+				isSpotterChatHistoryEnabled: false,
+				dataSourceId: "worksheet-123",
+			});
 
 			expect(mockClient.createSpotter3Conversation).toHaveBeenCalledWith({
 				isSpotterDataSourceDiscoveryEnabled: false,
 				isSpotterChatHistoryEnabled: false,
 				dataSourceId: "worksheet-123",
+			});
+		});
+
+		it("passes the analyst id to the client", async () => {
+			mockClient.createSpotter3Conversation = vi
+				.fn()
+				.mockResolvedValue({ conversation_id: "conv-789" });
+
+			const service = new ThoughtSpotService(mockClient);
+			await service.createSpotter3Conversation({
+				isSpotterDataSourceDiscoveryEnabled: true,
+				isSpotterChatHistoryEnabled: false,
+				analystId: "analyst-1",
+			});
+
+			expect(mockClient.createSpotter3Conversation).toHaveBeenCalledWith({
+				isSpotterDataSourceDiscoveryEnabled: true,
+				isSpotterChatHistoryEnabled: false,
+				analystId: "analyst-1",
 			});
 		});
 
@@ -228,9 +253,12 @@ describe("thoughtspot-service", () => {
 
 			const service = new ThoughtSpotService(mockClient);
 
-			await expect(service.createSpotter3Conversation()).rejects.toThrow(
-				"Conversation API Error",
-			);
+			await expect(
+				service.createSpotter3Conversation({
+					isSpotterDataSourceDiscoveryEnabled: false,
+					isSpotterChatHistoryEnabled: false,
+				}),
+			).rejects.toThrow("Conversation API Error");
 		});
 	});
 
@@ -1261,6 +1289,40 @@ describe("thoughtspot-service", () => {
 		});
 	});
 
+	describe("regenerateSpotterAnswer", () => {
+		it("reads the SpotterX agent session again on each call, so later edits are seen", async () => {
+			const client = {
+				fetchSpotterXAnswerArtifacts: vi
+					.fn()
+					.mockResolvedValueOnce({})
+					.mockResolvedValueOnce({
+						"answer-session-9-3": { version: 2, assets: ["recipe-edited"] },
+					}),
+				fetchSpotterXAnswerRecipe: vi.fn().mockResolvedValue({}),
+				remintSpotterXAnswer: vi.fn().mockResolvedValue({
+					sessionIdentifier: "session-reminted",
+					generationNumber: 7,
+				}),
+			};
+			const service = new ThoughtSpotService(client as any);
+			const ids = {
+				kind: "spotterx" as const,
+				conversationId: "cx-conv-1",
+				sessionId: "session-9",
+				genNo: 3,
+			};
+
+			await service.regenerateSpotterAnswer(ids);
+			await service.regenerateSpotterAnswer(ids);
+
+			expect(
+				client.fetchSpotterXAnswerRecipe.mock.calls.map(
+					([{ recipeName }]) => recipeName,
+				),
+			).toEqual(["recipe-session-9-3-json", "recipe-edited"]);
+		});
+	});
+
 	describe("fetchTMLAndCreateLiveboard", () => {
 		it("should fetch TML and create liveboard successfully", async () => {
 			const answers = [
@@ -1359,18 +1421,15 @@ describe("thoughtspot-service", () => {
 			expect(withoutNote.layoutIds).toEqual(withoutNote.vizIds);
 		});
 
-		it("keeps ids and layout aligned when an answer's TML cannot be fetched", async () => {
-			// Previously ids were Viz_{idx+1} from the pre-filter index, so a dropped answer left
-			// a gap that the position-derived layout did not have.
+		it("creates no liveboard when any answer's TML cannot be exported", async () => {
+			const error = new Error("TML Error");
 			(mockClient as any).exportUnsavedAnswerTML = vi
 				.fn()
 				.mockResolvedValueOnce({ answer: { name: "ok" } })
-				.mockResolvedValueOnce(null);
-			mockClient.importMetadataTML = vi
-				.fn()
-				.mockResolvedValue([{ response: { header: { id_guid: "lb" } } }]);
+				.mockRejectedValueOnce(error);
+			mockClient.importMetadataTML = vi.fn();
 
-			await fetchTMLAndCreateLiveboard(
+			const result = await fetchTMLAndCreateLiveboard(
 				"T",
 				[
 					{ title: "A", session_identifier: "s1", generation_number: 1 },
@@ -1380,40 +1439,11 @@ describe("thoughtspot-service", () => {
 				mockClient,
 			);
 
-			const tml = JSON.parse(
-				(mockClient.importMetadataTML as any).mock.calls[0][0].metadata_tmls[0],
+			expect(result.error?.message).toBe(
+				'could not export the answer "B": TML Error',
 			);
-			expect(tml.liveboard.visualizations.map((v: any) => v.id)).toEqual([
-				"Viz_0",
-			]);
-			expect(
-				tml.liveboard.layout.tiles.map((t: any) => t.visualization_id),
-			).toEqual(["Viz_0"]);
-		});
-
-		it("should handle TML fetch errors", async () => {
-			const answers = [
-				{
-					question: "Question 1",
-					session_identifier: "session1",
-					generation_number: 1,
-				},
-			];
-
-			(mockClient as any).exportUnsavedAnswerTML = vi
-				.fn()
-				.mockRejectedValue(new Error("TML Error"));
-
-			const result = await fetchTMLAndCreateLiveboard(
-				"Test Liveboard",
-				answers,
-				"Test summary",
-				mockClient,
-			);
-
-			expect(result).toEqual({
-				error: expect.any(Error),
-			});
+			expect(result.error?.cause).toBe(error);
+			expect(mockClient.importMetadataTML).not.toHaveBeenCalled();
 		});
 	});
 
